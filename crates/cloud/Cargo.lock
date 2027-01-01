@@ -48,6 +48,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-catalog"
+version = "0.1.0"
+dependencies = [
+ "ahadb-decision",
+ "tokio",
+]
+
+[[package]]
 name = "ahadb-checkpoint"
 version = "0.1.0"
 dependencies = [

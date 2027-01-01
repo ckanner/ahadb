@@ -2,7 +2,7 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-01 UTC，T30 传输层送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-01 UTC，T31 本地目录送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
@@ -81,6 +81,10 @@ TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定
 ## T30 外部 HTTPS 与内部 gRPC
 
 [网关](../../crates/cloud/gateway/README.md)和[复制通道](../../crates/cloud/streams/README.md)共 30 项本机单测。9 个生产文件逐个核验 960 行、109 个函数、1,004 个区域和 138 个分支，均为 100%。另有 [6 个客户端连接用例](../../experiments/gateway-network/README.md)和 [3 个内部连接用例](../../experiments/streams-network/README.md)。其中包括真实 TCP 上的流重置、认证失败、节点排空，以及复制通道受阻时的控制消息交付。还需要对接真实三节点提交、SDK 和多租户目录。当前数据不能外推跨可用区吞吐或切换时间。
+
+## T31 租户目录和排队
+
+[目录投影与调度](../../crates/cloud/catalog/README.md)共 17 项本机单测。3 个生产文件的 533 行、54 个函数、512 个区域和 138 个分支逐个达到 100%。另有 [6 项多线程调度测试](../../experiments/catalog-fairness/README.md)，覆盖加权轮转、单库多分支共享上限、队列与运行中撤权、迁移及禁用期间拒绝旧票据。测试的输入是合成的可信管理回执。生成回执的权威服务、租户间实际磁盘和带宽隔离及跨节点撤权仍待验证。
 
 ## 更新方式
 

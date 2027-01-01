@@ -44,6 +44,8 @@ jobs:
             cases: 3
           - probe: gateway-network
             cases: 6
+          - probe: catalog-fairness
+            cases: 6
     env:
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 2

@@ -50,6 +50,7 @@ PROBE_LOCKS = frozenset(f"experiments/{name}/Cargo.lock" for name in (
     "transaction-restart",
     "gateway-network",
     "streams-network",
+    "catalog-fairness",
     "raft-durability", "rocks-durability", "turso-boundary", "slate-readiness",
 ))
 SKIP = {".git", "target", "vendor", "node_modules", ".venv", "__pycache__"}
