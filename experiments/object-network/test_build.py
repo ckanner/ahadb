@@ -37,7 +37,7 @@ class BuildEvidenceCases:
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="scap-build-evidence-control-")
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
+        self.directory = Path(temporary.name).resolve()
         self.source = self.directory / "source"
         for relative in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
                          "crates/ahadb-service/Cargo.toml", "crates/ahadb-service/src/main.rs", "crates/ahadb-sql/src/lib.rs",

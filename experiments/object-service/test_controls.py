@@ -133,7 +133,7 @@ class BuildReceiptControls(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="scap-build-receipt-")
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
+        self.directory = Path(temporary.name).resolve()
         self.source = self.directory / "source"
         self.source.mkdir()
         self.paths = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",

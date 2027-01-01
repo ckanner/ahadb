@@ -75,6 +75,26 @@ jobs:
           python3 -B experiments/object-service/build.py \
             --target-dir "$RUNNER_TEMP/scap-next-release" \
             --evidence "$RUNNER_TEMP/scap-next-evidence/build"
+      - name: Prepare scratch space for the two eight-cell load studies
+        if: runner.environment == 'github-hosted' && (matrix.contract == 'equal-seed-load' || matrix.contract == 'group-width-load')
+        shell: bash
+        run: |
+          # Only on this disposable Ubuntu VM. Keep the observer's independent
+          # preflight (26 GiB and 220,000 inodes) and every load cell unchanged.
+          evidence="$RUNNER_TEMP/scap-next-evidence"
+          for sdk in /usr/local/lib/android/sdk /usr/share/dotnet /usr/local/.ghcup /usr/share/swift; do
+            read -r blocks size inodes < <(stat --file-system --format='%a %S %d' "$evidence")
+            echo "Available before checking $sdk: $((blocks * size)) bytes, $inodes inodes"
+            if (( blocks * size >= 26 * 1024 ** 3 && inodes >= 220000 )); then
+              break
+            fi
+            if [[ -d "$sdk" && ! -L "$sdk" ]]; then
+              echo "Reclaiming unused preinstalled SDK $sdk"
+              sudo --non-interactive rm --recursive --one-file-system -- "$sdk"
+            fi
+          done
+          df -h "$evidence"
+          df -i "$evidence"
       - name: Observe the complete fixed actual contract
         run: |
           case "$SCAP_CONTRACT" in

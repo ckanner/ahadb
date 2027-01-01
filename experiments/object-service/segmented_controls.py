@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from itertools import islice
 
 from isolation_controls import cargo_profile, document, ledger, save, select
 import segmented_oracle as oracle
@@ -41,6 +42,25 @@ def omit_bad_leaf_get(directory):
     ledger(directory / "history.jsonl", change)
 
 
+def extra_download_times(values, begin, end):
+    # Match original_network's attribution interval. A relay can record
+    # object_response_delivered after the SDK has already finished reading.
+    first, last = oracle.stamp(begin), oracle.stamp(end)
+    response = oracle.only(
+        [oracle.stamp(row) for row in values
+         if row["event"] == "object_response" and row["phase"] == "warm"
+         and row["method"] == "GET" and row["path"] == oracle.HEAD and row["status"] == 200
+         and first < oracle.stamp(row) < last],
+        "expected one warm query HEAD response")
+    # Keep every original timestamp. Four new events must fit strictly inside
+    # the original HTTP interval, even when a delivery timestamp intervenes.
+    occupied = {oracle.stamp(row) for row in values if response < oracle.stamp(row) < last}
+    times = list(islice((t for t in range(response + 1, last) if t not in occupied), 4))
+    if len(times) != 4:
+        raise ValueError("no room for extra download inside warm query")
+    return times
+
+
 def extra_resident_download(directory):
     begin, end = call(directory, "warm_query")
     def change(values):
@@ -49,12 +69,8 @@ def extra_resident_download(directory):
         existing = sample["request_serial"]; number = max(r.get("request_serial", 0) for r in values) + 1
         copied = [copy.deepcopy(select(values, event=event, request_serial=existing)) for event in
                   ("object_request", "object_forwarded", "object_response", "object_response_delivered")]
-        # Place this deliberately forged exchange after the actual resident HEAD
-        # response while remaining inside the original complete HTTP interval.
-        lower = max(r["monotonic_ns"] for r in values if r["event"] == "object_response_delivered" and r["phase"] == "warm" and
-                    int(begin["monotonic_ns"]) < r["monotonic_ns"] < int(end["monotonic_ns"])) + 1
-        assert lower + 4 < int(end["monotonic_ns"])
-        for index, row in enumerate(copied): row.update(request_serial=number, phase="warm", monotonic_ns=lower + index)
+        for row, timestamp in zip(copied, extra_download_times(values, begin, end), strict=True):
+            row.update(request_serial=number, phase="warm", monotonic_ns=timestamp)
         values.extend(copied); renumber(values)
     ledger(directory / "history.jsonl", change)
 
@@ -154,6 +170,10 @@ def main(args):
             path = output / name; shutil.copytree(evidence, path, copy_function=os.link); mutate(path)
             try: oracle.audit(path)
             except (ValueError, KeyError, TypeError, AssertionError) as error:
+                if name == "resident_query_downloaded_objects" and (
+                        not isinstance(error, ValueError) or
+                        str(error) != "resident query/control downloaded data or skipped fresh HEAD"):
+                    raise AssertionError("extra download rejected for an unrelated reason") from error
                 report["negative_controls"].append({"case": name, "outcome": "rejected", "reason": str(error)})
             else: raise AssertionError("corrupted real evidence incorrectly passed: " + name)
             print(json.dumps({"control": name, "status": "rejected"}), flush=True)
