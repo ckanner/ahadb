@@ -19,7 +19,7 @@ jobs:
 
   protocol-models:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Independent owner and snapshot models
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -52,7 +52,7 @@ jobs:
 
   owner-snapshot-runtime:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Actual ${{ matrix.fixture }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -162,7 +162,7 @@ jobs:
 
   restore-worker-runtime:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Actual ${{ matrix.contract }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60

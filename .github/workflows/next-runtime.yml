@@ -19,7 +19,7 @@ jobs:
 
   runtime:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Actual ${{ matrix.contract }} ${{ matrix.profile }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (matrix.contract == 'equal-seed-load' || matrix.contract == 'group-width-load') && 150 || 60 }}

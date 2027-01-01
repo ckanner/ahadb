@@ -2,11 +2,11 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-01 UTC，M1 PostgreSQL 参考送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-01 UTC，M1 增量验证分区送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
-| [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 的候选 983b28b 网络和服务夹具 439 项本地通过；[#10](https://github.com/ckanner/ahadb/pull/10) 的 f949e1c 工具 81 项通过，425/425 语句、196/196 分支。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
+| [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 的 f949e1c 工具 81 项通过，425/425 语句、196/196 分支。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
 | [M1](https://github.com/ckanner/ahadb/issues/3) | 隔离验证中 | [旧 Raft 差分](raft-replay.md)、[快照实验](snapshot-probe.md)、[协议反例](protocol-models.md)。[本地合成业务](../../experiments/mesh-acceptance/README.md)、[Turso](../../experiments/turso-boundary/README.md)、[Raft Engine](../../experiments/raft-durability/README.md)、[RocksDB](../../experiments/rocks-durability/README.md) 和 [SlateDB](../../experiments/slate-readiness/README.md) 已分开验证 | T10–T14 逐项验收，旧原型和内核单测不能证明新协议可用 |
 | [M2](https://github.com/ckanner/ahadb/issues/4) | NOT_RUN | 新三副本提交链尚无端到端证据 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
 | [M3](https://github.com/ckanner/ahadb/issues/5) | NOT_RUN | 已有服务只支持对象协议 A | 新运行时多主机、多租户、并行事务与 SDK 验收 |
@@ -35,6 +35,12 @@
 
 #12 的 SQLite / Turso 工作负载新增独立 PG 真值源。测试用三个实际连接，取得锁等待边和后端身份，不凭运行时长猜测。PG 18.4 的提前固定快照反例与共享名额行正例均复现，使用者更换身份或权限被撤回时另验。CI 固定 18.7 和 19.0 的官方源码摘要。本机测试没有启动现有数据库。尚未涵盖 Mesh 完整应用、pgvector、全局权限和跨区。
 
+## 增量选择
+
+仅 cloud 成员的实现改动仍收集两个 Rust 工作区的逐文件单元图。独立 PG / Turso 验收、对象服务 A 的完整故障矩阵和依赖实际生产 crate 的验证按[分区表](../engineering/change-impact.md)触发。本次选择器改动强制全量。94 项工具测试，520/520 语句和 248/248 分支。未重新运行的分区不继承历史候选通过结论。
+
+[PR #1 的 Linux 覆盖产物](https://github.com/ckanner/ahadb/actions/runs/53121248080/artifacts/18394920516) SHA-256 `712ed1cb899b3cdcde467c59bd523cd783019e34bccd31d140c2ce7bb9683fd0`。独立重读 85 份有正分母的生产文件，行 18228、函数 1605、region 27692、分支 3652 均全中。该项只属于 983b28b 的合并树。PG 18.7 与 19.0 从固定官方源码在私有目录分别编译，两套实例各 14 项及两种顺序对照通过。源码按 [#14](https://github.com/ckanner/ahadb/pull/14) 中的 19e0323 核验。
+
 ## 失败保留
 
 - [主线 10d7650](https://github.com/ckanner/ahadb/commit/10d765015d3f7d49b2e1a1a0c300c049d792c8f7) 的[两套八格负载](https://github.com/ckanner/ahadb/actions/runs/53082228235)空间预检失败，[分段控制](https://github.com/ckanner/ahadb/actions/runs/53082228253)在实际请求先结束时无法生成额外下载。macOS 本地 equal-seed 另有 10 项依赖 Linux 的 `/proc`。不得混记为通过。
@@ -45,6 +51,8 @@
 - T12 一次共用 target 导致变异复用了未修改二进制。重测分离目录。两个来源同版本的 Raft Engine 不能放入同一 vendor，实测 Cargo 退出 101。分开保留清单摘要和编译路径，未知项目仍须经过旧离线校验。
 
 - T13 首轮缺少成员访问的 region，修正后又发现 14 个定向变异中有 10 个未检出，追加反例后全部可检出。新增离线校验让两条旧入口测试因缺少 cloud 配置而失败，补齐独立配置夹具后通过。
+
+- [#10 第三格收尾](https://github.com/ckanner/ahadb/actions/runs/53122363436/job/164500465480)在采样 1316 处达到退出确认时限。[#12 第四格](https://github.com/ckanner/ahadb/actions/runs/53124824030/job/164508143570)在采样 1230 处达到读取次数上限。均发生在校验阶段、后端主动停机期间。289f3a0 将最终存活采样和信号发出严格排序，再收齐身份一致的四份 wait4。原 10 ms、8 次读取和 64 MiB 限制全部保留，原失败仍不计通过。
 
 ## 更新方式
 
