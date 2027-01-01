@@ -44,6 +44,7 @@ COPY experiments/rotation-restart/Cargo.toml experiments/rotation-restart/Cargo.
 COPY experiments/archive-recovery/Cargo.toml experiments/archive-recovery/Cargo.lock /tmp/scap-source/experiments/archive-recovery/
 COPY experiments/branch-restore/Cargo.toml experiments/branch-restore/Cargo.lock /tmp/scap-source/experiments/branch-restore/
 COPY experiments/bucket-contract/Cargo.toml experiments/bucket-contract/Cargo.lock /tmp/scap-source/experiments/bucket-contract/
+COPY experiments/archive-catchup/Cargo.toml experiments/archive-catchup/Cargo.lock /tmp/scap-source/experiments/archive-catchup/
 # prepare installs checksum-pinned Node 22.16.0 plus its bundled npm under
 # /opt/scap/node; enter.sh exposes them without relying on host Node packages.
 RUN python3 /usr/local/lib/scap-environment/bootstrap.py prepare \

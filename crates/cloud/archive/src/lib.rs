@@ -316,9 +316,9 @@ impl Archive {
             usage,
         };
         let data = self.stream.reference("payload", payload, bytes.len());
-        put(worker, &data, &bytes)?;
+        put(worker.writer, worker.reader, &data, &bytes)?;
         drop(bytes);
-        put(worker, &next.directory(), &manifest)?;
+        put(worker.writer, worker.reader, &next.directory(), &manifest)?;
         // Reopen the complete closure, including earlier segments, after
         // publishing the manifest. A successful PUT alone is insufficient.
         Self::resume(next).restore(worker.reader, worker.audit, source, &[])?;
@@ -379,14 +379,18 @@ fn require_work(records: &[Record]) -> Result<()> {
     Ok(())
 }
 
-fn put(worker: &mut Worker<'_>, object: &Reference, bytes: &[u8]) -> Result<()> {
-    let read_error = match worker.writer.create_if_absent(&object.key, bytes) {
+fn put(
+    writer: &mut dyn Create,
+    reader: &mut dyn Get,
+    object: &Reference,
+    bytes: &[u8],
+) -> Result<()> {
+    let read_error = match writer.create_if_absent(&object.key, bytes) {
         Ok(_) => Error::Storage,
         Err(Fault::Timeout) => Error::Unconfirmed,
         Err(error) => return Err(Error::Storage(error)),
     };
-    if worker
-        .reader
+    if reader
         .get_exact(&object.key, object.bytes)
         .map_err(read_error)?
         != bytes
@@ -406,7 +410,52 @@ fn fetch(reader: &mut dyn Get, object: &Reference, expected: Digest) -> Result<V
     Ok(bytes)
 }
 
+/// Shared immutable page transport for separately versioned archive formats.
+/// Neither a page nor its provider response is an authenticated checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectKind {
+    Payload,
+    Manifest,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Object {
+    reference: Reference,
+    expected: Digest,
+}
+
+impl Object {
+    pub fn store(&self, writer: &mut dyn Create, reader: &mut dyn Get, bytes: &[u8]) -> Result<()> {
+        if bytes.len() != self.reference.bytes || digest(&[bytes]) != self.expected {
+            return Err(Error::Corrupt);
+        }
+        put(writer, reader, &self.reference, bytes)
+    }
+    pub fn read(&self, reader: &mut dyn Get) -> Result<Vec<u8>> {
+        fetch(reader, &self.reference, self.expected)
+    }
+    pub fn into_reference(self) -> Reference {
+        self.reference
+    }
+}
+
 impl Stream {
+    /// Construct one bounded content-addressed object. The caller still has
+    /// to verify its format, position and authorization against trusted state.
+    pub fn object(self, kind: ObjectKind, expected: Digest, bytes: usize) -> Result<Object> {
+        if !(1..=MAX_PAYLOAD).contains(&bytes) {
+            return Err(Error::Limit);
+        }
+        let kind = match kind {
+            ObjectKind::Payload => "payload",
+            ObjectKind::Manifest => "manifest",
+        };
+        Ok(Object {
+            reference: self.reference(kind, expected, bytes),
+            expected,
+        })
+    }
+
     fn reference(self, kind: &str, id: Digest, bytes: usize) -> Reference {
         Reference {
             key: format!("ahadb/archive/1/{}/{kind}/{}", hex(self.digest()), hex(id)),

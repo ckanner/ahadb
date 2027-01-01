@@ -897,3 +897,42 @@ fn exact_sizes_and_record_totals_are_enforced_independently_of_the_pin() {
     }
     assert_eq!(store.recover(cp).unwrap().records, [approved()]);
 }
+
+#[test]
+fn shared_immutable_objects_keep_the_existing_namespace_and_validation() {
+    let mut s = Store::new();
+    let bytes = b"verified";
+    let id = digest(&[bytes]);
+    for len in [0, MAX_PAYLOAD + 1] {
+        assert_eq!(
+            stream().object(ObjectKind::Payload, id, len),
+            Err(Error::Limit)
+        );
+    }
+    for (kind, name) in [
+        (ObjectKind::Payload, "payload"),
+        (ObjectKind::Manifest, "manifest"),
+    ] {
+        let item = stream().object(kind, id, bytes.len()).unwrap();
+        for bad in [b"changed!".as_slice(), b"short"] {
+            assert_eq!(
+                item.store(&mut s.writer, &mut s.reader, bad),
+                Err(Error::Corrupt)
+            );
+        }
+        assert_eq!(
+            item.read(&mut s.reader),
+            Err(Error::Storage(Fault::Missing))
+        );
+        let count = s.writer.attempts.len();
+        s.writer.fail = Some((count + 1, Fault::Timeout, true));
+        item.store(&mut s.writer, &mut s.reader, bytes).unwrap();
+        item.store(&mut s.writer, &mut s.reader, bytes).unwrap();
+        assert_eq!(item.read(&mut s.reader).unwrap(), bytes);
+        assert_eq!(
+            item.into_reference(),
+            stream().reference(name, id, bytes.len())
+        );
+    }
+    assert_eq!(s.writer.attempts.len(), 4);
+}

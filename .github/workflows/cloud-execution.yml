@@ -54,6 +54,7 @@ jobs:
               peer-network 1
           - lane: archive
             suites: |
+              archive-catchup 1
               bucket-contract 4
               branch-restore 1
               archive-recovery 1
@@ -134,6 +135,12 @@ jobs:
               done
             done
             test "$(grep -c '^BUCKET_' "$report")" = 8
+          fi
+          if [[ "$PROBE" == archive-catchup ]]; then
+            test "$(grep -c '^ARCHIVE_SOURCE ' "$report")" = 1
+            test "$(grep -c '^ARCHIVE_CHILD ' "$report")" = 1
+            grep -Ex 'ARCHIVE_SOURCE voters=3 restarted=2 base=[1-9][0-9]* suffix=4 snapshot_bytes=[1-9][0-9]* objects=[1-9][0-9]* requests=[1-9][0-9]* offline=closed lost_reply=verified' "$report"
+            grep -Ex 'ARCHIVE_CHILD first=[1-9][0-9]* last=[1-9][0-9]* matched=3 revoked=1 corrupt=closed missing=closed replay=verified' "$report"
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1
