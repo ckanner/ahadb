@@ -62,6 +62,8 @@ fn invoke(dir: &Path, trust: &str, step: &str) {
         .lines()
         .filter(|line| line.starts_with("test result:"))
         .collect::<Vec<_>>();
+    // This child selects only stalled_then_catch_up. The unfiltered
+    // parent must separately run assembly::segments::linked_windows.
     if step == "lost" {
         assert!(summaries.is_empty(), "{log}");
         assert_eq!(status.code(), Some(LOST_ACK), "{log}");
@@ -71,7 +73,7 @@ fn invoke(dir: &Path, trust: &str, step: &str) {
             status.success()
                 && summaries.len() == 1
                 && summaries[0].starts_with(
-                    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+                    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;"
                 )
                 && log.contains("SPOOL_OK"),
             "{status} {log}"
