@@ -126,6 +126,7 @@ impl Ledger {
             .max_batch_bytes
             .min(self.limits.max_retained_bytes - self.used);
         let initial = remaining;
+        let mut end = self.offset;
         for m in &batch.members {
             match self.find(m.request)? {
                 Some(Terminal::Receipt { .. }) => return Err(Reject::AlreadyCommitted),
@@ -146,6 +147,9 @@ impl Ledger {
                     return Err(Reject::GuardConflict);
                 }
             }
+            end = end
+                .checked_add(m.delta.len() as u64)
+                .ok_or(Reject::Exhausted)?;
             for field in [&m.delta, &m.result, &m.events] {
                 remaining = remaining
                     .checked_sub(field.len() as u64)
@@ -180,9 +184,15 @@ impl Ledger {
             if let Some((guard, _)) = m.guard {
                 self.guards.insert(guard, cut);
             }
+            let frame_bytes = m.delta.len() as u64;
+            let event_bytes = m.events.len() as u64;
+            self.offset += frame_bytes;
+            self.event_bytes += event_bytes;
             let receipt = Terminal::Receipt {
                 cut,
                 ordinal: ordinal as u32,
+                frame_bytes,
+                event_bytes,
                 result: m.result.clone(),
             };
             self.terminals

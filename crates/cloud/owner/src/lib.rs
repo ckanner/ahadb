@@ -8,6 +8,7 @@
 
 mod execution;
 mod record;
+mod snapshot;
 mod tests;
 
 use execution::{Capture, Engine};
@@ -15,6 +16,7 @@ pub use record::{
     Baseline, Candidate, Claim, Digest, Head, MAX_BASE_BYTES, MAX_BATCH_BYTES, MAX_CUT,
     MAX_MEMBERS, MAX_RETAINED_BYTES, MAX_TASKS, Member, Reply, Row,
 };
+pub use snapshot::MAX_IMAGE_BYTES;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -99,6 +101,10 @@ impl Runtime {
 pub struct Owner {
     runtime: Runtime,
     baseline: Baseline,
+    // A bounded physical generation beneath the never-reset public cut.
+    generation: Baseline,
+    closed: u64,
+    origin: u64,
     head: Head,
     rows: Vec<Row>,
     log: Vec<u8>,
@@ -128,6 +134,19 @@ impl Owner {
         &self.baseline
     }
 
+    /// Last fully materialized physical generation and its absolute log end.
+    /// This describes local adoption only, never a durable GC authorization.
+    pub fn materialized(&self) -> Result<(u64, u64)> {
+        self.head()?;
+        Ok((self.closed, self.origin))
+    }
+
+    /// Absolute offset, including bytes already folded into the base image.
+    pub fn offset(&self) -> Result<u64> {
+        self.head()?;
+        Ok(self.origin + self.log.len() as u64)
+    }
+
     pub fn head(&self) -> Result<Head> {
         if matches!(self.phase, Phase::Isolated) {
             return Err(Error::Isolated);
@@ -155,10 +174,10 @@ impl Owner {
             return Err(Error::Pending);
         }
         record::validate_claims(self.baseline.tasks, claims)?;
-        if self.head.cut >= MAX_CUT || self.charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES {
+        if self.head.cut == u64::MAX || self.full() {
             return Err(Error::Limit);
         }
-        let private = Engine::restore(&self.runtime, &self.baseline, &self.log, &self.rows)?;
+        let private = Engine::restore(&self.runtime, &self.generation, &self.log, &self.rows)?;
         let pending = private.stage(claims)?;
         private.verify(&self.rows, self.log.len())?;
         let capture = private.seal(&self.log, pending)?;
@@ -166,18 +185,19 @@ impl Owner {
     }
 
     fn finish(&mut self, private: Engine, capture: Capture) -> Result<(Candidate, Head)> {
-        let (candidate, log) = capture.checked(self.head)?;
-        let head = self.runtime.call(|| candidate.commitment())?;
+        let (mut candidate, log) = capture.checked(self.head)?;
         let mut expected = self.rows.clone();
         let mut offset = self.log.len();
-        for member in &candidate.members {
-            member.project(&mut expected, offset)?;
+        for member in &mut candidate.members {
+            member.offset = self.origin.checked_add(member.offset).ok_or(Error::Limit)?;
+            member.project(&mut expected, self.origin + offset as u64)?;
             offset += member.delta.len();
         }
+        let head = self.runtime.call(|| candidate.commitment())?;
         private.verify(&expected, offset)?;
         // Independently materialize the real captured bytes. Only the rows
         // actually read back by Turso are eligible for later local adoption.
-        let replayed = Engine::restore(&self.runtime, &self.baseline, &log, &expected)?;
+        let replayed = Engine::restore(&self.runtime, &self.generation, &log, &expected)?;
         self.phase = Phase::Pending(Verified {
             head,
             rows: replayed.recovered,
@@ -223,7 +243,36 @@ impl Owner {
         self.log = log;
         self.charged = charged;
         self.head = approved;
+        if self.full() {
+            self.rotate()?;
+        }
         self.phase = Phase::Ready;
+        Ok(())
+    }
+
+    fn full(&self) -> bool {
+        self.head.cut - self.closed >= MAX_CUT
+            || self.charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES
+    }
+
+    // This exact boundary must be reached by every replica during apply.
+    // Opportunistic local checkpoint timing cannot influence a later frame.
+    fn rotate(&mut self) -> Result<()> {
+        if !self.log.is_empty() {
+            let db = Engine::restore(&self.runtime, &self.generation, &self.log, &self.rows)?;
+            let fresh = Baseline {
+                scope: self.baseline.scope,
+                tasks: self.baseline.tasks,
+                image: db.checkpoint()?,
+            };
+            self.runtime.call(|| fresh.head())?;
+            Engine::restore(&self.runtime, &fresh, &[], &self.rows)?;
+            self.generation = fresh;
+            self.origin += self.log.len() as u64;
+            self.log = Vec::new();
+        }
+        self.closed = self.head.cut;
+        self.charged = 0;
         Ok(())
     }
 
@@ -235,10 +284,10 @@ impl Owner {
         // Reopen each changed prefix and compare both consumed offset and rows.
         // Zero-frame members instead prove an unchanged projection and offset.
         for member in &candidate.members {
-            member.project(&mut rows, log.len())?;
+            member.project(&mut rows, self.origin + log.len() as u64)?;
             log.extend_from_slice(&member.delta);
             if !member.delta.is_empty() {
-                rows = Engine::restore(&self.runtime, &self.baseline, &log, &rows)?.recovered;
+                rows = Engine::restore(&self.runtime, &self.generation, &log, &rows)?.recovered;
             }
         }
         Ok((rows, log))
@@ -256,6 +305,9 @@ impl Runtime {
         expected: Head,
     ) -> Result<Owner> {
         let genesis = baseline.head()?;
+        if groups.len() as u64 > MAX_CUT {
+            return Err(Error::Limit);
+        }
         let mut target = genesis;
         let mut heads = Vec::new();
         let mut total = 0;
@@ -280,7 +332,10 @@ impl Runtime {
         let rows = Engine::restore(&self, &baseline, &[], &rows)?.recovered;
         let mut owner = Owner {
             runtime: self,
+            generation: baseline.clone(),
             baseline,
+            closed: 0,
+            origin: 0,
             head: genesis,
             rows,
             log: Vec::new(),

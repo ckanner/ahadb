@@ -4,6 +4,7 @@
 
 mod change;
 mod inbox;
+mod snapshot;
 mod watch;
 
 use ahadb_decision::{Batch, Digest, Head, Id, Ledger, Operation, Reject, Request, Scope};
@@ -96,6 +97,7 @@ pub struct Projection {
     scope: Scope,
     limits: Limits,
     roots: Vec<Digest>,
+    physical: Option<Digest>,
     next_offset: u64,
     versions: BTreeMap<u16, u32>,
     models: BTreeMap<(Id, Id, Id), usize>,
@@ -124,6 +126,7 @@ impl Projection {
             scope: head.authority.scope,
             limits,
             roots: vec![head.root],
+            physical: None,
             next_offset: 0,
             versions: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -236,6 +239,12 @@ impl Projection {
         let approved = ledger.apply(batch)?;
         // No additional protocol failure is possible below this line.
         self.roots.push(approved.root);
+        self.physical = physical;
+        self.install(next);
+        Ok(approved)
+    }
+
+    fn install(&mut self, next: Staged) {
         self.next_offset = next.offset;
         self.used = next.used;
         self.versions.extend(next.versions);
@@ -244,7 +253,6 @@ impl Projection {
             self.latest.insert(item.task, self.events.len());
             self.events.push(item);
         }
-        Ok(approved)
     }
 
     fn stage(&self, next: &mut Staged, item: Event, encoded: &[u8]) -> Result<()> {

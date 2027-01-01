@@ -9,6 +9,7 @@ pub const MAX_MEMBERS: usize = 16;
 pub const MAX_BASE_BYTES: usize = 256 * 1024;
 pub const MAX_BATCH_BYTES: usize = 64 * 1024;
 pub const MAX_RETAINED_BYTES: usize = 1024 * 1024;
+/// Upper bound per physical generation and for cold replay from genesis.
 pub const MAX_CUT: u64 = 64;
 
 pub type Digest = [u8; 32];
@@ -125,8 +126,11 @@ pub struct Member {
 
 impl Member {
     /// Only validated task numbers address the projection.
-    pub(super) fn project(&self, rows: &mut [Row], offset: usize) -> Result<()> {
-        if self.offset != offset as u64 {
+    pub(super) fn project(&self, rows: &mut [Row], offset: u64) -> Result<()> {
+        offset
+            .checked_add(self.delta.len() as u64)
+            .ok_or(Error::Limit)?;
+        if self.offset != offset {
             return Err(Error::Inconsistent);
         }
         let row = &mut rows[usize::from(self.claim.task - 1)];
@@ -162,7 +166,7 @@ pub struct Candidate {
 impl Candidate {
     pub fn commitment(&self) -> Result<Head> {
         self.charge()?;
-        if self.base.cut >= MAX_CUT {
+        if self.base.cut == u64::MAX {
             return Err(Error::Limit);
         }
         let mut h = Sha256::new();

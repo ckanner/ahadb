@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ahadb-snapshot = { path = "../snapshot" }
 # Turso enables branches without std. The 0.4.x nightly path calls the
 # removed core::intrinsics::abort. Use std::process::abort on both toolchains.
 branches = { version = "=0.4.6", features = ["std"] }

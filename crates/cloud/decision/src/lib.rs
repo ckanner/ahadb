@@ -6,6 +6,8 @@
 //! applying a command. A malformed committed record must stop that replica.
 
 mod batch;
+mod snapshot;
+pub use snapshot::Retention;
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU128};
@@ -63,7 +65,7 @@ pub struct Request {
 }
 
 /// Separate cancellation capacity is reserved even when normal writes are full.
-/// Cumulative payload bytes count deltas, original replies and event envelopes.
+/// Payload bytes count unmaterialized deltas, all replies and event envelopes.
 /// Fixed per-member metadata is bounded independently by the request count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -112,6 +114,8 @@ enum Terminal {
     Receipt {
         cut: u64,
         ordinal: u32,
+        frame_bytes: u64,
+        event_bytes: u64,
         result: Box<[u8]>,
     },
 }
@@ -140,6 +144,11 @@ pub struct Ledger {
     head: Head,
     active: bool,
     limits: Limits,
+    identity: Digest,
+    closed: u64,
+    origin: u64,
+    offset: u64,
+    event_bytes: u64,
     windows: BTreeMap<Id, u64>,
     terminals: BTreeMap<Key, (Digest, Terminal)>,
     operations: BTreeMap<Id, Completed>,
@@ -166,6 +175,11 @@ impl Ledger {
             },
             active: true,
             limits,
+            identity: snapshot::identity(authority, root, &windows, limits),
+            closed: 0,
+            origin: 0,
+            offset: 0,
+            event_bytes: 0,
             windows,
             terminals: BTreeMap::new(),
             operations: BTreeMap::new(),
@@ -245,6 +259,7 @@ impl Ledger {
                 cut,
                 ordinal,
                 result,
+                ..
             }) => {
                 if !self.active || adopted != Some(self.head) {
                     return Ok(Status::PendingApply);
