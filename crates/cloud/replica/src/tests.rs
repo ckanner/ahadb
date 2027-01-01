@@ -933,3 +933,124 @@ async fn v2_proposals_are_separate_from_plain_claims_and_use_project_bound_recei
         assert_eq!(attempt.await.unwrap(), Err(Outcome::Cancelled));
     }
 }
+
+async fn submit_query(service: &Arc<Service>, wake: Arc<Notify>) -> JoinHandle<Reply> {
+    // Independent SHA-256 fixture for project 200, task 1.
+    let request = ahadb_transaction::Request {
+        key: key(11),
+        fingerprint: [
+            187, 76, 198, 241, 235, 184, 18, 231, 22, 193, 145, 191, 26, 35, 165, 253, 16, 104,
+            108, 57, 200, 118, 133, 148, 153, 113, 79, 156, 14, 209, 42, 104,
+        ],
+    };
+    let bytes = br#"{"event_query":"01000000000000000000000000000000c80001"}"#;
+    submit(
+        service,
+        wake,
+        Action::Query,
+        request,
+        bytes.as_slice().into(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn data_reads_use_a_fresh_barrier_without_writing_any_log_position() {
+    let mut c = Cluster::new();
+    let event = event_write(1, 0);
+    let pending = event_request(&c, Action::Transaction, &event, true).await;
+    c.poll(1);
+    pending.await.unwrap().unwrap();
+    let before = c.peers[&1].status().unwrap().applied;
+    let read = submit_query(&c.clients[&1], c.peers[&1].notifier()).await;
+    c.poll(1);
+    let body = read.await.unwrap().unwrap();
+    assert!(body.starts_with(br#"{"cut":"1","event_result":"010000000000000001"#));
+    assert_eq!(before, c.peers[&1].status().unwrap().applied);
+    c.closed = 1;
+    let minority = submit_query(&c.clients[&1], c.peers[&1].notifier()).await;
+    c.poll(1);
+    assert!(!minority.is_finished());
+    assert_eq!(before, c.peers[&1].status().unwrap().applied);
+    drop(c);
+    assert_eq!(minority.await.unwrap(), Err(Outcome::Unknown));
+}
+
+#[tokio::test]
+async fn mixed_or_uncorrelated_query_outputs_never_release_a_pending_response() {
+    let b = barrier(2);
+    let st = ready(1);
+    let events = || Some((b, Ok(EventAnswer::Row(None))));
+    let mut no_waiter = Flow::new(id(1), Ownership::Pinned, width());
+    assert!(
+        no_waiter
+            .finish(
+                false,
+                Ok(Output {
+                    read: Some(b),
+                    events: events(),
+                    ..Output::default()
+                }),
+                st
+            )
+            .is_err()
+    );
+    for case in 0..7 {
+        let (_, service, mut inbox) = installed();
+        let pending = submit_query(&service, inbox.notifier()).await;
+        let mut f = Flow::new(id(1), Ownership::Pinned, width());
+        f.round.term = 1;
+        f.round.verified = Some((head(), true));
+        assert!(matches!(
+            f.next(st, &mut inbox, &mut |_| true),
+            Step::Continue(Plan::ReadEvent(_))
+        ));
+        assert!(matches!(
+            f.next(st, &mut inbox, &mut |_| true),
+            Step::Break(false)
+        ));
+        f.finish(
+            false,
+            Ok(Output {
+                read: Some(b),
+                ..Output::default()
+            }),
+            st,
+        )
+        .unwrap();
+        let mut output = Output::default();
+        match case {
+            0 => output.answer = Some(view(b)),
+            1 => output.receipts = Some(answers(&[1])),
+            2 => output.events = Some((barrier(1), Ok(EventAnswer::Row(None)))),
+            3 => {
+                output.events = events();
+                output.receipts = Some(answers(&[1]));
+            }
+            4 => output.events = Some((b, Err(EventError::Cursor))),
+            _ => output.events = events(),
+        }
+        let current = if case == 5 { ready(2) } else { st };
+        let answer = f.finish(false, Ok(output), current);
+        // A fresh ready term has discarded the entire old round. A late
+        // completion for that previous barrier is also inconsistent.
+        if matches!(case, 4 | 6) {
+            assert!(answer.is_ok(), "case {case}");
+        } else {
+            assert!(matches!(answer, Err(Error::Inconsistent)), "case {case}");
+        }
+        if case == 4 {
+            assert!(f.round.verified.is_none());
+        }
+        drop(f);
+        let value = pending.await.unwrap();
+        match case {
+            4 => assert_eq!(value, Err(Outcome::CursorInvalid)),
+            6 => assert_eq!(
+                value.unwrap().as_ref(),
+                br#"{"cut":"0","event_result":"01"}"#
+            ),
+            _ => assert_eq!(value, Err(Outcome::Unknown)),
+        }
+    }
+}

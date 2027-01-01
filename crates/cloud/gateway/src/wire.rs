@@ -8,7 +8,7 @@ use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::http::{HeaderMap, Method, Response, StatusCode, header, request::Parts};
 
-use crate::{Action, BODY_BYTES, HEADER_BYTES, Outcome, Target};
+use crate::{Action, BODY_BYTES, HEADER_BYTES, Outcome, QUERY_BODY_BYTES, Target};
 
 pub(crate) struct Head<'a> {
     pub action: Action,
@@ -51,6 +51,8 @@ pub(crate) fn respond(result: Result<Bytes, Failure>) -> Response<Body> {
                 Backend(Outcome::Unknown) => (S::GATEWAY_TIMEOUT, "UNKNOWN"),
                 Backend(Outcome::Cancelled) => (S::CONFLICT, "CANCELLED"),
                 Backend(Outcome::IdentityMismatch) => (S::CONFLICT, "IDENTITY_MISMATCH"),
+                Backend(Outcome::CursorInvalid) => (S::CONFLICT, "CURSOR_INVALID"),
+                Backend(Outcome::QueryInvalid) => (S::UNPROCESSABLE_ENTITY, "QUERY_INVALID"),
                 Backend(Outcome::Retired) => (S::GONE, "RETIRED"),
             };
             (status, Body::from(format!(r#"{{"code":"{code}"}}"#)))
@@ -122,6 +124,14 @@ fn check_headers(parts: &Parts) -> Result<(), Failure> {
     Ok(())
 }
 
+fn limit(action: Action) -> usize {
+    if action == Action::Query {
+        QUERY_BODY_BYTES
+    } else {
+        BODY_BYTES
+    }
+}
+
 pub(crate) fn parse(action: Action, parts: &Parts) -> Result<Head<'_>, Failure> {
     use Failure::Malformed;
     if parts.method != Method::POST {
@@ -150,14 +160,14 @@ pub(crate) fn parse(action: Action, parts: &Parts) -> Result<Head<'_>, Failure> 
             return Err(Malformed);
         }
         let bytes = value.parse::<u64>().map_err(|_| Malformed)?;
-        if bytes > BODY_BYTES as u64 {
+        if bytes > limit(action) as u64 {
             return Err(Failure::BodyLimit);
         }
         Some(bytes as usize)
     } else {
         None
     };
-    if (action == Action::Transaction || length.is_some_and(|n| n > 0))
+    if (matches!(action, Action::Transaction | Action::Query) || length.is_some_and(|n| n > 0))
         && field(headers, "content-type")? != "application/json"
     {
         return Err(Malformed);
@@ -200,7 +210,7 @@ pub(crate) async fn body(
     length: Option<usize>,
 ) -> Result<Box<[u8]>, Failure> {
     let ceiling = match action {
-        Action::Transaction => length.unwrap_or(BODY_BYTES),
+        Action::Transaction | Action::Query => length.unwrap_or(limit(action)),
         // A control without explicit framing remains an empty-body operation.
         Action::Lookup | Action::Cancel => length.unwrap_or(0),
     };
@@ -212,7 +222,7 @@ pub(crate) async fn body(
             .into_data()
             .map_err(|_| Failure::Malformed)?;
         frames += 1;
-        if chunk.len() > BODY_BYTES - data.len() || frames > 1024 {
+        if chunk.len() > limit(action) - data.len() || frames > 1024 {
             return Err(Failure::BodyLimit);
         }
         if chunk.len() > ceiling - data.len() {
@@ -220,7 +230,8 @@ pub(crate) async fn body(
         }
         data.extend_from_slice(&chunk);
     }
-    if length.is_some_and(|n| n != data.len()) || (data.is_empty() && action == Action::Transaction)
+    if length.is_some_and(|n| n != data.len())
+        || (data.is_empty() && matches!(action, Action::Transaction | Action::Query))
     {
         return Err(Failure::Malformed);
     }

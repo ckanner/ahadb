@@ -1,6 +1,7 @@
 //! One authenticated and budgeted request crosses from each HTTP stream to
 //! one replica group. The synchronous owner retains the Work until completion.
 mod queue;
+mod read;
 mod tests;
 
 use ahadb_catalog::{Access, Catalog, Credential, Permit, Reject, Work};
@@ -9,12 +10,15 @@ use ahadb_transaction::{
     Answer, Authority, Claim, Decision, EventWrite, Group, Id, Query, Reject as Reason, Request,
     Scope, Write,
 };
+use aws_lc_rs::hmac;
 pub use queue::{Inbox, Item};
+use read::Read;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU8, NonZeroU16};
 use std::sync::Arc;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
+use zeroize::Zeroizing;
 
 type Reply = Result<Box<[u8]>, Outcome>;
 type ProjectPolicy = dyn Fn(Authority, Id, Id, Access) -> bool + Send + Sync;
@@ -22,6 +26,7 @@ type ProjectPolicy = dyn Fn(Authority, Id, Id, Access) -> bool + Send + Sync;
 enum Payload {
     Plain(Claim),
     Event(EventWrite),
+    Read(Box<Read>),
 }
 
 fn nibble(b: u8) -> Result<u8, Outcome> {
@@ -61,17 +66,26 @@ impl Payload {
         Ok(payload)
     }
 
-    fn claim(&self) -> Claim {
+    fn claim(&self) -> Option<Claim> {
         match self {
-            Self::Plain(claim) => *claim,
-            Self::Event(event) => event.claim(),
+            Self::Plain(claim) => Some(*claim),
+            Self::Event(event) => Some(event.claim()),
+            Self::Read(_) => None,
         }
     }
 
-    fn event(&self) -> Option<&EventWrite> {
+    fn task(&self) -> Option<u16> {
+        match self {
+            Self::Read(read) => read.task(),
+            other => other.claim().map(|claim| claim.task),
+        }
+    }
+
+    fn project(&self) -> Option<Id> {
         match self {
             Self::Plain(_) => None,
-            Self::Event(e) => Some(e),
+            Self::Event(event) => Some(event.project()),
+            Self::Read(read) => Some(read.project()),
         }
     }
 }
@@ -79,6 +93,7 @@ impl Payload {
 fn action(kind: Action) -> Access {
     match kind {
         Action::Transaction => Access::Write,
+        Action::Query => Access::Query,
         Action::Lookup => Access::Lookup,
         Action::Cancel => Access::Cancel,
     }
@@ -95,6 +110,7 @@ struct Port {
     scope: Scope,
     tasks: u16,
     writes: mpsc::Sender<Item>,
+    queries: mpsc::Sender<Item>,
     control: mpsc::Sender<Item>,
     ready: Arc<Notify>,
 }
@@ -103,6 +119,7 @@ struct Port {
 /// deployment, subject, grant epochs, revocation and expiry on every call.
 pub struct Router<V> {
     verify: V,
+    cursor: Option<Arc<hmac::Key>>,
     projects: Arc<ProjectPolicy>,
     catalog: Arc<Catalog>,
     ports: BTreeMap<Group, Port>,
@@ -112,6 +129,7 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Router<V> {
     pub fn new(catalog: Arc<Catalog>, verify: V) -> Self {
         Self {
             verify,
+            cursor: None,
             projects: Arc::new(|_, _, _, _| false),
             catalog,
             ports: BTreeMap::new(),
@@ -129,6 +147,18 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Router<V> {
         self
     }
 
+    /// Install a dedicated secret from a trusted key source. All serving
+    /// replicas need the same key. Rotation invalidates earlier cursors.
+    /// The caller remains responsible for wiping its copy of the secret.
+    pub fn with_cursor_key(mut self, secret: [u8; 32]) -> Option<Self> {
+        let secret = Zeroizing::new(secret);
+        if *secret == [0; 32] {
+            return None;
+        }
+        self.cursor = Some(Arc::new(hmac::Key::new(hmac::HMAC_SHA256, &*secret)));
+        Some(self)
+    }
+
     /// The trusted installer registers one database per group. Replacing the
     /// installation requires draining the router, not editing a live binding.
     pub fn register(
@@ -142,6 +172,7 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Router<V> {
         if tasks.get() > ahadb_owner::MAX_TASKS || self.ports.contains_key(&group) {
             return None;
         }
+        let (queries, reads) = mpsc::channel(usize::from(writes.get()));
         let (writes, data) = mpsc::channel(usize::from(writes.get()));
         let (control, resolutions) = mpsc::channel(usize::from(control.get()));
         let ready = Arc::new(Notify::new());
@@ -151,11 +182,12 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Router<V> {
                 scope,
                 tasks: tasks.get(),
                 writes,
+                queries,
                 control,
                 ready: ready.clone(),
             },
         );
-        Some(Inbox::new(data, resolutions, ready))
+        Some(Inbox::new(data, reads, resolutions, ready))
     }
 }
 
@@ -197,7 +229,13 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Backend for Rout
             scope,
             body,
         } = command;
-        let payload = if kind == Action::Transaction || !body.is_empty() {
+        let payload = if kind == Action::Query {
+            Some(Payload::Read(Box::new(Read::parse(
+                request,
+                &body,
+                self.cursor.as_ref(),
+            )?)))
+        } else if kind == Action::Transaction || !body.is_empty() {
             Some(Payload::parse(request, &body)?)
         } else {
             None
@@ -230,19 +268,13 @@ impl<V> Router<V> {
             group_incarnation: route.group_incarnation,
         };
         let port = self.ports.get(&group).ok_or(Outcome::NotAdmitted)?;
-        if port.scope != route.scope
-            || scope != route.scope
-            || work.deadline() != deadline
-            || payload
-                .as_ref()
-                .is_some_and(|p| p.claim().task > port.tasks)
-        {
+        if port.scope != route.scope || scope != route.scope || work.deadline() != deadline {
             return Err(Outcome::NotAdmitted);
         }
-        let sender = if work.action() == Access::Write {
-            &port.writes
-        } else {
-            &port.control
+        let sender = match work.action() {
+            Access::Write => &port.writes,
+            Access::Query => &port.queries,
+            Access::Lookup | Access::Cancel => &port.control,
         };
         let (reply, receive) = oneshot::channel();
         let item = Item {
@@ -253,6 +285,22 @@ impl<V> Router<V> {
             reply,
         };
         item.current().map_err(before)?;
+        // Do not reveal the installation's task range before checking access.
+        if item
+            .payload
+            .as_ref()
+            .and_then(Payload::task)
+            .is_some_and(|task| task > port.tasks)
+        {
+            return Err(if item.work.action() == Access::Query {
+                Outcome::QueryInvalid
+            } else {
+                Outcome::NotAdmitted
+            });
+        }
+        if let Some(Payload::Read(query)) = &item.payload {
+            query.verify(route, item.work.request())?;
+        }
         sender.try_send(item).map_err(|_| Outcome::NotAdmitted)?;
         port.ready.notify_one();
         receive.await.unwrap_or(Err(Outcome::Unknown))

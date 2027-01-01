@@ -90,7 +90,10 @@ dependencies = [
  "ahadb-gateway",
  "ahadb-owner",
  "ahadb-transaction",
+ "aws-lc-rs",
+ "sha2",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -107,6 +110,7 @@ dependencies = [
  "hyper",
  "rcgen",
  "rustls",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-rustls",

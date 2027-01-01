@@ -12,7 +12,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::{Action, Backend, Gateway, HEADER_BYTES, MAX_STREAMS, RESULT_BYTES, duration, wire};
+use crate::{
+    Action, Backend, Gateway, HEADER_BYTES, MAX_STREAMS, QUERY_RESULT_BYTES, duration, wire,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransportError {
@@ -53,6 +55,7 @@ impl<B: Backend> Gateway<B> {
         };
         Router::new()
             .route("/v1/transaction", route(Action::Transaction))
+            .route("/v1/query", route(Action::Query))
             .route("/v1/lookup", route(Action::Lookup))
             .route("/v1/cancel", route(Action::Cancel))
             .fallback(|| async { wire::respond(Err(wire::Failure::Path)) })
@@ -73,7 +76,7 @@ fn protocol(
                 .max_header_list_size(HEADER_BYTES as u32)
                 .max_pending_accept_reset_streams(32)
                 .max_local_error_reset_streams(32)
-                .max_send_buf_size(RESULT_BYTES)
+                .max_send_buf_size(QUERY_RESULT_BYTES)
                 .adaptive_window(false)
                 .initial_stream_window_size(64 * 1024)
                 .initial_connection_window_size(1024 * 1024);

@@ -98,6 +98,8 @@ impl Backend for Recorder {
             b"panic" => panic!("callback lost"),
             b"denied" => Err(Outcome::Denied),
             b"empty" => Ok(Box::default()),
+            b"query-limit" => Ok(vec![2; QUERY_RESULT_BYTES].into()),
+            b"query-extra" => Ok(vec![2; QUERY_RESULT_BYTES + 1].into()),
             b"oversize" => Ok(vec![1; RESULT_BYTES + 1].into()),
             b"exact" => Ok(vec![1; RESULT_BYTES].into()),
             b"smaller" => Ok(vec![1; RESULT_BYTES - 1].into()),
@@ -481,6 +483,16 @@ async fn failure_responses_carry_explicit_non_cacheable_outcomes() {
             "IDENTITY_MISMATCH",
         ),
         (Failure::Backend(Outcome::Retired), 410, "RETIRED"),
+        (
+            Failure::Backend(Outcome::CursorInvalid),
+            409,
+            "CURSOR_INVALID",
+        ),
+        (
+            Failure::Backend(Outcome::QueryInvalid),
+            422,
+            "QUERY_INVALID",
+        ),
     ] {
         let res = wire::respond(Err(failure));
         assert_eq!(res.status().as_u16(), status);
@@ -746,4 +758,51 @@ async fn resolution_accepts_only_an_explicitly_framed_original_document_or_empty
         }
     }
     assert_eq!(gateway.backend.seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn query_envelopes_and_retained_results_have_their_own_pool_and_exact_ceiling() {
+    let (gateway, _) = fixture(b"h2");
+    let q = Action::Query;
+    assert_eq!(QUERY_BODY_BYTES, 12408);
+    assert_eq!(QUERY_RESULT_BYTES, 17408);
+    assert_eq!(gateway.handle(q, request("")).await, Err(BAD));
+    let mut wrong = request("foo");
+    wrong.headers_mut().remove("content-type");
+    assert_eq!(gateway.handle(q, wrong).await, Err(BAD));
+    for length in [false, true] {
+        let mut call = request(vec![1_u8; QUERY_BODY_BYTES + 1]);
+        if length {
+            set(
+                &mut call,
+                "content-length",
+                &(QUERY_BODY_BYTES + 1).to_string(),
+            );
+        }
+        assert_eq!(gateway.handle(q, call).await, Err(Failure::BodyLimit));
+    }
+    gateway
+        .handle(q, request(vec![1_u8; QUERY_BODY_BYTES]))
+        .await
+        .unwrap();
+    assert_eq!(
+        gateway.handle(q, request("query-extra")).await,
+        Err(UNKNOWN)
+    );
+    assert_eq!(
+        gateway.handle(TX, request("query-limit")).await,
+        Err(UNKNOWN)
+    );
+    let qbuf = gateway.handle(q, request("query-limit")).await.unwrap();
+    assert_eq!(qbuf.len(), QUERY_RESULT_BYTES);
+    assert_eq!(gateway.queries_in_flight(), 1);
+    assert_eq!(gateway.handle(q, request("row")).await, Err(Failure::Busy));
+    let tx = gateway.handle(TX, request("row")).await.unwrap();
+    let receipt = gateway.handle(Action::Lookup, request("")).await.unwrap();
+    assert_eq!(gateway.in_flight(), (1, 1));
+    drop(qbuf);
+    assert_eq!(gateway.queries_in_flight(), 0);
+    gateway.handle(q, request("row")).await.unwrap();
+    drop((receipt, tx));
+    assert_eq!(gateway.in_flight(), (0, 0));
 }
