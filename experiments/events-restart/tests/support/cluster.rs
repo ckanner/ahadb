@@ -27,17 +27,25 @@ pub struct Cluster {
     peers: BTreeMap<u64, Process>,
     root: TempDir,
     seed: Seed,
+    entries: u32,
     boot: u64,
     deadline: Instant,
 }
 impl Cluster {
     pub fn new() -> Self {
+        Self::bounded(64, 120)
+    }
+    pub fn rolling() -> Self {
+        Self::bounded(512, 240)
+    }
+    fn bounded(entries: u32, seconds: u64) -> Self {
         let mut c = Self {
             peers: BTreeMap::new(),
             root: tempfile::tempdir_in("/tmp").unwrap(),
-            seed: Seed::new(authority(), windows(), limits(), 16).unwrap(),
+            seed: Seed::new(authority(), windows(), limits(entries), 16).unwrap(),
+            entries,
             boot: 100,
-            deadline: Instant::now() + Duration::from_secs(120),
+            deadline: Instant::now() + Duration::from_secs(seconds),
         };
         for n in 1..=3 {
             fs::create_dir(c.root.path().join(n.to_string())).unwrap();
@@ -96,6 +104,7 @@ impl Cluster {
                 image: base.image.clone(),
                 expected: self.seed.digest(),
                 mode,
+                entries: self.entries,
             },
         );
         let Response::Started(pid, digest) = receive(&mut connection) else {
@@ -135,6 +144,70 @@ impl Cluster {
     }
     pub fn reopen(&mut self, n: u64, p: Progress) {
         self.launch(n, Mode::Exact(p));
+        assert_eq!(self.status(n), (false, p));
+    }
+    pub fn certify(&mut self) -> Certificate {
+        let votes = [1, 2, 3].map(|n| {
+            let Response::Certified(v) = self.call(n, Action::Prove) else {
+                panic!("missing voter")
+            };
+            let s = v.verify(n).statement();
+            assert_eq!(s.group, self.seed.group());
+            let p = self.status(n).1;
+            assert_eq!(
+                (s.index, s.term, s.digest),
+                (p.commit, p.last_term, p.digest)
+            );
+            v
+        });
+        for v in &votes[1..] {
+            assert_eq!(
+                (v.index, v.term, v.digest, v.state),
+                (
+                    votes[0].index,
+                    votes[0].term,
+                    votes[0].digest,
+                    votes[0].state
+                )
+            );
+        }
+        Certificate(Box::new(votes))
+    }
+
+    pub fn rebuild(&mut self, n: u64, c: &Certificate) {
+        assert!(matches!(
+            self.call(n, Action::Rebuild(c.clone())),
+            Response::Finished
+        ));
+    }
+
+    pub fn compact(&mut self, n: u64, c: &Certificate) -> u64 {
+        let prior = self.status(n).1;
+        assert!(matches!(
+            self.call(n, Action::Compact(c.clone())),
+            Response::Finished
+        ));
+        assert_eq!(self.status(n).1, prior);
+        // Measure only the known, certified generation. Never discover a
+        // current state by listing or choosing a local file.
+        let file = self
+            .root
+            .path()
+            .join(n.to_string())
+            .join("log")
+            .join(format!("roll-{:016x}", c.index()))
+            .join("image");
+        let size = fs::metadata(file).unwrap().len();
+        assert!((1..=8 * 1024 * 1024).contains(&size));
+        size
+    }
+
+    pub fn restore_at(&mut self, n: u64, p: Progress, c: &Certificate) {
+        self.launch(n, Mode::Compacted(p, c.clone()));
+        assert_eq!(self.status(n), (false, p));
+    }
+    pub fn reconcile(&mut self, n: u64, p: Progress, old: &Certificate, next: &Certificate) {
+        self.launch(n, Mode::Transition(p, old.clone(), next.clone()));
         assert_eq!(self.status(n), (false, p));
     }
     fn drive(&mut self, node: u64, cmd: Action) -> (Option<u64>, Option<Seen>) {

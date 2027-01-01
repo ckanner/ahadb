@@ -5,6 +5,7 @@
 //! proposals, administrative actions or the replica channel as a client API.
 mod event;
 mod projection;
+mod replay;
 mod wire;
 
 use ahadb_consensus as raft;
@@ -18,8 +19,9 @@ pub use event::{EventAnswer, EventHit, EventQuery, EventWrite};
 pub use events::{
     Access, CURSOR_BYTES, Change, Delivery, Error as EventError, Event as Record, Position,
 };
-pub use projection::{Node, Open};
-pub use raft::{Group, Identity, Packet, Progress, ReadId};
+pub use projection::{Node, Open, Recovery};
+pub use raft::{Group, Identity, Packet, Progress, Proof, ReadId, Statement};
+pub use replay::Replay;
 pub use sql::{Baseline, Row};
 pub use state::{Authority, Digest, Head, Id, Key, Limits, Reject, Request, Scope};
 pub use state::{Operation, Resolution};

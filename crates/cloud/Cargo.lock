@@ -225,10 +225,12 @@ dependencies = [
 name = "ahadb-transaction"
 version = "0.1.0"
 dependencies = [
+ "ahadb-checkpoint",
  "ahadb-consensus",
  "ahadb-decision",
  "ahadb-events",
  "ahadb-owner",
+ "ahadb-snapshot",
  "sha2",
  "tempfile",
  "thiserror 2.0.30",

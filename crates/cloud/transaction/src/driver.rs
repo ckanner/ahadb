@@ -24,6 +24,21 @@ pub enum Open {
     Exact(Progress),
 }
 
+/// The caller authenticates each voter using the frozen roster and retains
+/// the certified transition separately from the volume being recovered.
+pub enum Recovery<'a> {
+    Compacted(&'a [Proof; 3]),
+    Transition {
+        previous: Option<&'a [Proof; 3]>,
+        next: &'a [Proof; 3],
+    },
+}
+
+enum Start<'a> {
+    Original(Open),
+    Rolling(Progress, Recovery<'a>),
+}
+
 impl Node {
     pub fn open(
         path: &Path,
@@ -33,16 +48,58 @@ impl Node {
         expected: Digest,
         mode: Open,
     ) -> Result<Self> {
+        Self::start(path, identity, boot, seed, expected, Start::Original(mode))
+    }
+
+    /// Reopen at an independently witnessed exact tip. A certified historical
+    /// cut alone cannot determine the latest committed suffix.
+    pub fn recover_at(
+        path: &Path,
+        identity: Identity,
+        boot: Id,
+        seed: Seed,
+        expected: Digest,
+        tip: Progress,
+        recovery: Recovery<'_>,
+    ) -> Result<Self> {
+        Self::start(
+            path,
+            identity,
+            boot,
+            seed,
+            expected,
+            Start::Rolling(tip, recovery),
+        )
+    }
+
+    fn start(
+        path: &Path,
+        identity: Identity,
+        boot: Id,
+        seed: Seed,
+        expected: Digest,
+        mode: Start<'_>,
+    ) -> Result<Self> {
         if seed.digest() != expected || identity.deployment != seed.authority.scope.deployment {
             return Err(Error::Inconsistent);
         }
         let group = seed.group();
         let machine = Projection::open(seed)?;
         let host = match mode {
-            Open::Create => raft::Host::create(path, identity, &[group], boot, machine)?,
-            Open::Fenced => raft::Host::recover(path, identity, &[group], boot, machine)?,
-            Open::Exact(progress) => {
+            Start::Original(Open::Create) => {
+                raft::Host::create(path, identity, &[group], boot, machine)?
+            }
+            Start::Original(Open::Fenced) => {
+                raft::Host::recover(path, identity, &[group], boot, machine)?
+            }
+            Start::Original(Open::Exact(progress)) => {
                 raft::Host::recover_exact(path, identity, &[(group, progress)], boot, machine)?
+            }
+            Start::Rolling(tip, Recovery::Compacted(proofs)) => {
+                raft::Host::recover_compacted(path, identity, (group, tip), proofs, boot, machine)?
+            }
+            Start::Rolling(tip, Recovery::Transition { previous, next }) => {
+                raft::Host::reconcile(path, identity, (group, tip), previous, next, boot, machine)?
             }
         };
         Ok(Self {
@@ -52,6 +109,26 @@ impl Node {
             node: identity.node,
             pending: None,
         })
+    }
+
+    /// Freeze a certified-cut candidate. Does not publish any new read lease.
+    pub fn prove(&mut self) -> Result<Proof> {
+        self.host.prove(self.group).map_err(Error::from)
+    }
+
+    /// Rebuild a lost candidate from a fresh, independent installation.
+    pub fn rebuild_candidate(&mut self, proofs: &[Proof; 3], seed: Seed) -> Result<()> {
+        if seed.digest() != self.seed {
+            return Err(Error::Inconsistent);
+        }
+        let fresh = Projection::open(seed)?;
+        self.host
+            .rebuild_candidate(self.group, proofs, fresh)
+            .map_err(Error::from)
+    }
+
+    pub fn compact(&mut self, proofs: &[Proof; 3]) -> Result<()> {
+        self.host.compact(self.group, proofs).map_err(Error::from)
     }
 
     /// Diagnostics only. Never use a ready flag as a read lease.
@@ -131,7 +208,7 @@ impl Node {
         let (status, machine) = self.host.inspect(self.group)?;
         if !status.ready
             || status.applied != status.progress.last_index
-            || status.applied >= raft::PROPOSAL_LIMIT
+            || !matches!(self.host.can_propose(self.group), Ok(true))
         {
             return Err(Error::Unavailable);
         }
@@ -169,6 +246,8 @@ impl Node {
     }
 
     fn propose(&mut self, base: Head, action: Action) -> Result<Output> {
+        let (status, machine) = self.host.inspect(self.group)?;
+        machine.reserve_control(status.progress.last_index - status.applied)?;
         self.step(raft::Event::Propose(action.encode(self.seed, base)), None)
     }
 
