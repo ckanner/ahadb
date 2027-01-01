@@ -24,7 +24,7 @@ HEAD 仍是严格 JSON，沿用原有字段与上限，增加以下必填字段�
 ```
 
 上面只是新增字段片段，不是完整 HEAD。实现位于
-[`crates/scap-object/src/format.rs`](../../crates/scap-object/src/format.rs)。
+[`crates/ahadb-object/src/format.rs`](../../crates/ahadb-object/src/format.rs)。
 
 | 字段 | 本批严格约束 | 含义 |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ ACL、quota、lifecycle 和窗口关闭均遵循同样规则。
 
 ## 3. 一次操作捕获一个物理命名空间
 
-[`ObjectContext`](../../crates/scap-object/src/object_context.rs) 同时持有后端 Arc、完整
+[`ObjectContext`](../../crates/ahadb-object/src/object_context.rs) 同时持有后端 Arc、完整
 逻辑 Scope、物理 `storage_generation` 与共享隔离状态。
 
 - 观察到 HEAD 的路径，从该次已校验且已授权的 HEAD 捕获 `storage.active_generation`。
@@ -105,7 +105,7 @@ Database 后，已捕获的对象操作仍使用原命名空间和原后端。
 
 ## 4. 私有元数据条件发布
 
-[`PreparedHead`](../../crates/scap-object/src/head_publication.rs) 的字段不可由调用方
+[`PreparedHead`](../../crates/ahadb-object/src/head_publication.rs) 的字段不可由调用方
 修改。内部构造器接收原 `Snapshot`、候选 HEAD 与原 deadline，校验后捕获：
 
 - 原始后端 Arc 与永久 HEAD key；
@@ -150,14 +150,14 @@ HEAD5 witness 为 **79,621 bytes**，距离 HEAD 上限仍有 **182,523 bytes**�
 
 对应单元检查位于：
 
-- [`format_tests.rs`](../../crates/scap-object/src/format_tests.rs)：必填字段、严格类型、
+- [`format_tests.rs`](../../crates/ahadb-object/src/format_tests.rs)：必填字段、严格类型、
   旧格式、未知技术状态、技术/业务序号关系和确切最大编码长度；
-- [`head_publication_tests.rs`](../../crates/scap-object/src/head_publication_tests.rs)：
+- [`head_publication_tests.rs`](../../crates/ahadb-object/src/head_publication_tests.rs)：
   无对象读取的元数据 CAS、捕获后不可重绑定、内容型 ETag 的 ABA、原 deadline、
   UNKNOWN 的两种实际后端结果和初次创建约束；
-- [`object_context_tests.rs`](../../crates/scap-object/src/object_context_tests.rs)：
+- [`object_context_tests.rs`](../../crates/ahadb-object/src/object_context_tests.rs)：
   物理命名空间与原后端固定，原始 frame 和哈希不变；
-- [`tests.rs`](../../crates/scap-object/src/tests.rs) 与 Catalogue 边界测试：全部业务
+- [`tests.rs`](../../crates/ahadb-object/src/tests.rs) 与 Catalogue 边界测试：全部业务
   构造器的 serial 推进、耗尽不发布，以及命名屏障继续使用业务 revision。
 
 发布前仍需要本候选自身的完整 unit/四维覆盖，以及更新后的独立真实 HTTP/S3、native

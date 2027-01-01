@@ -322,9 +322,9 @@ def verify_source(evidence, events):
     require(all(manifest.get(name) == expected for name, expected in value["inputs"].items()),
             "runtime build inputs differ from actual fixture source")
     tools = inputs["tools"]
-    require(set(tools) == {"scapd", "node", "weed"}, "actual tool inventory changed")
-    equal(tools["scapd"], value["binary"], "invoked service differs from release build")
-    for name, event in (("scapd", "service_started"), ("node", "probe_started"), ("weed", "backend_started")):
+    require(set(tools) == {"ahadb-server", "node", "weed"}, "actual tool inventory changed")
+    equal(tools["ahadb-server"], value["binary"], "invoked service differs from release build")
+    for name, event in (("ahadb-server", "service_started"), ("node", "probe_started"), ("weed", "backend_started")):
         field = "node_sha256" if name == "node" else "binary_sha256"
         require(one(events, event)[field] == tools[name]["sha256"] == digest(Path(tools[name]["path"])),
                 "invoked executable bytes changed")

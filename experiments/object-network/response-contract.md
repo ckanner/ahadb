@@ -43,7 +43,7 @@ python experiments/object-network/listing_build.py \
   --evidence /absolute/new-build-evidence
 
 python experiments/object-network/response_contract.py \
-  --worker /absolute/development-target/debug/examples/scap-object-listing \
+  --worker /absolute/development-target/debug/examples/ahadb-object-listing \
   --weed /absolute/pinned/weed \
   --bounded --build-receipt /absolute/new-build-evidence/build.json \
   --evidence /absolute/new-response-evidence

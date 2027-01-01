@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Raw TCP contract against the real scapd binary, without LLVM unit profiles.
+"""Raw TCP contract against the real ahadb-server binary, without LLVM unit profiles.
 
 Only /healthz is queried after startup. A real pinned local S3 backend is needed
 for the permanent instance claim; this experiment does not prove database,
@@ -134,7 +134,7 @@ def exercise(binary, evidence, weed):
     (evidence / "plan.json").write_text(json.dumps({"schema": 1, "profile": PROFILE,
         "cases": ["capacity", "first_header_deadline", "keepalive_header_deadline",
                   "header_bytes_at", "header_bytes_over", "header_count_at", "header_count_over", "h2"],
-        "scope": "real scapd TCP, healthz only after local S3 identity claim, no cloud S3 or RSS verdict"}, indent=2) + "\n")
+        "scope": "real ahadb-server TCP, healthz only after local S3 identity claim, no cloud S3 or RSS verdict"}, indent=2) + "\n")
     clients, process, backend = [], None, None
     try:
         with tempfile.TemporaryDirectory(prefix="scap-tcp-") as temporary, contextlib.ExitStack() as teardown:

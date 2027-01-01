@@ -7,7 +7,7 @@ import { CodecError, FORMAT_LIMITS, fingerprint, validateResult, decodeResult } 
 const SMALL = { maxStatements: 8, maxSqlBytes: 1024, maxParameters: 16, maxColumns: 16,
   maxRows: 32, maxResultBytes: 4096, maxValueBytes: 128, maxInputBytes: 4096 };
 const empty = Buffer.from('534341505245533100000000', 'hex');
-// Exact fixture from crates/scap-sql/src/tests.rs at main 8190506.
+// Exact fixture from crates/ahadb-sql/src/tests.rs at main 8190506.
 const golden = Buffer.from([
   83,67,65,80,82,69,83,49,1,0,0,0,1,0,0,0,1,0,0,0,120,1,0,0,0,1,42,
   0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,

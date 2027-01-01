@@ -12,14 +12,14 @@
 
 | 当前代码事实 | 位置（相对于仓库） | 对 N3 的约束 |
 | --- | --- | --- |
-| `Scope` 包含 deployment、tenant、database、incarnation、generation；完整 Scope 进入不可变对象封装与 key | `crates/scap-object/src/format.rs:35–50,458–471` | 不能把现有 `Scope.generation` 当 GC 计数器 |
+| `Scope` 包含 deployment、tenant、database、incarnation、generation；完整 Scope 进入不可变对象封装与 key | `crates/ahadb-object/src/format.rs:35–50,458–471` | 不能把现有 `Scope.generation` 当 GC 计数器 |
 | Catalogue 从创建身份导出 Scope，`own` 要求 HEAD Scope 与创建描述符完全相等 | `catalogue/records.rs:82–132`；`catalogue/mod.rs:386–409` | 改 generation 会破坏名称、创建来源及请求所属数据库身份 |
 | HEAD format 3、对象 envelope format 2；每个窗口的索引是完整 `Vec<Entry>` | `format.rs:218–277,370–399`；`lib.rs:372–418,627–652` | 现在每次 append 要读写整个窗口索引，需显式格式升级 |
 | 最多保留当前与前两个已满窗口；close_full 只去掉逻辑引用 | `lib.rs:597–624` | 请求退休不等于物理回收 |
 | 每次冷恢复校验数据树、所有保留窗口及原始结果 | `lib.rs:342–369,810–858` | 分段后不能只校验被查询的枝而忽略坏枝 |
 | `StoredResult.data_root` 是原提交回执的一部分，读取原结果不会遍历此历史数据根 | `lib.rs:437–460`；`docs/engineering/object-runtime.md:41–58` | 结果保留不自动产生 PITR 历史快照保留义务 |
 | 暖 Session 查询只做一次 fresh HEAD GET，再从本地 SQLite 镜像查询 | `lib.rs:1062–1075` | 不应给每次热查询附加 pin Add/Release CAS |
-| Objects 只有 exact GET 和条件 PUT，没有 LIST、DELETE 或版本枚举 | `crates/scap-object-store/src/lib.rs:32–48,64–68,175–199` | 不能把 GC 直接装进现有 writer 对象接口 |
+| Objects 只有 exact GET 和条件 PUT，没有 LIST、DELETE 或版本枚举 | `crates/ahadb-object-store/src/lib.rs:32–48,64–68,175–199` | 不能把 GC 直接装进现有 writer 对象接口 |
 | 当前 `Lifecycle::Maintenance` 仍可读，没有 pin、freeze/drain 或删除授权 | `lib.rs:167–210,554–570` | 不能把现有维护状态解释成 GC 安全屏障 |
 
 现有硬上界包括：`MAX_REQUESTS=65,536`、`MAX_HEAD_BYTES=256 KiB`、单结果不超过 `64 MiB`，默认每窗口 `4,096` 条、`256 MiB` 结果预算，最多三个窗口；默认 SQLite cache `64 MiB`，普通操作 30 秒、恢复 1,800 秒。这些是配置/格式边界，不是已测吞吐，也不是整个 S3 bucket 的物理成本上界。来源：`format.rs:12–32,112–120,197–213` 与 `options.rs:30–55`。
@@ -50,7 +50,7 @@
 
 ### 2.3 最小隔离改动范围
 
-生产代码限定在 `crates/scap-object/src/{format.rs,lib.rs,request_index.rs}` 及该模块实际需要的子模块、对应单元测试。`format.rs` 定义严格 codec/类型边界；`request_index` 实现独立的查找、COW 插入、全树遍历；`lib.rs` 接入创建、append、resolve 和完整历史验证。Native SQLite、SQL codec、store、service actor、SDK 的公共语义不变。
+生产代码限定在 `crates/ahadb-object/src/{format.rs,lib.rs,request_index.rs}` 及该模块实际需要的子模块、对应单元测试。`format.rs` 定义严格 codec/类型边界；`request_index` 实现独立的查找、COW 插入、全树遍历；`lib.rs` 接入创建、append、resolve 和完整历史验证。Native SQLite、SQL codec、store、service actor、SDK 的公共语义不变。
 
 必须同步新格式说明和独立真实验收 oracle；现有 `experiments/object-service/audit_wire.py` 明确检查 HEAD 3，`service_oracle.py` 汇总也写死 3，不能在正式 gate 中放过旧解析器或简单替换数字而不验证新树。新增生产文件须进入正常逐文件覆盖统计，不借测试分类或排除规则逃避覆盖。Catalogue 的创建来源、Scope 与名称语义虽不修改，仍需跑既有回归。
 

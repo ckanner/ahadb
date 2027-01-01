@@ -8,7 +8,7 @@
 ## 已有保证与待测问题
 
 [执行隔离设计](../architecture/execution-isolation-and-throughput.md) 已限制 actor 数、
-排队数和 control 预留。[准入](../../crates/scap-service/docs/intake-reservations.md)、
+排队数和 control 预留。[准入](../../crates/ahadb-service/docs/intake-reservations.md)、
 普通 `/v1` 输出池和 HTTP 发送期限约束各自实际拥有的资源。它们没有共同构成进程 RSS、
 磁盘或网络带宽硬上限。`pages_per_actor` 在操作完成后决定是否保留 Session，不能据此拒绝
 正在下载的数据库，也不能预留恢复期间的磁盘空间。
@@ -48,7 +48,7 @@ object-reclamation-runtime，不能把其功能故障验证冒充持续 GC 服�
 
 资源采样目标为 100 ms，记录实际间隔与缺口。父进程不能直接用未经证明的
 `/proc/Popen.pid`，本环境存在不同 PID 视图。首选 owned pre-exec launcher 打开自身
-`/proc/self` directory fd，经私有 socket 传给父进程，再 exec 原样正式 scapd；采样使用
+`/proc/self` directory fd，经私有 socket 传给父进程，再 exec 原样正式 ahadb-server；采样使用
 这个实际目录 fd，并核对原 start ticks、boot id 和 exec 后二进制身份。若环境不能提供
 可信映射，RSS/FD/线程必须标记 unavailable；不能改用父进程或全容器值冒充。
 结束时用 owned `wait4` 的 kernel usage 另列生命周期 maxrss。代理、Node、后端和共享

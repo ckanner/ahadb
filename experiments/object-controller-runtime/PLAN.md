@@ -1,7 +1,7 @@
 # 自动控制器与 HEAD9 的真实组合回归
 
 此合同只覆盖一个固定的故障历史，不替代 owner、snapshot、资源或 AWS 专项。
-实际组件为生产 controller CLI / Fleet / HTTP、Node SDK、三个独立 scapd、原生
+实际组件为生产 controller CLI / Fleet / HTTP、Node SDK、三个独立 ahadb-server、原生
 SQLite 和 SeaweedFS 4.51。S3 代理只观察并逐请求验签；HTTP 代理只在两个指定
 成功响应后关闭连接。不得用 mock 状态、模型输出或手工 owner RPC 替代接管。
 
@@ -13,7 +13,7 @@ SQLite 和 SeaweedFS 4.51。S3 代理只观察并逐请求验签；HTTP 代理�
 2. 在发送前持久保存三笔不同请求。前两笔通过真实 HTTP 执行，保存原 ACK 和原
    result bytes；每次更新递增 counter、randomblob(64)、random()。事务二之后捕获
    一个 S1 snapshot，保存其原引用、point 和输入。
-3. 事务三在真实 scapd 已成功返回后丢弃 HTTP ACK。SDK 必须只发送一次 execute
+3. 事务三在真实 ahadb-server 已成功返回后丢弃 HTTP ACK。SDK 必须只发送一次 execute
    并返回 UNKNOWN。原服务响应另由代理保存，不能伪称它是客户端 ACK。
 4. 启动生产 controller CLI，必须先观察 healthy 且没有 mutation。SIGKILL A、
    owned wait4 后删除 A 的整个缓存。固定 policy、5s tick、3 次失败、5s span、

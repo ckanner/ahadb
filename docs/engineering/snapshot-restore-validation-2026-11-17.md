@@ -3,7 +3,7 @@
 日期：2026-11-17。产品候选见 [PR #63](https://github.com/ckanner/scap/pull/63)，
 后续组合见 [PR #65](https://github.com/ckanner/scap/pull/65)。协议见
 [HEAD9/S2 设计](../architecture/retained-snapshot-restore.md)，HTTP、配置与 SDK 见
-[恢复合同](../../crates/scap-service/docs/restore.md)。逐项源码、二进制、失败及计数见
+[恢复合同](../../crates/ahadb-service/docs/restore.md)。逐项源码、二进制、失败及计数见
 [机器记录](../evidence/snapshot-restore-local-2026-11-17.json)。
 
 S2 的核心、全部元数据消费者、认证 HTTP、Node SDK 和独立恢复资源已经实现。

@@ -48,7 +48,7 @@ async function contract() {
   // @ts-expect-error Resource ownership requires a joinable close, not fetch alone.
   new OwnerControllerFleet({ entries: [], transport: { fetch } });
   await fleet.close(); void activeTicks; void activeRequests; void notCertified;
-  const entries = readControllerEntries('/example/controller.json', { SCAP_OWNER_CONTROLLER_TOKEN: undefined });
+  const entries = readControllerEntries('/example/controller.json', { AHADB_OWNER_CONTROLLER_TOKEN: undefined });
   const configured = new OwnerControllerFleet({ entries });
   await runControllerFleet(configured, { signal: AbortSignal.abort(), outputFd: 1 });
   // @ts-expect-error A process loop always requires an explicit shutdown signal.

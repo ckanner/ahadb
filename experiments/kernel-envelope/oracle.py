@@ -348,7 +348,7 @@ def check_case(root, item, record, children):
         require(stdout == b'' and same(output_event(stderr, 'valid-admission'),
                 {'event': 'configuration_validated', 'kernel_resource_envelope': True}), 'valid-admission')
     elif name in spec.REJECTIONS:
-        require(stdout == b'' and stderr == b'scapd: RESOURCE_ENVELOPE\n', 'fail-closed-admission')
+        require(stdout == b'' and stderr == b'ahadb-server: RESOURCE_ENVELOPE\n', 'fail-closed-admission')
     else:
         pressure(name, stdout, stderr, snapshot, lifetime)
     cleanup(root, item, record, snapshot, children)

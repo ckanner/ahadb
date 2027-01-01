@@ -425,7 +425,7 @@ export function parseJson(text) {
 /**
  * result_hash names the whole SCAPOBJ2 Result object, not the naked SQL bytes.
  * All interpolated numbers/hashes below came through receipt validation. This
- * exact format-2 struct order matches scap_object::format::encode_object.
+ * exact format-2 struct order matches ahadb_object::format::encode_object.
  * Decimal strings are never routed through a JavaScript Number.
  */
 export function resultHash(value, raw) {

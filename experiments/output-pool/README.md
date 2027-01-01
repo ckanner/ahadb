@@ -8,7 +8,7 @@
 python3 -m unittest discover -s experiments/output-pool -p 'test_*.py' -v
 python3 experiments/output-pool/run.py \
   --source-root /absolute/frozen-source \
-  --server /absolute/release/scapd \
+  --server /absolute/release/ahadb-server \
   --build-record /absolute/service-build/build.json \
   --weed /absolute/weed \
   --transport-profile bounded \

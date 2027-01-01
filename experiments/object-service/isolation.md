@@ -1,6 +1,6 @@
 # Bounded actor isolation: real HTTP and signed S3 contract
 
-This contract executes the actual release `scapd`, its statically linked native
+This contract executes the actual release `ahadb-server`, its statically linked native
 SQLite, the public Node SDK, and SeaweedFS 4.51. It is separate from Rust unit
 coverage. SeaweedFS is an S3 compatibility backend; this result is not an AWS
 Standard/Express qualification or a production throughput measurement.
@@ -81,7 +81,7 @@ python3 experiments/object-service/build.py \
   --target-dir /absolute/isolated-release \
   --evidence /absolute/isolation-build-evidence
 python3 experiments/object-service/isolation_contract.py \
-  --server /absolute/isolated-release/release/scapd \
+  --server /absolute/isolated-release/release/ahadb-server \
   --weed /absolute/weed \
   --build-record /absolute/isolation-build-evidence/build.json \
   --evidence /absolute/isolation-evidence

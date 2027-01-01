@@ -23,7 +23,8 @@ class CoverageGateTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        # Match main() on systems where the temporary directory is a symlink.
+        self.root = Path(self.directory.name).resolve()
         self.source = "crates/example/src/lib.rs"
         self.write(self.source, "pub fn answer() -> u8 { 42 }\n")
         self.write("crates/example/src/tests.rs", "// unit fixture\n")

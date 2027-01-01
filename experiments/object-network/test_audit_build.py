@@ -50,7 +50,7 @@ class OriginalBuildControls(unittest.TestCase):
         self.assertEqual(result["executable_native_bytes"],"verified")
 
     def test_rebound_manifest_cannot_omit_a_real_source_input(self):
-        name="crates/scap-sql/src/lib.rs"
+        name="crates/ahadb-sql/src/lib.rs"
         def omit(value):
             del value["inputs"][name]
             value["input_sha256"]=hashlib.sha256(json.dumps(value["inputs"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
@@ -103,7 +103,7 @@ class OriginalBuildControls(unittest.TestCase):
                 if fault=="source":events[1]["target"]["src_path"]="/other/main.rs"
                 elif fault=="manifest":events[1]["manifest_path"]="/other/Cargo.toml"
                 elif fault=="profile":events[1]["profile"]["test"]=True
-                elif fault=="filenames":events[1]["filenames"]=["/other/scap-object-network"]
+                elif fault=="filenames":events[1]["filenames"]=["/other/ahadb-object-network"]
                 elif fault=="link_library":events[0]["linked_libs"]=["dylib=sqlite3"]
                 elif fault=="link_path":events[0]["linked_paths"]=["native=/unrelated"]
                 elif fault=="native_record":events.insert(0,copy.deepcopy(events[0]))

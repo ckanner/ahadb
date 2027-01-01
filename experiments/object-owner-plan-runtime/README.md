@@ -34,9 +34,9 @@ python3 -B scripts/source_manifest.py capture \
   /absolute/evidence/owner-fixture-source.json
 
 python3 -B experiments/object-owner-plan-runtime/run.py \
-  --server /absolute/target/service/release/scapd \
+  --server /absolute/target/service/release/ahadb-server \
   --build-record /absolute/evidence/service-build/build.json \
-  --worker /absolute/target/native/release/scap-object-network \
+  --worker /absolute/target/native/release/ahadb-object-network \
   --seed-build-record /absolute/evidence/native-build-02/build.json \
   --weed /absolute/bin/weed \
   --node /absolute/bin/node \

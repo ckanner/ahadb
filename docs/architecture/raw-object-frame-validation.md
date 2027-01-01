@@ -2,7 +2,7 @@
 
 本层只整理现有 `SCAPOBJ2` 解码：在复制 Chunk 或 Result 的 raw payload 之前，校验原始帧的哈希、完整逻辑 `Scope`、类型、长度和该对象自身的结构约束。对象格式、哈希算法、公开的 `decode_object` 返回类型与错误分类不变；它不启用多物理世代、pin、freeze、copy、GC 或维护接口。
 
-实现位于 [object_frame.rs](../../crates/scap-object/src/object_frame.rs)，与 [format.rs](../../crates/scap-object/src/format.rs) 的 `Envelope` 规则共用语义校验函数。`ValidatedFrame<'a>` 是内部类型，保留输入 `&'a [u8]` 和已解码的有界 JSON metadata。metadata 中的 Chunk/Result `bytes` 必须是空数组；真正的 raw payload 继续借用原输入。它没有修改原始帧、重新解析或重新生成原始哈希的接口。
+实现位于 [object_frame.rs](../../crates/ahadb-object/src/object_frame.rs)，与 [format.rs](../../crates/ahadb-object/src/format.rs) 的 `Envelope` 规则共用语义校验函数。`ValidatedFrame<'a>` 是内部类型，保留输入 `&'a [u8]` 和已解码的有界 JSON metadata。metadata 中的 Chunk/Result `bytes` 必须是空数组；真正的 raw payload 继续借用原输入。它没有修改原始帧、重新解析或重新生成原始哈希的接口。
 
 ## 校验与转换顺序
 
@@ -35,6 +35,6 @@
 
 ## 验证范围
 
-[新增单元测试](../../crates/scap-object/src/object_frame_tests.rs) 检查借用阶段没有物化 raw Vec、精确原始切片身份、非规范化 JSON 的字节与哈希保留、owned 返回值脱离输入后的生命期、完整 Scope、嵌入 raw 字段、类型和本对象结构。现有 [format 测试](../../crates/scap-object/src/format_tests.rs) 继续通过公开编码与解码路径检查全部边界、外层 `Limit` 优先级和其余 `Corrupt` 结果。覆盖策略将新生产模块正常纳入第一方单元分母，不豁免代码或用集成 profile 补足。
+[新增单元测试](../../crates/ahadb-object/src/object_frame_tests.rs) 检查借用阶段没有物化 raw Vec、精确原始切片身份、非规范化 JSON 的字节与哈希保留、owned 返回值脱离输入后的生命期、完整 Scope、嵌入 raw 字段、类型和本对象结构。现有 [format 测试](../../crates/ahadb-object/src/format_tests.rs) 继续通过公开编码与解码路径检查全部边界、外层 `Limit` 优先级和其余 `Corrupt` 结果。覆盖策略将新生产模块正常纳入第一方单元分母，不豁免代码或用集成 profile 补足。
 
 实际执行结果由绑定源码的验证记录报告；此设计说明本身不代表 unit、native 或真实对象存储验收已经通过。

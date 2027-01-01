@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual scapd startup claims on pinned local S3, outside unit coverage.
+"""Actual ahadb-server startup claims on pinned local S3, outside unit coverage.
 
 No product behavior is implemented here: the fixture provisions SeaweedFS,
 relays signed requests, controls process loss/transport faults, and checks the
@@ -92,7 +92,7 @@ class Service:
     def expect_failure(self, code):
         status, usage = NET.wait_child(self.child, 15)
         assert status == 1, (self.label, status, self.stderr.read_text())
-        assert self.stderr.read_text() == f"scapd: {code}\n", self.stderr.read_text()
+        assert self.stderr.read_text() == f"ahadb-server: {code}\n", self.stderr.read_text()
         assert not self.ready(), "failed startup exposed a listener"
         assert not list(self.cache.iterdir()), "failed claim created service worker files"
         NET.record(self.suite.evidence, "startup_rejected", label=self.label, worker=self.worker,

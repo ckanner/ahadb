@@ -5,7 +5,7 @@ SCOPES = {name: base_spec.direct(number) for name, number in
           (('current', 7301), ('superseded', 7302), ('proof', 7303))}
 ROLES = ('A', 'B', 'C')
 WORKERS = {'A': (9401,), 'B': (9402,), 'C': (9403,)}
-NATIVE_WORKER = 9400  # Native assembler receipt is bound; this profile uses scapd's native engine.
+NATIVE_WORKER = 9400  # Native assembler receipt is bound; this profile uses ahadb-server's native engine.
 NAMED = {}
 LIMITS = dict(base_spec.LIMITS)
 TIMEOUTS = dict(base_spec.TIMEOUTS)

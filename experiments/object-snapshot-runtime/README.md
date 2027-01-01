@@ -1,7 +1,7 @@
 # HEAD9 S1 真实 retained snapshot 合同
 
 [PLAN.md](PLAN.md) 是运行前冻结的分母，`spec.py` 给出输入，`run.py` 只装配正式
-`scapd`、native worker、公开 Node SDK 和真实签名 SeaweedFS。
+`ahadb-server`、native worker、公开 Node SDK 和真实签名 SeaweedFS。
 没有产品算法替身，也没有 S3 伪造正向 HEAD。一次正常运行仍只输出
 `OBSERVED_NOT_AUDITED`，随后由独立 `oracle.py` 审计；原件不能覆盖或改成另一轮结果。
 
@@ -31,9 +31,9 @@ PYTHONDONTWRITEBYTECODE=1 python -m unittest discover \
   -s experiments/object-snapshot-runtime -p 'test_*.py' -v
 node --check experiments/object-snapshot-runtime/client.mjs
 python experiments/object-snapshot-runtime/run.py \
-  --server /absolute/release/scapd \
+  --server /absolute/release/ahadb-server \
   --build-record /absolute/service-build/build.json \
-  --worker /absolute/release/scap-object-network \
+  --worker /absolute/release/ahadb-object-network \
   --seed-build-record /absolute/native-build/build.json \
   --weed /absolute/weed --node /absolute/node \
   --evidence /absolute/new-observation-directory

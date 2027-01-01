@@ -26,7 +26,7 @@ Scope 为 `(deployment=1, tenant=7, database=7301/7302/7303, incarnation=1, gene
 
 每 Scope 先经 create / activate / 两次 SQL 建表并写入非确定性 `randomblob(64)`、`random()` 返回值，再通过公开 policy 赋予当前 ADMIN11/12。后续恢复绝不重放 SQL；逐字节 lookup 原 receipt/result，最终查询验证 `counter=2` 和原最后一次 blob。
 
-固定 Node v22.16.0、SeaweedFS 4.51、正式 release build receipt。scapd 的 SQLite native archive 必须在 receipt 中实际存在且 SHA 匹配；本合同的 SQL 经正式服务内 native SQLite 执行。native seed worker 的同源 receipt 同时核验，**本合同不启动 seed worker**，其独立原生进程和三 retained 窗口工作量由主 owner-plan 合同负责。
+固定 Node v22.16.0、SeaweedFS 4.51、正式 release build receipt。ahadb-server 的 SQLite native archive 必须在 receipt 中实际存在且 SHA 匹配；本合同的 SQL 经正式服务内 native SQLite 执行。native seed worker 的同源 receipt 同时核验，**本合同不启动 seed worker**，其独立原生进程和三 retained 窗口工作量由主 owner-plan 合同负责。
 
 SDK control 90s / recovery 300s，服务 HTTP/S3 120s，owner_prepare 保持 core 原 30s，proxy hold 180s，整体 1200s。三个原 prepare 的原 HTTP 调用均须在 30s 内结束；不续期、不重试、不重建输入。HTTP/S3 observer 的资源与关闭上界沿用主合同。两个 daemon 处理竞争，避免同 Scope 同 control lane 的人为依赖环。
 

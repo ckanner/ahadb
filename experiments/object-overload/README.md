@@ -19,7 +19,7 @@
 
 ## 执行
 
-需要正式 release `scapd` 及完整构建 receipt、Node 22.16.0、SeaweedFS 4.51。
+需要正式 release `ahadb-server` 及完整构建 receipt、Node 22.16.0、SeaweedFS 4.51。
 运行前提交并冻结夹具及正式产品来源；与其他测试、编译和后端负载协调安静窗口。
 
 ```sh
@@ -29,7 +29,7 @@ node --check experiments/object-overload/probe.mjs
 
 python experiments/object-overload/run.py \
   --source-root /absolute/frozen-product-checkout \
-  --server /absolute/release/scapd \
+  --server /absolute/release/ahadb-server \
   --build-record /absolute/service-build/build.json \
   --weed /absolute/weed \
   --evidence /absolute/evidence/object-overload-attempt-1

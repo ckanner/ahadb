@@ -20,7 +20,7 @@
 启用 `admission.read_pool` 后，只有 `query` 进入固定 query worker pool，每个 reader
 持有独立的完整私有镜像。每次强读重新读取 HEAD、检查当前权限和数据根；SQL 前的
 stale-cache 检查允许沿原 deadline 重建一次，第二次变化直接返回错误。已经开始的
-SQL 和失败写请求不重放。详见[读池合同](../../crates/scap-service/docs/read-pool.md)。
+SQL 和失败写请求不重放。详见[读池合同](../../crates/ahadb-service/docs/read-pool.md)。
 
 ## 必须保持的不变量
 
@@ -66,7 +66,7 @@ HTTP/SDK/签名 S3 的来源与独立负控见
 
 本文件最初开发时的 scoped 单元记录保留如下。后续 #31/#32 的组合 workspace、真实 HTTP/S3 与冷热隔离验收已完成并合入，最新冻结身份和失败修正过程见[验收记录](../engineering/catalogue-actors-validation.md)。下方最初阶段的 NOT_RUN 不是该后续候选的状态，后续新增目录/恢复/索引仍须按自己的输入单独验证。
 
-最初 actor 开发候选的 Rust 1.90 服务 unit **70/70**、workspace 严格 clippy 和 fresh nightly unit 已运行。来自完整 workspace unit-only profile 的 12 个 `scap-service` 生产文件行/函数/region/branch 计数均覆盖全部实际分母；`catalogue.rs`、`lib.rs`、`main.rs` 没有可测 branch region，明确为 0/0，不把它们宣称为测得的 100% 分支覆盖。主要改动文件的精确计数如下。
+最初 actor 开发候选的 Rust 1.90 服务 unit **70/70**、workspace 严格 clippy 和 fresh nightly unit 已运行。来自完整 workspace unit-only profile 的 12 个 `ahadb-service` 生产文件行/函数/region/branch 计数均覆盖全部实际分母；`catalogue.rs`、`lib.rs`、`main.rs` 没有可测 branch region，明确为 0/0，不把它们宣称为测得的 100% 分支覆盖。主要改动文件的精确计数如下。
 
 | 文件 | 行 | 函数 | region | branch |
 | --- | --- | --- | --- | --- |

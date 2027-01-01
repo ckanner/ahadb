@@ -1,6 +1,6 @@
 # 实际进程的永久 worker identity 启动合同
 
-`run.py` 只装配正式 `scapd`、已固定的 SeaweedFS 4.51 和实际签名 HTTP。
+`run.py` 只装配正式 `ahadb-server`、已固定的 SeaweedFS 4.51 和实际签名 HTTP。
 产品代码负责条件创建与 exact GET；夹具不实现或替换身份分配、启动或 fencing。
 它不设置 `LLVM_PROFILE_FILE`，不能用这份进程验收补单位覆盖。
 
@@ -14,7 +14,7 @@
 
 ```bash
 python3 experiments/worker-instance/run.py \
-  --binary /path/to/frozen/scapd \
+  --binary /path/to/frozen/ahadb-server \
   --weed /path/to/pinned/weed \
   --evidence /tmp/scap-instance-new-run
 ```
@@ -38,7 +38,7 @@ runner 保存源码文件摘要、实际 executable/backend 摘要、每次原�
 
 ```bash
 python3 experiments/worker-instance/auto.py \
-  --binary /path/to/frozen/scapd \
+  --binary /path/to/frozen/ahadb-server \
   --weed /path/to/pinned/weed \
   --evidence /tmp/scap-auto-instance-new-run
 ```

@@ -55,7 +55,7 @@ python3 -B experiments/object-service/build.py \
   --target-dir /tmp/scap-group-width-release \
   --evidence /tmp/scap-group-width-evidence/build
 python3 -B experiments/group-width-load/run.py \
-  --binary /tmp/scap-group-width-release/release/scapd \
+  --binary /tmp/scap-group-width-release/release/ahadb-server \
   --build-record /tmp/scap-group-width-evidence/build/build.json \
   --weed /path/to/weed --node /path/to/node \
   --evidence /tmp/scap-group-width-evidence/run

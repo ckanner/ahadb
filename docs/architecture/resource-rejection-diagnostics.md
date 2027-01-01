@@ -14,10 +14,10 @@ actor、响应预算和 discovery 的首个拒绝门槛。#69 第一组竞争负
 单库数据队列额度为 `72 - 8 = 64`。请求在进入队列前就可能被租户 intake 拒绝。
 本次保持原容量与持久化协议，先报告实际触发预算，再扩展固定分阶段负载。
 
-实现入口为 [rejection](../../crates/scap-service/src/rejection.rs)、
-[intake](../../crates/scap-service/src/intake.rs)、
-[scheduler](../../crates/scap-service/src/scheduler.rs)、
-[HTTP](../../crates/scap-service/src/http.rs) 和
+实现入口为 [rejection](../../crates/ahadb-service/src/rejection.rs)、
+[intake](../../crates/ahadb-service/src/intake.rs)、
+[scheduler](../../crates/ahadb-service/src/scheduler.rs)、
+[HTTP](../../crates/ahadb-service/src/http.rs) 和
 [SDK parser](../../sdk/node/src/resource_rejection.js)。
 
 ## 2. 采集与可见性
@@ -84,7 +84,7 @@ x-scap-rejection: v=1;reason=native_recovery_busy
 
 快照是固定大小的 Copy 值，不随数据库和租户数量增长。HTTP 扩展存储和开启时的
 格式化存在小额分配，不能称零开销；这些固定有界 header／allocator 开销仍处于
-[既有 body 预算](../../crates/scap-service/docs/intake-reservations.md)声明范围之外。
+[既有 body 预算](../../crates/ahadb-service/docs/intake-reservations.md)声明范围之外。
 没有新增无限标签、全局采样历史或后台队列。
 
 ## 4. SDK 与请求结果

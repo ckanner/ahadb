@@ -22,7 +22,7 @@ class WorkerDouble:
         self.config, self.responses = config, list(responses)
         self.pending, self.invocations = None, []
         self.identity = {"pid": config["worker"]}
-        self.binary={"path":"/synthetic/scap-object-network","sha256":"a"*64}
+        self.binary={"path":"/synthetic/ahadb-object-network","sha256":"a"*64}
 
     def begin(self, operation, **values):
         if self.pending is not None:

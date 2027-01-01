@@ -205,7 +205,7 @@ def run(args):
                   'fixture_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=shared.ROOT, text=True).strip(),
                   'build_source_commit': receipt['source_commit'],
                   'tools': {name: {'path': str(path), 'sha256': sha(path)} for name, path in (
-                      ('scapd', args.binary), ('node', args.node), ('weed', args.weed))}}
+                      ('ahadb-server', args.binary), ('node', args.node), ('weed', args.weed))}}
         support.save_json(args.evidence / 'inputs.json', inputs)
         support.save_json(args.evidence / 'plan.json', contract.plan)
         for name, enabled in spec.ROUNDS:

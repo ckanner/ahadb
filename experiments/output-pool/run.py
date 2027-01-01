@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed real output-pool pressure contract; all database work uses scapd/SDK."""
+"""Fixed real output-pool pressure contract; all database work uses ahadb-server/SDK."""
 from __future__ import annotations
 
 import argparse
@@ -103,7 +103,7 @@ class Suite:
         self.node = Path(shutil.which(args.node) or args.node).resolve()
         self.fixture = fixture_inputs()
         self.tools = {name: {'path': str(path.resolve()), 'sha256': self.build.digest(path)}
-                      for name, path in (('node', self.node), ('weed', args.weed), ('scapd', args.server))}
+                      for name, path in (('node', self.node), ('weed', args.weed), ('ahadb-server', args.server))}
 
     def setup(self):
         assert 'LLVM_PROFILE_FILE' not in os.environ and 'NODE_V8_COVERAGE' not in os.environ
@@ -152,7 +152,7 @@ class Suite:
                 cwd=self.source, stdout=out, stderr=out,
                 env=dict(os.environ, SCAP_TEST_ACCESS=self.backend.access, SCAP_TEST_SECRET=self.backend.secret))
         self.identity = self.network.process_identity(self.process)
-        self.events.emit('service_started', identity=self.identity, binary=self.tools['scapd'], endpoint=self.endpoint,
+        self.events.emit('service_started', identity=self.identity, binary=self.tools['ahadb-server'], endpoint=self.endpoint,
                          worker_instance=config['worker_instance'], spawn_requested_ns=spawn_requested_ns,
                          configuration_sha256=self.build.digest(path))
         bound = time.monotonic() + 20

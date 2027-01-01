@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BINARY = 'scap-resource-limits'
+BINARY = 'ahadb-resource-limits'
 
 
 def digest(path):

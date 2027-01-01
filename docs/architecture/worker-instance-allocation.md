@@ -14,8 +14,8 @@ JSON 数字、空白、前导零、负号、大小写变体和未知字段仍拒
 每个 authority bucket 先执行一次明确的管理命令：
 
 ```bash
-scapd --init-worker-allocator /absolute/scap-service.json HIGH_WATER
-scapd /absolute/scap-service.json
+ahadb-server --init-worker-allocator /absolute/ahadb-service.json HIGH_WATER
+ahadb-server /absolute/ahadb-service.json
 ```
 
 初始化要求配置采用 `"auto"`，使用配置中的同一 S3 后端和凭据，不启动数据库 worker 或

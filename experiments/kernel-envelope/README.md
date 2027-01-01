@@ -1,6 +1,6 @@
 # Kernel resource envelope：真实内核合同
 
-固定 **14 个实际场景**：正式 release `scapd --check-config` 的 1 个准入成功和 9 个
+固定 **14 个实际场景**：正式 release `ahadb-server --check-config` 的 1 个准入成功和 9 个
 拒绝，以及独立压力程序的 OOM、CPU throttle、任务数拒绝和 ENOSPC 后释放/重用。
 完整冻结输入、判据、证据链和信任边界见 [PLAN.md](PLAN.md)。生产设计见
 [内核资源准入](../../docs/architecture/kernel-resource-envelope.md)。
@@ -13,7 +13,7 @@ shell 分隔字符，以便原 `ExecStart` 可以无歧义绑定到完整 argv�
 ```sh
 python3 -B -m unittest discover -s experiments/kernel-envelope -p test_contract.py
 python3 -B experiments/kernel-envelope/run.py \
-  --server /absolute/target/release/scapd \
+  --server /absolute/target/release/ahadb-server \
   --build-record /absolute/build/build.json \
   --evidence /absolute/new-kernel-evidence
 python3 -B experiments/kernel-envelope/oracle.py /absolute/new-kernel-evidence

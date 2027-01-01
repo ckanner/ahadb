@@ -31,7 +31,7 @@
 | 有界模型 | 89 tests；664 份正向历史、30 个正确拒绝的负对照，694 份原始产物逐份核对摘要 |
 | 工程检查 | workspace／网络实验的 fmt、Clippy、仓库链接与 JSON、Actionlint、开发脚本语法全部通过 |
 
-`crates/scap-service/src/lib.rs` 与 `main.rs` 在当前结构下没有 branch region，明确记录为 0/0；其行、函数、region 均有非零分母。没有把 0/0 描述为测得的 100% 分支覆盖，也没有以聚合总数掩盖缺文件。
+`crates/ahadb-service/src/lib.rs` 与 `main.rs` 在当前结构下没有 branch region，明确记录为 0/0；其行、函数、region 均有非零分母。没有把 0/0 描述为测得的 100% 分支覆盖，也没有以聚合总数掩盖缺文件。
 
 | Node 生产模块 | 全部命中的函数 | 全部正计数的 V8 ranges |
 | --- | --- | --- |

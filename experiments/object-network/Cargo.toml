@@ -1,5 +1,5 @@
 [package]
-name = "scap-object-network"
+name = "ahadb-object-network"
 version = "0.0.0"
 edition = "2021"
 rust-version = "1.90"
@@ -8,13 +8,13 @@ publish = false
 [workspace]
 
 [[example]]
-name = "scap-object-listing"
+name = "ahadb-object-listing"
 path = "listing_worker.rs"
 
 [dependencies]
-scap-object = { path = "../../crates/scap-object" }
-scap-object-store = { path = "../../crates/scap-object-store" }
-scap-sql = { path = "../../crates/scap-sql" }
+ahadb-object = { path = "../../crates/ahadb-object" }
+ahadb-object-store = { path = "../../crates/ahadb-object-store" }
+ahadb-sql = { path = "../../crates/ahadb-sql" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.145"
 

@@ -48,19 +48,19 @@ discovery 绑定和最终身份传入实际 worker。源代码独立审查没有
 
 | 变动生产文件 | 行 | 函数 | Region | Branch |
 | --- | ---: | ---: | ---: | ---: |
-| `crates/scap-service/src/instance.rs` | 118/118 | 10/10 | 171/171 | 24/24 |
-| `crates/scap-service/src/config.rs` | 241/241 | 24/24 | 318/318 | 66/66 |
-| `crates/scap-service/src/daemon.rs` | 322/322 | 34/34 | 482/482 | 44/44 |
+| `crates/ahadb-service/src/instance.rs` | 118/118 | 10/10 | 171/171 | 24/24 |
+| `crates/ahadb-service/src/config.rs` | 241/241 | 24/24 | 318/318 | 66/66 |
+| `crates/ahadb-service/src/daemon.rs` | 322/322 | 34/34 | 482/482 | 44/44 |
 
 全仓门禁退出码仍为 1，仅报告以下原有零 branch 分母，没有其他未覆盖的生产计数：
 
-- `crates/scap-object/src/catalogue/types.rs`
-- `crates/scap-object/src/object_frame.rs`
-- `crates/scap-service/src/catalogue.rs`
-- `crates/scap-service/src/lib.rs`
-- `crates/scap-service/src/main.rs`
-- `crates/scap-service/src/owner_wire.rs`
-- `crates/scap-service/src/snapshot_wire.rs`
+- `crates/ahadb-object/src/catalogue/types.rs`
+- `crates/ahadb-object/src/object_frame.rs`
+- `crates/ahadb-service/src/catalogue.rs`
+- `crates/ahadb-service/src/lib.rs`
+- `crates/ahadb-service/src/main.rs`
+- `crates/ahadb-service/src/owner_wire.rs`
+- `crates/ahadb-service/src/snapshot_wire.rs`
 
 本次扩展没有更改覆盖阈值、排除项或测试源码分类，也没有用真实进程结果填补单位分母。
 

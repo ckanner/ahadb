@@ -2,7 +2,7 @@
 
 ## 状态与用途
 
-本切片在 `crates/scap-object/src/closure.rs` 实现私有、只读的完整闭包校验，并接入现有 `Database::activate` 与 named Complete 的 `verify_closure`。它以同一次 exact HEAD GET 得到的原始 `Snapshot` 为起点，保留原 `ObjectContext` 和绝对 deadline。现有调用方在闭包校验之后的 fresh exact HEAD 检查、原 ETag 条件发布顺序不变。
+本切片在 `crates/ahadb-object/src/closure.rs` 实现私有、只读的完整闭包校验，并接入现有 `Database::activate` 与 named Complete 的 `verify_closure`。它以同一次 exact HEAD GET 得到的原始 `Snapshot` 为起点，保留原 `ObjectContext` 和绝对 deadline。现有调用方在闭包校验之后的 fresh exact HEAD 检查、原 ETag 条件发布顺序不变。
 
 这一步提供后续按原始字节复制对象需要的校验基础。当前没有 copy sink、checkpoint、promotion、generation 切换、pin、GC DELETE 或公开维护接口。HEAD5 仍只接受 `storage.active_generation = storage.allocated_through = 1`。不能把这里的 `Complete` 当成维护授权、SQL ACK 或可安全删除源对象的证明。
 
@@ -35,7 +35,7 @@ RequestIndex 是有序 B+ tree。每个 frame 自身验证节点内的严格顺�
 
 ## Retained Result 的边界
 
-保留结果使用与正常 lookup 相同的 `check_retained_result`。该函数验证完整 `Request`（epoch、id、principal、fingerprint），`sequence <= original HEAD.sequence`，`transition.revision <= original HEAD.revision`，以及 allocation-free 的 `scap_sql::validate_result(raw, durable_sql_limits())`。游标另外将 raw 长度与索引 Entry 的 `result_bytes` 比较，并在完成时核对每个窗口的总数量、结果字节和 committed/cancelled 数量。
+保留结果使用与正常 lookup 相同的 `check_retained_result`。该函数验证完整 `Request`（epoch、id、principal、fingerprint），`sequence <= original HEAD.sequence`，`transition.revision <= original HEAD.revision`，以及 allocation-free 的 `ahadb_sql::validate_result(raw, durable_sql_limits())`。游标另外将 raw 长度与索引 Entry 的 `result_bytes` 比较，并在完成时核对每个窗口的总数量、结果字节和 committed/cancelled 数量。
 
 历史结果按 durable wire 上界校验，不能因当前请求 admission 配额调低而把原先合法的 retained Result 判为损坏。取消项沿用原有 transition revision 校验，不能因为没有 Result 对象便跳过。
 

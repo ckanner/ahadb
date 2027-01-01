@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Eight fixed terminal-retirement families on real scapd/native SQLite/S3."""
+"""Eight fixed terminal-retirement families on real ahadb-server/native SQLite/S3."""
 from __future__ import annotations
 
 import argparse

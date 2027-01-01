@@ -502,7 +502,7 @@ def resource_envelope(directory, events, samples, projections, inputs):
         need(len(files) == expected['files'] and sum(item.stat().st_size for item in files) == expected['file_bytes'],
              'resource-sealed-prefix-changed')
     for pid, row in starts.items():
-        expected = inputs['tools'][{'service': 'scapd', 'node': 'node', 'backend': 'weed'}[row['role']]]
+        expected = inputs['tools'][{'service': 'ahadb-server', 'node': 'node', 'backend': 'weed'}[row['role']]]
         same(row['executable'], expected['path'], 'resource-process-source')
         same(row['identity'], ends[pid]['identity'], 'resource-process-identity')
         same(row['role'], ends[pid]['role'], 'resource-process-role')
@@ -736,7 +736,7 @@ def verify(directory):
     for cell in spec.cells():
         with deadline(spec.DEADLINES['audit_seconds']):
             report = audit_cell(directory / cell['name'], cell['group_commit'], spec.CONTRACTS[cell['rate']])
-        same(report['binary'], inputs['tools']['scapd'], 'observed-service-binary')
+        same(report['binary'], inputs['tools']['ahadb-server'], 'observed-service-binary')
         geometry = report['geometry_and_cost']['seed']
         if seed is None:
             seed = geometry

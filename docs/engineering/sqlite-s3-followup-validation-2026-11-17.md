@@ -60,7 +60,7 @@ copy 的 source GET、target PUT、readback 与镜像大小分别计账。HTTP �
 实际分配的数值 worker。staging 是逻辑准入，不是物理磁盘/RSS 硬配额。
 
 详见 [S2 设计](../architecture/retained-snapshot-restore.md)、
-[接口与配置](../../crates/scap-service/docs/restore.md)及
+[接口与配置](../../crates/ahadb-service/docs/restore.md)及
 [专项验证](snapshot-restore-validation-2026-11-17.md)。
 
 ### 自动实例编号与永久防复用

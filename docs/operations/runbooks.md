@@ -1,6 +1,6 @@
 # 当前运行边界
 
-当前已提供内部 Rust 单库 API、正式认证 HTTP 服务 `scapd`、仓库内 Node SDK、名称目录、全目录发现、静态 owner 路由及显式协调；服务端使用不可变 scope，显式 create／takeover／activate。配置与完整操作见[HTTP 运行手册](http-service.md)。Node 包尚未发布 npm；自动故障探测与后台 owner controller 尚未实现。旧三节点配置和 SDK 不适用于新协议。
+当前已提供内部 Rust 单库 API、正式认证 HTTP 服务 `ahadb-server`、仓库内 Node SDK、名称目录、全目录发现、静态 owner 路由及显式协调；服务端使用不可变 scope，显式 create／takeover／activate。配置与完整操作见[HTTP 运行手册](http-service.md)。Node 包尚未发布 npm；自动故障探测与后台 owner controller 尚未实现。旧三节点配置和 SDK 不适用于新协议。
 
 装配S3时显式提供endpoint、region、bucket、access key、secret和可选session token。只在本地测试显式允许HTTP；正式端点要求TLS。凭据不写入仓库、日志或回执。
 
@@ -22,4 +22,4 @@ Linux 文件系统类型检查已经实现：服务配置和直接 Engine 入口
 
 生产接线应在恢复期限内显式准备 Session。每次操作仍读取新 HEAD；出现 `StaleSnapshot` 后丢弃会话并重新恢复当前根。发生 UNKNOWN 或 CommittedButUnavailable 保留原 Request，先查证原结果，不能为了重试生成新 ID。恢复需要足够的本地文件空间，page cache 目标不等于 RSS 配额。
 
-热发布复用原 HEAD 的不可变依赖；禁止外部覆盖、删除可达对象或设置 bucket TTL。损坏调查需完整冷校验并保全根。HEAD6 提供显式管理员复制/晋升和持久 checkpoint 回收，默认没有 GC 删除权限；启用方式见[管理接口](../../crates/scap-service/docs/reclamation.md)，实际完成状态见[本批验收](../engineering/head6-runtime-validation.md)。普通请求不能提交任意 key/ETag 删除，也不能把当前 active/copy target 当候选。持续监控后端实际总量与 orphan 增长；默认单库文件配额不能代替对象存储预算，单次 sweep 结束不代表以后没有迟到 PUT。
+热发布复用原 HEAD 的不可变依赖；禁止外部覆盖、删除可达对象或设置 bucket TTL。损坏调查需完整冷校验并保全根。HEAD6 提供显式管理员复制/晋升和持久 checkpoint 回收，默认没有 GC 删除权限；启用方式见[管理接口](../../crates/ahadb-service/docs/reclamation.md)，实际完成状态见[本批验收](../engineering/head6-runtime-validation.md)。普通请求不能提交任意 key/ETag 删除，也不能把当前 active/copy target 当候选。持续监控后端实际总量与 orphan 增长；默认单库文件配额不能代替对象存储预算，单次 sweep 结束不代表以后没有迟到 PUT。

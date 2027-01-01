@@ -17,8 +17,8 @@
 这只是候选方向；较小组也可能增加 HEAD 发布次数和 S3 成本，实际组宽取决于
 已到达队列，不能预设它一定更快。
 
-生产 [scheduler](../../crates/scap-service/src/scheduler/group.rs) 已按配置取兼容的
-队列前缀，没有等待凑组；[profile](../../crates/scap-service/src/group.rs) 已支持 4。
+生产 [scheduler](../../crates/ahadb-service/src/scheduler/group.rs) 已按配置取兼容的
+队列前缀，没有等待凑组；[profile](../../crates/ahadb-service/src/group.rs) 已支持 4。
 本轮新增实验、独立审计与结果，不需要新增生产分支。生产默认继续关闭组提交。
 即使局部性能判定通过，也不自动改变默认配置或宣称生产 SLO 达标。
 

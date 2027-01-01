@@ -1,6 +1,6 @@
 # HEAD9：显式保留快照与新 Scope 恢复
 
-状态更新（2026-11-17）：S2 新 Scope 恢复已有 Rust core、独立服务恢复池、严格 HTTP 和 Node SDK 实现候选，正在独立冻结验收。实现及预算见[服务 S2 合同](../../crates/scap-service/docs/restore.md)，实际故障专项见[object-restore-runtime](../../experiments/object-restore-runtime/README.md)。以下历史模型与 S1 结果不认证新 S2 实现。模型运行结论以带完整源码指纹的独立manifest为准；本文不预先声明通过。本次精化的固定实现输入为 HEAD8 候选 `e3bdf7b6a3e5ee2bf9114e8e571f0b8a64e53492`。方案初稿基于 `3e850357478133ae2b76007c3e0e9609d3d8ac02`；原 `core-freeze-01.json` 摘要 `4ef26b654748b1d21a1d483ba22c7e2f6ebeba2de4a25884d27c93cc3916927b` 只对应当时 core 字节。HEAD8 的正式验收不认证本文的新协议。
+状态更新（2026-11-17）：S2 新 Scope 恢复已有 Rust core、独立服务恢复池、严格 HTTP 和 Node SDK 实现候选，正在独立冻结验收。实现及预算见[服务 S2 合同](../../crates/ahadb-service/docs/restore.md)，实际故障专项见[object-restore-runtime](../../experiments/object-restore-runtime/README.md)。以下历史模型与 S1 结果不认证新 S2 实现。模型运行结论以带完整源码指纹的独立manifest为准；本文不预先声明通过。本次精化的固定实现输入为 HEAD8 候选 `e3bdf7b6a3e5ee2bf9114e8e571f0b8a64e53492`。方案初稿基于 `3e850357478133ae2b76007c3e0e9609d3d8ac02`；原 `core-freeze-01.json` 摘要 `4ef26b654748b1d21a1d483ba22c7e2f6ebeba2de4a25884d27c93cc3916927b` 只对应当时 core 字节。HEAD8 的正式验收不认证本文的新协议。
 
 2026-11-11 接续审查：S1 已进入 #59 组合，专项真实历史及独立负控见
 [组合验收](../engineering/sqlite-s3-integration-validation.md)；该本地结果没有实现 S2。
@@ -238,8 +238,8 @@ prepare 竞态是先前实际模型错误：原合法交错返回 Corrupt，而�
 | 目录状态机 | `catalogue/create.rs`、`inspect.rs`、`control.rs`、`terminal.rs` | `resume_create`／`abort_create` 当前内部最多循环4步；S2 接口提取明确 one-step，最多一个权威 CAS。Copying 不 Bind/Ready；Copied 引用 completion 必须 exact 验证，Missing 不重建 |
 | 发现与部署恢复 | `catalogue/discovery_records.rs`、`discovery_names.rs`、`recovery_job.rs` | 每种可恢复阶段保持固定 recipe／creation，识别部分复制和永久取消；旧 Empty 完成器不能推进 Restore，不能因已有 HEAD 就报告 Ready |
 | 跨 Scope 数据 | `data_tree::{walk,check_node,check_chunk}`、`ObjectContext::from_snapshot`／`save` | 单 chunk 缓冲和有界后序栈重编码，不把 source frame/hash 直接复用到 target，不采用全库 PageBatch/BTreeMap |
-| 原生验证 | `scap-object-sqlite` 的 `ImageBuilder` 与 `SqliteWriter::open` | 目标额度的临时镜像、完整 native integrity_check 与拒绝提交 gate；不授予可写 Session，不套用源当前 quota |
-| 服务资源 | `scap-service/src/catalogue.rs`、`catalogue_scheduler.rs`、HTTP catalogue | 当前普通目录 worker 无 restore 私有目录／长恢复资源；新增 recovery admission、独立 owned worker、临时盘 lease、GET/PUT/readback 预算与统一 deadline |
+| 原生验证 | `ahadb-object-sqlite` 的 `ImageBuilder` 与 `SqliteWriter::open` | 目标额度的临时镜像、完整 native integrity_check 与拒绝提交 gate；不授予可写 Session，不套用源当前 quota |
+| 服务资源 | `ahadb-service/src/catalogue.rs`、`catalogue_scheduler.rs`、HTTP catalogue | 当前普通目录 worker 无 restore 私有目录／长恢复资源；新增 recovery admission、独立 owned worker、临时盘 lease、GET/PUT/readback 预算与统一 deadline |
 | wire 与 SDK | catalogue wire、`sdk/node/src/catalogue.js`、`catalogue_wire.js`、`transport.js` | 严格新 intent/reference/progress 与长 copy 操作分类；单次 POST、UNKNOWN 不改原 intent、不隐藏重放；显式 inspect/resume/abort |
 
 实施次序是先固定格式与状态机及独立模型，再接通有界 copy／native capability，随后

@@ -9,7 +9,7 @@
 ```sh
 python experiments/object-service/build.py --target-dir /path/to/new-target --evidence /path/to/new-build
 python experiments/object-dynamic-fleet-runtime/run.py \
-  --server /path/to/new-target/release/scapd --build-record /path/to/new-build/build.json \
+  --server /path/to/new-target/release/ahadb-server --build-record /path/to/new-build/build.json \
   --weed /path/to/weed --node /path/to/node-22.16.0 --evidence /path/to/new-actual
 python experiments/object-dynamic-fleet-runtime/oracle.py /path/to/new-actual
 python experiments/object-dynamic-fleet-runtime/controls.py /path/to/new-actual

@@ -39,7 +39,7 @@ def run(args):
             'fixture_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=shared.ROOT, text=True).strip(),
             'build_source_commit': receipt['source_commit'],
             'tools': {name: {'path': str(path), 'sha256': common.sha(path)} for name, path in (
-                ('scapd', args.binary), ('node', args.node), ('weed', args.weed),
+                ('ahadb-server', args.binary), ('node', args.node), ('weed', args.weed),
                 ('python', Path(sys.executable).resolve()))}}
         shared.support.save_json(args.evidence / 'inputs.json', inputs)
         shared.support.save_json(args.evidence / 'plan.json', spec.matrix_plan())

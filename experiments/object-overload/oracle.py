@@ -113,7 +113,7 @@ def identity(directory, inputs):
     receipt = wire.parse((root / 'build-receipt.json').read_bytes())
     need(receipt['status'] == 'passed' and receipt['profile'] == 'release'
          and receipt['exit_code'] == 0, 'runtime-build')
-    same(receipt['binary'], inputs['tools']['scapd'], 'runtime-binary')
+    same(receipt['binary'], inputs['tools']['ahadb-server'], 'runtime-binary')
     same(receipt['inputs'], inputs['runtime_inputs'], 'runtime-inputs')
     need(receipt['source_commit'] == inputs['runtime_source_commit'], 'runtime-commit')
     record = receipt['archived_evidence']

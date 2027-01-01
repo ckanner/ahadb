@@ -25,14 +25,14 @@ python3 experiments/object-network/build.py \
   --evidence /absolute/path/to/new-build-evidence
 
 python3 experiments/object-capacity/run.py \
-  --worker "$PWD/target/object-network-build/release/scap-object-network" \
+  --worker "$PWD/target/object-network-build/release/ahadb-object-network" \
   --weed /absolute/path/to/weed \
   --build-record /absolute/path/to/new-build-evidence/build.json \
   --profile gib1 \
   --evidence /absolute/path/to/new-gib1-evidence
 
 python3 experiments/object-capacity/run.py \
-  --worker "$PWD/target/object-network-build/release/scap-object-network" \
+  --worker "$PWD/target/object-network-build/release/ahadb-object-network" \
   --weed /absolute/path/to/weed \
   --build-record /absolute/path/to/new-build-evidence/build.json \
   --profile default-quota \

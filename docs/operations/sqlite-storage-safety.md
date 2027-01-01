@@ -26,13 +26,13 @@ AWS EFS 支持 NFSv4 advisory 字节范围锁，但这种支持不是 SQLite 跨
 HEAD 上排序，旧 owner 或旧候选不能换新 ETag 继续提交。HEAD 已接受而本地失败时保留
 原请求自己的 `COMMITTED_BUT_UNAVAILABLE` receipt；响应丢失仍按原身份查证，不重放 SQL。
 
-代码对应：[服务目录](../../crates/scap-service/src/engine.rs)、[私有镜像](../../crates/scap-object-sqlite/src/file.rs)、[提交 gate](../../crates/scap-object-sqlite/src/gate.rs)、[HEAD 发布与接管](../../crates/scap-object/src/lib.rs)、[条件对象访问](../../crates/scap-object-store/src/lib.rs)。
+代码对应：[服务目录](../../crates/ahadb-service/src/engine.rs)、[私有镜像](../../crates/ahadb-object-sqlite/src/file.rs)、[提交 gate](../../crates/ahadb-object-sqlite/src/gate.rs)、[HEAD 发布与接管](../../crates/ahadb-object/src/lib.rs)、[条件对象访问](../../crates/ahadb-object-store/src/lib.rs)。
 
 AWS S3 提供强一致对象访问、单 key 原子更新及条件写，但没有跨 key 原子事务。SCAP 必须自行保证依赖先于 HEAD 发布、身份 fencing、UNKNOWN 查证以及 GC 的保护关系。[S6][S7] 本地兼容端点的结果不能代替 AWS Standard 合同验收。
 
 ## 固定内核与单库并发边界
 
-截至 2026-11-08，本仓库固定 libSQL revision `d8bc862d20bedc72945a1da27c8b7045414c0261`，其 bundled SQLite 标记为 `3.47.0`。[锁定依赖](../../crates/scap-object-sqlite/Cargo.toml)与[上游固定源码](https://github.com/tursodatabase/libsql/blob/d8bc862d20bedc72945a1da27c8b7045414c0261/libsql-ffi/bundled/src/sqlite3.c)可以直接核对；不能把上游最新发布的修复视为本仓库已经包含。
+截至 2026-11-08，本仓库固定 libSQL revision `d8bc862d20bedc72945a1da27c8b7045414c0261`，其 bundled SQLite 标记为 `3.47.0`。[锁定依赖](../../crates/ahadb-object-sqlite/Cargo.toml)与[上游固定源码](https://github.com/tursodatabase/libsql/blob/d8bc862d20bedc72945a1da27c8b7045414c0261/libsql-ffi/bundled/src/sqlite3.c)可以直接核对；不能把上游最新发布的修复视为本仓库已经包含。
 
 SQLite 官方在 2026 年公开 WAL-reset 缺陷：同一文件上的多个连接同时写入／checkpoint 时，特定竞态可能破坏页面；官方修复版本包括 3.51.3 及以后，以及 3.44.6、3.50.7 回补版本。[S3] SCAP 当前每份私有镜像只有一个连接，由所属线程串行使用，关闭自动 checkpoint，并在该连接完成权威与 native publication 后显式 TRUNCATE；独立 reader 另建私有文件，不共享 writer 的 WAL。这一拓扑排除了官方描述的触发前提，S3 本身没有修复 SQLite 内核缺陷。
 
@@ -40,7 +40,7 @@ SQLite 官方在 2026 年公开 WAL-reset 缺陷：同一文件上的多个连�
 
 ## 新增目录准入
 
-公开函数 `scap_object_sqlite::validate_cache_directory` 用只读目录描述符查询实际文件系统，而不是根据路径名字、前缀或文件扩展名判断。符号链接跟随到实际目标；打开目录或文件系统查询失败均直接返回错误。
+公开函数 `ahadb_object_sqlite::validate_cache_directory` 用只读目录描述符查询实际文件系统，而不是根据路径名字、前缀或文件扩展名判断。符号链接跟随到实际目标；打开目录或文件系统查询失败均直接返回错误。
 
 服务启动调用同一检查；独立使用 Rust API 时，`ImageBuilder` 在创建前校验父目录，创建后再校验实际私有目录。第二次检查失败时只清理已经独占创建的目录，不删除已有目录或既有数据库。
 

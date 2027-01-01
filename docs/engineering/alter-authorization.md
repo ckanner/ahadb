@@ -4,7 +4,7 @@
 
 ## 发现的问题
 
-固定主分支的 `scap-object-sqlite/src/sql.rs` 声明允许 `AuthAction::AlterTable`，但普通函数白名单没有 SQLite 的内部 schema 重写函数，并且一律拒绝 `temp` schema。因此，允许顶层 ALTER 不代表重命名表、重命名列和删除列能完成编译。
+固定主分支的 `ahadb-object-sqlite/src/sql.rs` 声明允许 `AuthAction::AlterTable`，但普通函数白名单没有 SQLite 的内部 schema 重写函数，并且一律拒绝 `temp` schema。因此，允许顶层 ALTER 不代表重命名表、重命名列和删除列能完成编译。
 
 还存在一个参数解释问题。固定引擎 `sqlite3AlterDropColumn` 调用 `sqlite3AuthCheck(..., SQLITE_ALTER_TABLE, zDb, pTab->zName, zCol)`，被 rusqlite 暴露为 `AuthContext::database_name` 的位置，在该操作中承载被删除的列名。真正的目标库位于 `AuthAction::AlterTable.database_name`，不能从通用上下文字段或 SQL 文本猜测。
 
@@ -27,7 +27,7 @@
 
 ## 新增 Rust 回归合同
 
-`crates/scap-object-sqlite/src/alter_tests.rs` 添加 12 个测试函数，涵盖：
+`crates/ahadb-object-sqlite/src/alter_tests.rs` 添加 12 个测试函数，涵盖：
 
 - DROP COLUMN 的真实库参数、列名与库名相同、非 main 目标及 view/trigger 来源。
 - 六个 helper 的精确匹配、大小写、scope、accessor、未知前缀和只读拒绝。
@@ -62,7 +62,7 @@
 ```bash
 cargo +1.90.0 fmt --all -- --check
 cargo +1.90.0 clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo +1.90.0 test -p scap-object-sqlite --lib sql::alter_tests:: --locked -- --test-threads=1
+cargo +1.90.0 test -p ahadb-object-sqlite --lib sql::alter_tests:: --locked -- --test-threads=1
 cargo +1.90.0 test --workspace --lib --all-features --locked -- --test-threads=1
 mkdir -p target/coverage
 cargo +nightly-2025-09-18 llvm-cov clean --workspace

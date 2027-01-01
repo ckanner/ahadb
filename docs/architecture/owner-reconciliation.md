@@ -30,22 +30,22 @@ READ+ADMIN，增加原管理 Action 的可选 `expected_worker_instance` guard�
 
 | 现有能力 | 实际位置 | 对新方案的约束 |
 | --- | --- | --- |
-| `Database::status` | [core](../../crates/scap-object/src/lib.rs) | exact GET 解码 HEAD，要求当前 READ；返回 Head，不返回 ETag |
-| HTTP `status` | [wire](../../crates/scap-service/src/wire.rs) | 已返回 `owner_instance`、`owner_epoch`、`active`、`revision`、`transition`、scope；不泄露完整 policy 或对象凭据 |
-| `Database::takeover` | [core](../../crates/scap-object/src/lib.rs) | 当前 ADMIN、精确 `expected_revision`；用同次 GET 的 ETag CAS，增加 owner epoch，置 `active=false` |
-| `activate_session` | [core](../../crates/scap-object/src/lib.rs) | 本 worker 必须是未激活 owner；完整恢复数据及保留结果，再 exact GET 复核原 HEAD/ETag，CAS 激活并保留新 Session |
-| 每次 SQL 重新准入 | [Session](../../crates/scap-object/src/lib.rs) | 缓存和路由不能替代 fresh HEAD、当前权限、数据根及 owner 检查 |
-| 每库 actor 与独立 control pool | [scheduler](../../crates/scap-service/src/scheduler.rs)、[Engine](../../crates/scap-service/src/engine.rs) | 冷恢复在对应库 actor 执行，不能堵住别的热库，也不能搬进控制线程做整库恢复 |
-| Bearer 准入 | [auth](../../crates/scap-service/src/auth.rs) | 可信 principal 来自 token 映射，客户端字段不能指定或冒充协调主体 |
+| `Database::status` | [core](../../crates/ahadb-object/src/lib.rs) | exact GET 解码 HEAD，要求当前 READ；返回 Head，不返回 ETag |
+| HTTP `status` | [wire](../../crates/ahadb-service/src/wire.rs) | 已返回 `owner_instance`、`owner_epoch`、`active`、`revision`、`transition`、scope；不泄露完整 policy 或对象凭据 |
+| `Database::takeover` | [core](../../crates/ahadb-object/src/lib.rs) | 当前 ADMIN、精确 `expected_revision`；用同次 GET 的 ETag CAS，增加 owner epoch，置 `active=false` |
+| `activate_session` | [core](../../crates/ahadb-object/src/lib.rs) | 本 worker 必须是未激活 owner；完整恢复数据及保留结果，再 exact GET 复核原 HEAD/ETag，CAS 激活并保留新 Session |
+| 每次 SQL 重新准入 | [Session](../../crates/ahadb-object/src/lib.rs) | 缓存和路由不能替代 fresh HEAD、当前权限、数据根及 owner 检查 |
+| 每库 actor 与独立 control pool | [scheduler](../../crates/ahadb-service/src/scheduler.rs)、[Engine](../../crates/ahadb-service/src/engine.rs) | 冷恢复在对应库 actor 执行，不能堵住别的热库，也不能搬进控制线程做整库恢复 |
+| Bearer 准入 | [auth](../../crates/ahadb-service/src/auth.rs) | 可信 principal 来自 token 映射，客户端字段不能指定或冒充协调主体 |
 | 固定业务身份与单次运输 | [Node Client](../../sdk/node/src/client.js)、[Transport](../../sdk/node/src/transport.js) | `prepare/save` 固定原 SQL、参数和 request；原 Client 不自动重试或跟随 HTTP redirect |
-| `GET /healthz` | [HTTP](../../crates/scap-service/src/http.rs) | 仅进程 liveness，不证明某个 owner、S3、恢复或数据库可用 |
+| `GET /healthz` | [HTTP](../../crates/ahadb-service/src/http.rs) | 仅进程 liveness，不证明某个 owner、S3、恢复或数据库可用 |
 
 现有 `status` 已足够给 READ 主体做路由发现，因此首版无需向业务客户端公开 ETag。
 协调者可能只有 ADMIN 而没有 READ；应新增仅返回 owner 元数据的
 `Database::observe_owner`，按当前 ADMIN 鉴权，不能暗中给协调者补 READ 权限。
 另一种部署选择是明确授予 READ+ADMIN；这必须是管理员的 ACL 配置，不是隐式提权。
 
-现有新实例必须使用新的 `worker_instance`，见[服务说明](../../crates/scap-service/README.md)。
+现有新实例必须使用新的 `worker_instance`，见[服务说明](../../crates/ahadb-service/README.md)。
 endpoint 地址相同不代表仍是同一个计算实例，重启不能复用旧 owner 身份。
 
 ## 3. 静态 registry 只负责地址与调度
@@ -338,11 +338,11 @@ roll-forward 的验收不能计入该切片的完成范围。
 
 | 文件或模块 | 拟定改动 |
 | --- | --- |
-| `crates/scap-object/src/owner.rs`（新）及 core 导出 | `OwnerObservation`、ADMIN-only `observe_owner`、绑定原观察的 takeover 原语；不改 HEAD codec |
-| `crates/scap-service/src/owner_registry.rs`（新） | endpoint/worker/协调域验证、registry digest、roll-forward 检查与可选有向策略 |
-| `crates/scap-service/src/owner.rs`（新） | 有界观察/intent 状态机、逐 HEAD 去重、probe effect boundary、固定转换身份与 Unknown 解析 |
-| `crates/scap-service/src/owner_wire.rs`（新） | 严格 wire schema、scope/principal/nonce 绑定、有限状态响应 |
-| `crates/scap-service/src/http/owner.rs`（新） | 独立鉴权、owner-control/recovery intake、总 deadline、真实 Job/response 生命周期 |
+| `crates/ahadb-object/src/owner.rs`（新）及 core 导出 | `OwnerObservation`、ADMIN-only `observe_owner`、绑定原观察的 takeover 原语；不改 HEAD codec |
+| `crates/ahadb-service/src/owner_registry.rs`（新） | endpoint/worker/协调域验证、registry digest、roll-forward 检查与可选有向策略 |
+| `crates/ahadb-service/src/owner.rs`（新） | 有界观察/intent 状态机、逐 HEAD 去重、probe effect boundary、固定转换身份与 Unknown 解析 |
+| `crates/ahadb-service/src/owner_wire.rs`（新） | 严格 wire schema、scope/principal/nonce 绑定、有限状态响应 |
+| `crates/ahadb-service/src/http/owner.rs`（新） | 独立鉴权、owner-control/recovery intake、总 deadline、真实 Job/response 生命周期 |
 | `config.rs`、`auth.rs`、`daemon.rs`、`http.rs`、`lib.rs` | 可选配置/角色/装配；不在 data error 路径偷偷夺主 |
 | `engine.rs`、`scheduler.rs` | 只增加明确的内部协调调度接点，恢复仍复用原 per-HEAD actor 与共享恢复预算 |
 | `sdk/node/src/owner.js`、`owner_wire.js`、`routed.js`（新）及导出/类型 | OwnerClient、RoutedClient、固定意图保存、endpoint 白名单与总 deadline |

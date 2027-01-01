@@ -121,15 +121,15 @@ class OracleTests(unittest.TestCase):
     def release_inputs(self):
         eligible = (
             'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml',
-            'crates/scap-service/Cargo.toml', 'crates/scap-service/build.rs',
-            'crates/scap-service/src/lib.rs', 'sdk/node/package.json',
+            'crates/ahadb-service/Cargo.toml', 'crates/ahadb-service/build.rs',
+            'crates/ahadb-service/src/lib.rs', 'sdk/node/package.json',
             'sdk/node/src/client.js', 'sdk/node/src/types.ts',
             'sdk/node-codec/src/codec.mjs', 'experiments/object-service/build.py',
             'experiments/object-network/Cargo.lock',
         )
         ignored = (
             'README.md', 'docs/example.rs', 'Cargo.toml.backup',
-            'crates/scap-service/README.md', 'sdk/node/fixture.json',
+            'crates/ahadb-service/README.md', 'sdk/node/fixture.json',
             'sdk/node-extra/src/unrelated.js', 'experiments/object-service-extra/run.py',
         )
         files = {name: {'sha256': audit.sha(name.encode())} for name in (*eligible, *ignored)}
@@ -139,7 +139,7 @@ class OracleTests(unittest.TestCase):
         files, receipt = self.release_inputs()
         self.assertEqual(audit.release_source_inputs(files), receipt)
         audit.release_source_equivalence(files, receipt)
-        name = 'crates/scap-object/src/catalogue/new_restore_consumer.rs'
+        name = 'crates/ahadb-object/src/catalogue/new_restore_consumer.rs'
         files[name] = {'sha256': audit.sha(b'new legitimate production source')}
         with self.reject('release-source-equivalence'):
             audit.release_source_equivalence(files, receipt)
@@ -150,9 +150,9 @@ class OracleTests(unittest.TestCase):
         for change in ('missing', 'extra', 'ignored', 'wrong_hash'):
             files, receipt = self.release_inputs()
             if change == 'missing':
-                del receipt['crates/scap-service/src/lib.rs']
+                del receipt['crates/ahadb-service/src/lib.rs']
             elif change == 'extra':
-                receipt['crates/scap-service/src/not_captured.rs'] = 'a' * 64
+                receipt['crates/ahadb-service/src/not_captured.rs'] = 'a' * 64
             elif change == 'ignored':
                 # Even a real captured file cannot be added unless the fixed
                 # builder includes it; subset matching would accept this.

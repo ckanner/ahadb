@@ -10,7 +10,7 @@ LIST、DELETE 或 PITR，也不代表总存储成本已经收敛。
 实现基线为 `838ff0e638e3b0b9ec534407696f89f5218983cd`。完整存储回收目标仍见
 [存储回收设计](storage-reclamation-plan.md)；该文第 1 节记录的是更早设计输入，
 其中 HEAD 3 和完整 Vec 请求索引的描述不能用于判断本批基线。
-当前 [format](../../crates/scap-object/src/format.rs) 已使用 HEAD 4 和不可变请求树，
+当前 [format](../../crates/ahadb-object/src/format.rs) 已使用 HEAD 4 和不可变请求树，
 本批不修改其算法、字段或编码。
 
 ## 2. 为什么单独捕获
@@ -20,7 +20,7 @@ LIST、DELETE 或 PITR，也不代表总存储成本已经收敛。
 同一候选的对象就可能被发送到不同物理命名空间。即使最终 HEAD CAS 失败，
 这种改绑也会破坏后续关于退休命名空间和迟到上传的证明。
 
-[ObjectContext](../../crates/scap-object/src/object_context.rs) 现在保存逻辑 Scope 的独立
+[ObjectContext](../../crates/ahadb-object/src/object_context.rs) 现在保存逻辑 Scope 的独立
 副本、对象后端的 Arc 及共享 quarantine 标志。字段是模块私有的，生产代码不能在
 操作中修改它们。数据树与请求树只接受它实现的 `DataObjects`；`Database` 不再
 实现该 trait，也没有绕过上下文的不可变 `load/upload` 方法。
@@ -73,7 +73,7 @@ HEAD key 仍是 `scap-object/v1/{deployment}/{tenant}/{database}/head`；
 
 ## 5. 验证要求与剩余工作
 
-新增 [对象上下文测试](../../crates/scap-object/src/object_context_tests.rs) 通过对象端口验证：
+新增 [对象上下文测试](../../crates/ahadb-object/src/object_context_tests.rs) 通过对象端口验证：
 
 - 捕获之后修改或丢弃源句柄仍保留原 Scope、后端、原 deadline 及共享 quarantine；
   使用固定字节和 SHA-256 golden 验证现有 frame 与 key。

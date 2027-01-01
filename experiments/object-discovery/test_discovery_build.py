@@ -21,11 +21,11 @@ class BuildIdentityControls(unittest.TestCase):
         self.root = Path(temporary.name)
         self.source, self.evidence, self.target = (self.root / name for name in ("source", "evidence", "target"))
         self.source.mkdir(); self.evidence.mkdir()
-        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/scap-object/src/lib.rs",
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/ahadb-object/src/lib.rs",
                      "experiments/object-discovery/Cargo.toml", "experiments/object-discovery/Cargo.lock",
                      "experiments/object-discovery/src/main.rs", "experiments/object-discovery/discovery_oracle.py"):
             path = self.source / name; path.parent.mkdir(parents=True, exist_ok=True); path.write_text("unit source " + name)
-        self.binary = self.target / "release/scap-object-discovery"
+        self.binary = self.target / "release/ahadb-object-discovery"
         self.native = self.target / "release/build/libsql-ffi-unit/out/liblibsql.a"
         for path in (self.binary, self.native):
             path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(b"unit artifact " + path.name.encode())
@@ -47,7 +47,7 @@ class BuildIdentityControls(unittest.TestCase):
              "linked_libs": ["static=libsql"], "linked_paths": ["native=" + str(self.native.parent)]},
             {"reason": "compiler-artifact", "executable": str(self.binary), "filenames": [str(self.binary)],
              "manifest_path": str(self.source / "experiments/object-discovery/Cargo.toml"),
-             "target": {"name": "scap-object-discovery", "kind": ["bin"], "src_path": str(self.source / "experiments/object-discovery/src/main.rs")},
+             "target": {"name": "ahadb-object-discovery", "kind": ["bin"], "src_path": str(self.source / "experiments/object-discovery/src/main.rs")},
              "profile": {"opt_level": "3", "debuginfo": 0, "debug_assertions": False, "overflow_checks": False, "test": False}},
             {"reason": "build-finished", "success": True}]
         self.value = {"schema": 1, "status": "passed", "profile": "release", "exit_code": 0, "source_root": str(self.source),
@@ -85,7 +85,7 @@ class BuildIdentityControls(unittest.TestCase):
             self.value, self.events = copy.deepcopy((original_value, original_events))
             if fault == "exit": self.value["exit_code"] = 101
             elif fault == "boolean": self.value["exit_code"] = False
-            elif fault == "wrong_target": self.events[1]["target"]["name"] = "scap-object-network"
+            elif fault == "wrong_target": self.events[1]["target"]["name"] = "ahadb-object-network"
             elif fault == "wrong_source": self.events[1]["target"]["src_path"] = "/another/main.rs"
             elif fault == "native_dynamic": self.events[0]["linked_libs"] = ["dylib=sqlite3"]
             elif fault == "native_path": self.events[0]["linked_paths"] = ["native=/another/out"]
@@ -97,7 +97,7 @@ class BuildIdentityControls(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(ValueError): self.check()
 
     def test_modified_native_binary_source_compiler_or_raw_log_is_rejected(self):
-        for path in (self.native, self.binary, self.source / "crates/scap-object/src/lib.rs", self.root / "rustc",
+        for path in (self.native, self.binary, self.source / "crates/ahadb-object/src/lib.rs", self.root / "rustc",
                      self.evidence / "build-cargo.stdout.jsonl"):
             previous = path.read_bytes(); path.write_bytes(previous + b"changed")
             with self.subTest(path=path.name), self.assertRaises(ValueError): self.check()

@@ -69,7 +69,7 @@ class Suite:
         (self.evidence / 'runtime-build').mkdir()
         self.build.capture_receipt(self.args.build_record, self.args.server, self.evidence / 'runtime-build')
         self.tools = {name: {'path': str(path.resolve()), 'sha256': digest(path)} for name, path in (
-            ('scapd', self.args.server), ('node', self.node), ('weed', self.args.weed))}
+            ('ahadb-server', self.args.server), ('node', self.node), ('weed', self.args.weed))}
         with tarfile.open(self.evidence / 'fixture-source.tar', 'w') as archive:
             for name in self.fixture:
                 archive.add(shared.ROOT / name, arcname=name, recursive=False)
@@ -129,7 +129,7 @@ class Suite:
             connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=.5)
             try:
                 actual = resources.executable(self.proc)
-                if actual != self.tools['scapd']:
+                if actual != self.tools['ahadb-server']:
                     time.sleep(.01)
                     continue
                 connection.request('GET', '/healthz')

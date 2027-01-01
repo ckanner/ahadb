@@ -82,7 +82,7 @@ class Service(BASE.Service):
         status, usage = NET.wait_child(self.child, 15)
         assert status == 1, (self.label, status, self.stderr.read_text())
         lines = self.stderr.read_text().splitlines()
-        assert [line for line in lines if not line.startswith("{")] == [f"scapd: {code}"], lines
+        assert [line for line in lines if not line.startswith("{")] == [f"ahadb-server: {code}"], lines
         records = self.records()
         assert [row["event"] for row in records] == (["worker_identity_claimed"] if claimed else []), records
         assert not self.ready(), "failed startup exposed a listener"
@@ -145,7 +145,7 @@ class Suite(BASE.Suite):
                 NET.wait_child(child, 8)
         assert status == (1 if error else 0), path.read_text()
         if error:
-            assert path.read_text() == f"scapd: {error}\n"
+            assert path.read_text() == f"ahadb-server: {error}\n"
         else:
             assert json.loads(path.read_text()) == {"event": "worker_allocator_initialized", "high_water": str(floor)}
         assert not list(deployment.cache.iterdir())

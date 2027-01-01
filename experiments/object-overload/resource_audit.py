@@ -23,7 +23,7 @@ def audit(directory, events, inputs):
     stop = o.one([r for r in events if r['event'] == 'service_stopped'], 'service-lifetimes')
     launch = o.one([r for r in events if r['event'] == 'service_start_requested'], 'service-launch')
     o.same(start['identity'], stop['identity'], 'owned-process-identity')
-    o.same(start['binary'], inputs['tools']['scapd'], 'running-binary')
+    o.same(start['binary'], inputs['tools']['ahadb-server'], 'running-binary')
     o.same(launch['initial_cache'], {'logical_bytes': 0, 'allocated_bytes': 0, 'files': 0, 'races': 0}, 'fresh-cache')
     o.need(start['cache'] == launch['cache'] and start['worker_instance'] == launch['worker_instance'] == str(spec.WORKER),
            'worker-startup-identity')

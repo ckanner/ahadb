@@ -70,7 +70,7 @@ fixture文件。它在启动/结束核对fixture、release build/source archive�
 ```bash
 python -m unittest discover -s experiments/equal-seed-load -p 'test_*.py' -v
 python experiments/equal-seed-load/run.py \
-  --binary /absolute/release/scapd --build-record /absolute/build/build-receipt.json \
+  --binary /absolute/release/ahadb-server --build-record /absolute/build/build-receipt.json \
   --node /absolute/node-v22.16.0/bin/node --weed /absolute/weed \
   --evidence /absolute/new-exclusive-evidence-directory
 python experiments/equal-seed-load/controls.py /absolute/evidence-directory

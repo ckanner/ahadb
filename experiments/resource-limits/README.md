@@ -70,7 +70,7 @@ python3 experiments/resource-limits/build.py \
   --evidence /absolute/resource-build-01
 
 python3 experiments/resource-limits/run.py \
-  --worker /absolute/resource-release-01/release/scap-resource-limits \
+  --worker /absolute/resource-release-01/release/ahadb-resource-limits \
   --weed /absolute/weed \
   --build /absolute/resource-build-01/build.json \
   --evidence /absolute/resource-observation-01

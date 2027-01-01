@@ -1,6 +1,6 @@
 # HEAD9 S1 保留点真实验收（固定合同）
 
-运行前冻结本文件、全部夹具源码、正式 `scapd` 与 native worker release receipt。
+运行前冻结本文件、全部夹具源码、正式 `ahadb-server` 与 native worker release receipt。
 运行器只产生 `OBSERVED_NOT_AUDITED`；独立 oracle 与指定 guard 负控另行判定。
 对象存储为真实本地 SeaweedFS 4.51，实际 SigV4 请求逐条验签；不宣称 AWS Standard、跨 AZ 或生产 SLO 已验收。
 

@@ -1,7 +1,7 @@
 # 内核资源边界与启动准入
 
 本切片在既有请求、结果、恢复和队列预算之外增加可选的 `resource_envelope`。
-Linux 部署器先建立有界 cgroup v2 和私有临时文件系统；`scapd` 在读取凭据、永久
+Linux 部署器先建立有界 cgroup v2 和私有临时文件系统；`ahadb-server` 在读取凭据、永久
 占用 worker 身份及开始服务前检查实际内核配置。直接使用 Rust assembly 的调用方
 也会在占用身份前重复检查。服务自身不修改宿主资源配置、不移动进程。
 
@@ -53,7 +53,7 @@ ext4/XFS 仍能使用原有逻辑预算路径；本切片未实现它们的项�
 读取或验证实际内核边界失败返回 `RESOURCE_ENVELOPE`。失败发生在永久 worker
 claim 和监听之前；已配置的内核检查不可因平台不支持而降级跳过。
 
-管理员可以运行 `scapd --check-config /path/config.json`。它执行真实配置、文件系统、
+管理员可以运行 `ahadb-server --check-config /path/config.json`。它执行真实配置、文件系统、
 内核边界和凭据解析校验，输出 `configuration_validated` 与是否启用此合同；不建立
 S3 客户端、不 claim worker、不打开 HTTP 监听。它不认证 S3 权限或端点可用性。
 

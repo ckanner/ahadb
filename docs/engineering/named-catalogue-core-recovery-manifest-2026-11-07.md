@@ -14,12 +14,12 @@
 
 | 路径 | 最终候选 blob SHA | 恢复性质 |
 | --- | --- | --- |
-| crates/scap-object/src/catalogue/records.rs | e2a488b002360e92d96fe9a5911dba4f5044062e | 将保留的 Canonical 补丁准确重放到 f16；无丢失磁盘最终哈希可比 |
-| crates/scap-object/src/catalogue/mod.rs | 6b617f34d47ce18eb460cde7c9d5f85ba0315099 | 基于 f16 与已记录类型/函数结构重建；包含未执行的 tombstone_view 返回 &Head 调整及恢复时新加的 Proof→HEAD 读序修正 |
-| crates/scap-object/src/catalogue/inspect.rs | 9e23e21801203152e94115878e0fc258d464fb3c | 根据保留的完整实现结构重建；不能证明逐字等于失联前文件 |
-| crates/scap-object/src/catalogue/create.rs | 337c33e019074d67703d8f40296987d180866af4 | 根据保留的实现结构重建；不能证明逐字等于失联前文件 |
-| crates/scap-object/src/catalogue/control.rs | 4204aedfeeadaf93f0dfe5dc985c4293927a4d0b | 保存最后未执行命令中的完整控制候选；未编译，不能称为曾经成功落盘的文件 |
-| crates/scap-object/src/catalogue/fault_tests.rs | 8ee9dde327dee9dd906bd2c45198c2129df55367 | 两个保留的旧接口测试补丁重放到 f16；仍须适配 Canonical，不能与新生产文件直接宣称已可测试 |
+| crates/ahadb-object/src/catalogue/records.rs | e2a488b002360e92d96fe9a5911dba4f5044062e | 将保留的 Canonical 补丁准确重放到 f16；无丢失磁盘最终哈希可比 |
+| crates/ahadb-object/src/catalogue/mod.rs | 6b617f34d47ce18eb460cde7c9d5f85ba0315099 | 基于 f16 与已记录类型/函数结构重建；包含未执行的 tombstone_view 返回 &Head 调整及恢复时新加的 Proof→HEAD 读序修正 |
+| crates/ahadb-object/src/catalogue/inspect.rs | 9e23e21801203152e94115878e0fc258d464fb3c | 根据保留的完整实现结构重建；不能证明逐字等于失联前文件 |
+| crates/ahadb-object/src/catalogue/create.rs | 337c33e019074d67703d8f40296987d180866af4 | 根据保留的实现结构重建；不能证明逐字等于失联前文件 |
+| crates/ahadb-object/src/catalogue/control.rs | 4204aedfeeadaf93f0dfe5dc985c4293927a4d0b | 保存最后未执行命令中的完整控制候选；未编译，不能称为曾经成功落盘的文件 |
+| crates/ahadb-object/src/catalogue/fault_tests.rs | 8ee9dde327dee9dd906bd2c45198c2129df55367 | 两个保留的旧接口测试补丁重放到 f16；仍须适配 Canonical，不能与新生产文件直接宣称已可测试 |
 | docs/architecture/name-catalogue-plan.md | 9795da53c99437f927ac17b30a7d5d7cce191ec6 | 新恢复说明与合同补充：控制意图比较先后、精确分类、类型边界、读取顺序及必跑并发门槛 |
 
 较早重建的 mod blob `48ed0f8a6fb2987c2613e3984101187aa0828f4a` 保留作为历史；它仍先读 HEAD 再读 Proof，已被最终 `6b617f3` 替代。不要误用这个中间 blob。
@@ -32,13 +32,13 @@
 
 | 路径 | 显式保留的 f16 blob SHA | 已知后续工作 |
 | --- | --- | --- |
-| crates/scap-object/src/format.rs | 8551b380ac59c049651af3a8e3952a21f2fb6873 | 未记录后续功能补丁；旧覆盖还差 1 个 region，新冻结须重新运行 |
-| crates/scap-object/src/lib.rs | 210828596fcb8d7f13fa151ec1e5347ad48c5c57 | 未记录后续功能补丁；新 catalogue 私有构造 Database 依赖此结构，仍须编译验证 |
-| crates/scap-object/src/format_tests.rs | 0231eb7c08ca10e401e65229b8fd6786194b46b9 | 未记录后续功能补丁；HEAD v3 / SCAPOBJ2 v2 合同不得混改 |
-| crates/scap-object/src/catalogue/types.rs | 33d344348efa5531df066be5198e3da7303e55d6 | 公共 DTO 保持 f16；无已完成的新接口变更 |
-| crates/scap-object/src/catalogue/protocol_tests.rs | cd31e84ac0e9047ac9e6e8d261f265977524e87d | Canonical / infallible helper 适配尚未执行 |
-| crates/scap-object/src/catalogue/records_tests.rs | ee43ef9c320401836e17a2e0050c40892a850f33 | Record::Shape、新 trait bounds、Canonical decode 等适配尚未执行 |
-| crates/scap-object/src/catalogue/tests.rs | 0e32a5184cffad35d9b4d5a62107e74f6768e632 | helper 返回 Source 尚未执行；f16 本身已有 Fault::Run 与第二 worker 支持 |
+| crates/ahadb-object/src/format.rs | 8551b380ac59c049651af3a8e3952a21f2fb6873 | 未记录后续功能补丁；旧覆盖还差 1 个 region，新冻结须重新运行 |
+| crates/ahadb-object/src/lib.rs | 210828596fcb8d7f13fa151ec1e5347ad48c5c57 | 未记录后续功能补丁；新 catalogue 私有构造 Database 依赖此结构，仍须编译验证 |
+| crates/ahadb-object/src/format_tests.rs | 0231eb7c08ca10e401e65229b8fd6786194b46b9 | 未记录后续功能补丁；HEAD v3 / SCAPOBJ2 v2 合同不得混改 |
+| crates/ahadb-object/src/catalogue/types.rs | 33d344348efa5531df066be5198e3da7303e55d6 | 公共 DTO 保持 f16；无已完成的新接口变更 |
+| crates/ahadb-object/src/catalogue/protocol_tests.rs | cd31e84ac0e9047ac9e6e8d261f265977524e87d | Canonical / infallible helper 适配尚未执行 |
+| crates/ahadb-object/src/catalogue/records_tests.rs | ee43ef9c320401836e17a2e0050c40892a850f33 | Record::Shape、新 trait bounds、Canonical decode 等适配尚未执行 |
+| crates/ahadb-object/src/catalogue/tests.rs | 0e32a5184cffad35d9b4d5a62107e74f6768e632 | helper 返回 Source 尚未执行；f16 本身已有 Fault::Run 与第二 worker 支持 |
 
 若恢复后发现与真实保留磁盘不同的文件，必须保存差异、审阅后纳入新的冻结候选；不能从本清单推断未知差异不存在。
 

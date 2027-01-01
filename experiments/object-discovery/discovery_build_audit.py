@@ -90,7 +90,7 @@ def receipt(directory, required=True, *, profile, require_artifacts=True, source
             value.get("profile")=="release",
             "invalid frozen release build receipt")
     require(type(value.get("exit_code")) is int and value["exit_code"]==0,"original Cargo process did not exit successfully")
-    target_name = "scap-object-discovery"
+    target_name = "ahadb-object-discovery"
     target_manifest = "experiments/object-discovery/Cargo.toml"
     command = ["cargo", "+1.90.0", "build", "--release", "--frozen", "--manifest-path",
                target_manifest, "--message-format=json-render-diagnostics"]

@@ -9,16 +9,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use scap_object::catalogue::{
+use ahadb_object::catalogue::{
     AbortCreate, Caller, Catalogue, Creation, DeleteNamed, PrepareCreate,
 };
-use scap_object::format::{
+use ahadb_object::format::{
     decode_object, digest, head_key, object_key, DatabaseQuota, Lifecycle, OutcomeRef, Payload,
     Permission, Request, Scope, MAX_OBJECT_BYTES,
 };
-use scap_object::{request, sql_limits, Database, Options, Receipt, Resolution, Session};
-use scap_object_store::{Condition, Objects, S3Config, S3};
-use scap_sql::{Statement, TransactionResult, Value as SqlValue};
+use ahadb_object::{request, sql_limits, Database, Options, Receipt, Resolution, Session};
+use ahadb_object_store::{Condition, Objects, S3Config, S3};
+use ahadb_sql::{Statement, TransactionResult, Value as SqlValue};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -68,9 +68,9 @@ fn debug(error: impl std::fmt::Debug) -> Failure {
     }
 }
 
-fn execution_error(error: scap_object::Error) -> Failure {
+fn execution_error(error: ahadb_object::Error) -> Failure {
     let details = match &error {
-        scap_object::Error::CommittedButUnavailable(proof) => Some(json!({
+        ahadb_object::Error::CommittedButUnavailable(proof) => Some(json!({
             "kind":"committed_but_unavailable", "receipt":receipt(proof)
         })),
         _ => None,
@@ -123,7 +123,7 @@ fn result(value: &TransactionResult, hash_blobs: bool) -> Value {
         // client compares every returned BLOB digest to its independent input.
         json!({"statements": statements})
     } else {
-        json!({"encoded": scap_sql::encode_result(value, sql_limits()).unwrap(), "statements": statements})
+        json!({"encoded": ahadb_sql::encode_result(value, sql_limits()).unwrap(), "statements": statements})
     }
 }
 
@@ -241,13 +241,13 @@ fn authority_inventory(
             Payload::Node { children, .. } => {
                 pending.extend(children.into_iter().map(|child| (child, None)));
             }
-            Payload::Index(scap_object::format::RequestIndex::Leaf { entries, .. }) => {
+            Payload::Index(ahadb_object::format::RequestIndex::Leaf { entries, .. }) => {
                 pending.extend(entries.into_iter().filter_map(|entry| match entry.outcome {
                     OutcomeRef::Committed { result } => Some((result, epoch)),
                     OutcomeRef::Cancelled { .. } => None,
                 }));
             }
-            Payload::Index(scap_object::format::RequestIndex::Branch { children, .. }) => {
+            Payload::Index(ahadb_object::format::RequestIndex::Branch { children, .. }) => {
                 pending.extend(children.into_iter().map(|child| (child.hash, epoch)));
             }
             Payload::Chunk { .. } | Payload::Result(_) => {}
@@ -385,7 +385,7 @@ fn perform(
             .map(|identity| json!(identity)).map_err(debug),
         "decode_result" => {
             let bytes: Vec<u8> = serde_json::from_value(cmd["encoded"].clone()).map_err(debug)?;
-            let decoded = scap_sql::decode_result(&bytes, sql_limits()).map_err(debug)?;
+            let decoded = ahadb_sql::decode_result(&bytes, sql_limits()).map_err(debug)?;
             let mut rendered = result(&decoded, false);
             rendered["encoded"] = json!(bytes);
             Ok(rendered)

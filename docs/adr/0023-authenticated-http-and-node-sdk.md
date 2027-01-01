@@ -10,7 +10,7 @@
 
 ## 决定
 
-增加正式 `scap-service` crate 与 `scapd`，用 Axum/Tokio 接收 HTTP，并将所有 S3 和 SQLite 操作交给普通 OS worker 线程。数据库身份先使用已有不可变五元组：deployment、tenant、database、incarnation、generation。名称 reservation、目录重建和自动 owner 调度继续单独实施；本接口不以本地目录保存唯一身份，也不从缺失 HEAD 建空库。
+增加正式 `ahadb-service` crate 与 `ahadb-server`，用 Axum/Tokio 接收 HTTP，并将所有 S3 和 SQLite 操作交给普通 OS worker 线程。数据库身份先使用已有不可变五元组：deployment、tenant、database、incarnation、generation。名称 reservation、目录重建和自动 owner 调度继续单独实施；本接口不以本地目录保存唯一身份，也不从缺失 HEAD 建空库。
 
 服务监听 loopback，由部署方的 TLS 反向代理提供外部 HTTPS。配置将 bearer token 的 SHA-256 映射到 deployment、tenant、principal 和创建权限；客户提交的 scope 必须匹配该租户，request 中 principal 必须匹配认证结果。每次实际操作仍由新鲜 HEAD 中的权限决定是否允许；配置凭据不是数据库权限的替代品。
 
@@ -40,4 +40,4 @@ HTTP 使用版本 1 的严格 JSON。所有 u64 身份、revision、sequence、n
 
 本 ADR 不宣布 N2 整体退出，也不宣布生产启用。名称目录、自动协调、分段请求索引、GC/pin/PITR、AWS Standard、跨 AZ、长运行与成本收敛仍须按[主方案](../architecture/object-storage-native-proposal.md)实施和验收。数据库对象 GC 继续关闭。
 
-实现入口：[服务源码](../../crates/scap-service/src/lib.rs)、[SDK](../../sdk/node/README.md)、[真实服务实验](../../experiments/object-service/README.md)。
+实现入口：[服务源码](../../crates/ahadb-service/src/lib.rs)、[SDK](../../sdk/node/README.md)、[真实服务实验](../../experiments/object-service/README.md)。

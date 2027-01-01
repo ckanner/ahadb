@@ -1,7 +1,7 @@
 # 普通 `/v1` 输出池的真实慢消费者合同
 
 这是独立、固定输入的资源正确性验收，不是吞吐基准或 RSS 上限证明。
-正式 `scapd`、固定 Node SDK、native SQLite 和要求签名的 SeaweedFS 4.51
+正式 `ahadb-server`、固定 Node SDK、native SQLite 和要求签名的 SeaweedFS 4.51
 处理所有数据库操作。夹具只控制真实 TCP 消费速率和进程，不能访问私有 pool 计数。
 
 ## 冻结输入

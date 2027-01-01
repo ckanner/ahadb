@@ -21,7 +21,7 @@
 
 | 场景 | 相对于默认值的唯一资源变体 | 原始结果要求 |
 | --- | --- | --- |
-| valid | 无 | 正式 `scapd --check-config` 退出 0，唯一配置验证事件 |
+| valid | 无 | 正式 `ahadb-server --check-config` 退出 0，唯一配置验证事件 |
 | memory-unlimited | 实际 `memory.max=max` | 正式进程退出 1，唯一 `RESOURCE_ENVELOPE` 错误 |
 | memory-over-budget | 配置内存声明减 1 byte | 同上 |
 | swap-over-budget | 实际 swap 上限 1 MiB | 同上 |
@@ -51,7 +51,7 @@
 的构建摘要，也不允许无二进制/native bytes 的部分审计冒充通过。源码 commit 必须一致。
 
 本目录的全部 10 个文件及三个复用构建工具另有完整清单、源 tar 和 SHA-256，运行
-前后校验。它们不加入既有产品构建输入枚举，因为它们既不链接进 `scapd`，也不改变
+前后校验。它们不加入既有产品构建输入枚举，因为它们既不链接进 `ahadb-server`，也不改变
 SDK/生产代码；独立源码归档绑定实际实验。oracle 同时核对当前夹具和归档原字节。
 
 每个 unit 有随机、不复用的名字。systemd 的实际 `ExecStart` 是固定 Python

@@ -10,9 +10,9 @@
 ## 0. 已实现的编码基础（先于下述输出池）
 
 当前基础切片修改六个文件：
-`scap-sql/src/lib.rs`、`scap-sql/src/tests.rs`；
-`scap-object-sqlite/src/lib.rs`、`scap-object-sqlite/src/tests.rs`；
-`scap-service/src/wire.rs`、`scap-service/src/wire/tests.rs`。
+`ahadb-sql/src/lib.rs`、`ahadb-sql/src/tests.rs`；
+`ahadb-object-sqlite/src/lib.rs`、`ahadb-object-sqlite/src/tests.rs`；
+`ahadb-service/src/wire.rs`、`ahadb-service/src/wire/tests.rs`。
 只实现第2节的一份 canonical count/fixed-slice emitter 与 fallible one-allocation
 wrapper、native query 的纯验证分离，以及第6节的两个精确 ResourceExhausted 映射。
 不创建 pool、配置、Worker 新方法或 HTTP 新类型，不声称具有 aggregate output budget。
@@ -63,7 +63,7 @@ CAS、SQL 次数或现有 durable limits。它必须包含真实 daemon 接线�
 
 ## 2. 先把一份 canonical encoder 变成两种 sink
 
-原 `778a4d2` 的 `scap-sql/src/lib.rs` 中，`Encoder::put` 使用 `extend_from_slice`，
+原 `778a4d2` 的 `ahadb-sql/src/lib.rs` 中，`Encoder::put` 使用 `extend_from_slice`，
 len 上限不能限制几何 capacity 或增长期间的新旧 backing。不要在 service 另写一个
 “大致估算 SCAPRES1”的函数。把原来的唯一字段/验证顺序抽成 `write_result(result,
 limits, sink)`，其 value emission 继续复用现有 `write_value`。
@@ -85,7 +85,7 @@ float、row width、metadata footer；非法输入计数阶段就失败。写入
 不变量错误，不是额度容差。固定字节 golden、所有 Value 类型、边界限制及原 decode
 round-trip 都要核对；不能只比较两个共享同一错误算法的结果。
 
-原 `778a4d2` 的 `scap-object-sqlite/src/lib.rs` 中，Writer::query 生成完整 wire Vec 仅为了
+原 `778a4d2` 的 `ahadb-object-sqlite/src/lib.rs` 中，Writer::query 生成完整 wire Vec 仅为了
 验证，然后丢弃。基础切片改用 `plan_result` 完成同一验证，不新增编码。execute 的
 publication 前 wire 仍需要实际 Vec，使用改后的原 `encode_result`；它的分配暂不归
 service pool。已有 native rollback 路径必须收到新的 ResourceExhausted，而不是伪装
@@ -219,7 +219,7 @@ tenant ledger 只在活跃 lease 存在时保留，数量仍受原 intake 限制
 变体必须能返回 Failure，并在任何 B/J 分配失败时使用其已持有的 Receipt。
 
 另一个已由基础切片修正的映射：原 native execute 的 encode_result 错误包成
-`scap_object_sqlite::Error::Sql(e)`，service `Failure::from(Error::Engine(...))`
+`ahadb_object_sqlite::Error::Sql(e)`，service `Failure::from(Error::Engine(...))`
 目前把这个嵌套 ResourceExhausted 落到 ENGINE。基础切片在 native 转换点
 改成已有 Error::ResourceExhausted；不顺手
 改动所有既有 SqlError 的含义。publication 已接受后的 native 失败仍走原 CBU。
@@ -259,14 +259,14 @@ tenant<=global；两个分区总和不超过aggregate；启用分区至少一份
 
 | 文件 | 必要改动 |
 | --- | --- |
-| scap-sql/src/lib.rs + 新 result_encoding.rs（可内联） | 唯一 emitter、count/fixed sink、公开兼容 wrapper、fallible allocation |
-| scap-object-sqlite/src/lib.rs | query 仅计数验证；新的 precommit allocation 错误精确映射 |
-| scap-service/src/output.rs（新） | 一个 ledger、RAII charges、固定buf/serializer/fallback、FinalOwner |
-| scap-service/src/wire.rs | budgeted SCAPRES1/Base64/resolved、ResourceExhausted 语义 |
-| scap-service/src/engine.rs | 新显式 context 路径，公开 execute 不变，trusted receipt CBU |
-| scap-service/src/scheduler.rs | WorkHold、budgeted worker capability、HTTP reply模式/所有权 |
-| scap-service/src/http.rs | 派发前小信用；接收已编码reply；原intake与timeout保持 |
-| scap-service/src/config.rs、daemon.rs、lib.rs | 唯一pool创建/启动验证/module与必要错误映射 |
+| ahadb-sql/src/lib.rs + 新 result_encoding.rs（可内联） | 唯一 emitter、count/fixed sink、公开兼容 wrapper、fallible allocation |
+| ahadb-object-sqlite/src/lib.rs | query 仅计数验证；新的 precommit allocation 错误精确映射 |
+| ahadb-service/src/output.rs（新） | 一个 ledger、RAII charges、固定buf/serializer/fallback、FinalOwner |
+| ahadb-service/src/wire.rs | budgeted SCAPRES1/Base64/resolved、ResourceExhausted 语义 |
+| ahadb-service/src/engine.rs | 新显式 context 路径，公开 execute 不变，trusted receipt CBU |
+| ahadb-service/src/scheduler.rs | WorkHold、budgeted worker capability、HTTP reply模式/所有权 |
+| ahadb-service/src/http.rs | 派发前小信用；接收已编码reply；原intake与timeout保持 |
+| ahadb-service/src/config.rs、daemon.rs、lib.rs | 唯一pool创建/启动验证/module与必要错误映射 |
 
 单位/门禁必须覆盖：两个租户原子计费，非阻塞失败/无partial credit泄漏；tiny SQL不
 占最大R；精确canonical字节；每个分配失败点和 pre/post commit区别；大结果峰值
@@ -283,9 +283,9 @@ capacity；trustedreceipt全字段和SDK协议固定字节；所有新增生产R
 
 ## 9. 静态来源
 
-资源设计的原源码基线为 clean `778a4d2`；本次编码基础原文件另绑定 `5604126`：scap-sql/src/lib.rs、result_memory.rs；
-scap-object-sqlite/src/lib.rs/sql.rs；scap-object/src/lib.rs/options.rs；
-scap-service/src/{engine,wire,http,scheduler,intake,config,daemon,discovery}.rs。
+资源设计的原源码基线为 clean `778a4d2`；本次编码基础原文件另绑定 `5604126`：ahadb-sql/src/lib.rs、result_memory.rs；
+ahadb-object-sqlite/src/lib.rs/sql.rs；scap-object/src/lib.rs/options.rs；
+ahadb-service/src/{engine,wire,http,scheduler,intake,config,daemon,discovery}.rs。
 固定依赖从 Cargo.lock 和本地 registry 核对：base64 0.22.1 engine/mod.rs:115/194，
 serde_json1.0.145 ser.rs，bytes1.12.1 bytes.rs:254/1099。
 

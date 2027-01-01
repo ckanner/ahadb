@@ -105,7 +105,7 @@ def provenance(directory):
     receipt = wire.parse((root / 'build-receipt.json').read_bytes())
     need(receipt['status'] == 'passed' and receipt['profile'] == 'release' and receipt['exit_code'] == 0,
          'runtime-build')
-    same(receipt['binary'], inputs['tools']['scapd'], 'runtime-binary')
+    same(receipt['binary'], inputs['tools']['ahadb-server'], 'runtime-binary')
     same(receipt['source_commit'], inputs['build_source_commit'], 'runtime-commit')
     saved = receipt['archived_evidence']
     for name in ('source_archive', 'source_manifest'):
@@ -848,7 +848,7 @@ def verify(directory):
     validate_round_order(round_boundaries(directory))
     inputs = provenance(directory)
     rounds = {name: audit_round(directory / name, enabled, contract=contract) for name, enabled in spec.ROUNDS}
-    need(all(row['binary'] == inputs['tools']['scapd'] for row in rounds.values()), 'observed-service-binary')
+    need(all(row['binary'] == inputs['tools']['ahadb-server'] for row in rounds.values()), 'observed-service-binary')
     pairs = []
     for off, on in (('off-1', 'on-1'), ('off-2', 'on-2')):
         phases = {}

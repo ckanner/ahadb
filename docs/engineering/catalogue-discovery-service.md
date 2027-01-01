@@ -73,7 +73,7 @@ HTTP 错误体上限由共享传输 guard 在 SDK 整体收集前执行，独立
 ## Node 使用方式
 
 ```js
-import { DiscoveryClient } from '@scap/node';
+import { DiscoveryClient } from '@ahadb/node';
 
 const directory = new DiscoveryClient({
   endpoint: 'https://service.example/v1/discovery',

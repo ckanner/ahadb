@@ -1,6 +1,6 @@
 # 显式 owner 路由与接管的真实传输合同
 
-本实验装配正式 `scapd`、正式 `RoutedClient` / `OwnerClient`、原生 SQLite 和固定
+本实验装配正式 `ahadb-server`、正式 `RoutedClient` / `OwnerClient`、原生 SQLite 和固定
 SeaweedFS 4.51。它验证一次显式管理意图的安全边界，不实现故障探测器、自动接管
 controller、动态 registry 或数据库协议。设计背景见
 [owner-reconciliation](../../docs/architecture/owner-reconciliation.md)。
@@ -24,7 +24,7 @@ python3 experiments/object-service/build.py \
   --target-dir /tmp/scap-owner-release-NEW \
   --evidence /tmp/scap-owner-build-NEW
 python3 experiments/object-service/owner_contract.py \
-  --server /tmp/scap-owner-release-NEW/release/scapd \
+  --server /tmp/scap-owner-release-NEW/release/ahadb-server \
   --weed /absolute/path/to/weed \
   --build-record /tmp/scap-owner-build-NEW/build.json \
   --evidence /tmp/scap-owner-observation-NEW
@@ -70,7 +70,7 @@ affected_rows、last_insert_rowid 及完整 receipt。原始 request 的 princip
 ID 和 SCAPSQL1 指纹不能改变。取消的旧写不能因路由或管理步骤被重放。
 
 正常成功路径有 12 个被父进程直接持有和回收的工作子进程：4 个 SeaweedFS
-进程、4 个 `scapd`、2 个 Node，以及 2 个用于显式损坏/修复的签名 curl。Node
+进程、4 个 `ahadb-server`、2 个 Node，以及 2 个用于显式损坏/修复的签名 curl。Node
 在自身第一条日志中报告 PID，父进程记录 Popen 前的单调时间及 owned-child
 身份，最后保存内核 wait4 结果。服务 A 被明确 SIGKILL 后回收，其他服务正常
 SIGINT 退出；不能用 `kill -0`、PID 猜测或 `/proc` 采样代替回收事实。

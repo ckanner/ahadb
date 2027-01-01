@@ -1,4 +1,4 @@
-# Node.js 对象原生协议编解码基础
+# ahadb Node.js 编解码器（`@ahadb/node-codec`）
 
 这是 S3 主线的独立客户端基础模块，不是完整数据库 SDK 或服务。它实现既有 Rust `SCAPSQL1` 精确请求指纹和 `SCAPRES1` 原始结果读取，不改变服务器格式、10 GiB 默认配额、HEAD/CAS、权限、取消或 ACK 语义。
 
@@ -40,7 +40,7 @@ SQL 文本不可为空或含 NUL，空参数数组必须显式给出。请求指
 
 ## 两类预算
 
-导出的 `FORMAT_LIMITS` 对齐 [`durable_sql_limits`](../../crates/scap-object/src/options.rs) 的持久格式能力，并包含 64 MiB 完整请求指纹编码预算。它不是今天 SQL 新请求的准入默认值。可传第二个参数收紧，但不能提高格式能力、使用非整数/零值或未知参数。
+导出的 `FORMAT_LIMITS` 对齐 [`durable_sql_limits`](../../crates/ahadb-object/src/options.rs) 的持久格式能力，并包含 64 MiB 完整请求指纹编码预算。它不是今天 SQL 新请求的准入默认值。可传第二个参数收紧，但不能提高格式能力、使用非整数/零值或未知参数。
 
 - `maxStatements` 65,536；`maxSqlBytes` 64 MiB；`maxParameters` 32,766。
 - `maxColumns` 每语句 2,000；`maxRows` 整事务 u32 最大值。
@@ -66,7 +66,7 @@ npm --prefix sdk/node-codec test
 
 Node 内置 test runner 执行 **13 个测试，0 failed / skipped / cancelled**；单一生产模块的行、分支、函数均为 **100%**，并独立检查原始 V8 function/range 记录没有零命中。无网络 mock，也未下载安装 npm 包。
 
-用例包含 main 的[独立 Rust v1 固定向量](../../crates/scap-sql/src/tests.rs)、全部有符号整数边界、u64 计数、负零/BOM/UTF-8/BLOB、256 组确定生成数据与测试专用独立编码器对照、完整截断、计数炸弹、每个类型/预算边界及逐位置 256 种字节替换。
+用例包含 main 的[独立 Rust v1 固定向量](../../crates/ahadb-sql/src/tests.rs)、全部有符号整数边界、u64 计数、负零/BOM/UTF-8/BLOB、256 组确定生成数据与测试专用独立编码器对照、完整截断、计数炸弹、每个类型/预算边界及逐位置 256 种字节替换。
 
 逐字节对照执行的是本模块的语法验证和解码加测试专用重编码；**没有执行 Rust，不是原生跨语言差分、S3 联调或完整 SDK 验收**。新网关未来接线必须再用实际 Rust 编解码、真实认证及 S3 数据库验证原始 Request/Receipt/结果路径。
 

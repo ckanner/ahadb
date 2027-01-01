@@ -26,7 +26,7 @@ SDK保留此前已构造的OwnerClient，不能用重新构造的client冒充旧
 ```sh
 python3 -B -m unittest discover -s experiments/guarded-status -p test_support.py -v
 python3 experiments/guarded-status/run.py \
-  --server /absolute/release/scapd \
+  --server /absolute/release/ahadb-server \
   --weed /absolute/tools/weed \
   --build-record /absolute/build/build.json \
   --evidence /absolute/evidence/guarded-status

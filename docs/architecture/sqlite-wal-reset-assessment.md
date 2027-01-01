@@ -30,13 +30,13 @@ pin 由 [SCAP Cargo.toml](https://github.com/ckanner/scap/blob/b00d67e879c923012
 
 | 约束 | 精确源码位置与含义 |
 | --- | --- |
-| 文件必须新建 | `scap-object-sqlite/src/file.rs`：`ImageBuilder::create_new` 先创建新的 0700 目录，再以 `create_new(true)`、0600 创建 `database.sqlite`；已有目录/旧 sidecar 不会被接纳为新 image。 |
+| 文件必须新建 | `ahadb-object-sqlite/src/file.rs`：`ImageBuilder::create_new` 先创建新的 0700 目录，再以 `create_new(true)`、0600 创建 `database.sqlite`；已有目录/旧 sidecar 不会被接纳为新 image。 |
 | 不能复制 image 能力重开同一文件 | `PreparedImage` 没有 Clone 或公开路径/裸连接接口，`SqliteWriter::open` 消费它。构造第二个 writer 必须另建 image；再次使用同目录会失败。注意调用者本来知道目录，所以这不是阻止可信 host 或同 UID 程序直接访问路径的安全沙箱。 |
-| 单连接且受线程约束 | `scap-object-sqlite/src/lib.rs` 的 writer 内只有一个 `NativeConnection`，并持有 `Rc<RefCell<...>>`，因此不能以安全 Rust 跨线程共享；execute/query 都需要 `&mut self`。不会从现有连接派生读池。 |
+| 单连接且受线程约束 | `ahadb-object-sqlite/src/lib.rs` 的 writer 内只有一个 `NativeConnection`，并持有 `Rc<RefCell<...>>`，因此不能以安全 Rust 跨线程共享；execute/query 都需要 `&mut self`。不会从现有连接派生读池。 |
 | 辅助探测不是同文件第二连接 | `sql.rs::open` 的全局 temp 目录探测只打开独立 in-memory 连接，检查结束即销毁，之后才建立唯一 file-backed 连接。libSQL `Connection::open` 本身只创建一个 raw 连接。 |
 | checkpoint 串行 | 打开时传 `NO_AUTOCHECKPOINT=0`，配置也设置 `wal_autocheckpoint=0`。接受提交后，`finish` 同步在原连接执行 `PRAGMA main.wal_checkpoint(TRUNCATE)`，返回后才允许下一个操作；不创建后台 checkpointer。忙或不完整会停止缓存并返回 `CommittedButUnavailable`，不能据此撤销已接受提交。 |
 | 用户 SQL 无法再开连接或触发维护 | `sql.rs::authorize` 默认拒绝未列出的动作，包含 PRAGMA、ATTACH、事务控制和扩展入口；query.rs 进一步只允许读。`FULL_MUTEX` 是额外单连接保护，不能被当作多连接问题的修复。 |
-| 多 worker 不共享物理文件 | `scap-service/src/engine.rs` 为每个 Engine 建独立随机 TempDir；session 路径使用 checked、单调递增序号。出错/重新打开/激活/接管均丢弃旧 session，新恢复另用新路径。`scheduler.rs` 对 actor 工作串行执行，但排除 WAL-reset 的关键仍是文件隔离，即使两个 owner 候选同时存在也各用自己的文件。 |
+| 多 worker 不共享物理文件 | `ahadb-service/src/engine.rs` 为每个 Engine 建独立随机 TempDir；session 路径使用 checked、单调递增序号。出错/重新打开/激活/接管均丢弃旧 session，新恢复另用新路径。`scheduler.rs` 对 actor 工作串行执行，但排除 WAL-reset 的关键仍是文件隔离，即使两个 owner 候选同时存在也各用自己的文件。 |
 | 退出不与同文件业务操作并行 | writer 字段顺序先销毁 native 连接，后删除 image 目录与 sidecar。Engine 也先销毁 session，再销毁父目录。旧 orphan 目录不会作为正常恢复输入重新打开。 |
 
 相应核心调用链为 [Database::restore / Session](https://github.com/ckanner/scap/blob/b00d67e879c923012e89923829c0e39959b79848/crates/scap-object/src/lib.rs)、[native writer](https://github.com/ckanner/scap/blob/b00d67e879c923012e89923829c0e39959b79848/crates/scap-object-sqlite/src/lib.rs)、[private image](https://github.com/ckanner/scap/blob/b00d67e879c923012e89923829c0e39959b79848/crates/scap-object-sqlite/src/file.rs)、[engine](https://github.com/ckanner/scap/blob/b00d67e879c923012e89923829c0e39959b79848/crates/scap-service/src/engine.rs)。完整源文件核查记录 SHA-256 为 `a6a06eafa05d5a15a6659584862b0e1005c3f7cbf7885346c4c9030fcc201f2d`；上述固定提交链接也可独立复核。

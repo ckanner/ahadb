@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use scap_object::catalogue::{
+use ahadb_object::catalogue::{
     DiscoveredRecord, RecoveredDatabase, RecoveryBudget, RecoveryCapability, RecoveryCompletion,
     RecoveryJob, RecoveryUsage, TenantReaders,
 };
-use scap_object::format::{digest, MAX_OBJECT_BYTES};
-use scap_object::{sql_limits, Options};
-use scap_object_store::{S3Config, S3};
-use scap_sql::Statement;
+use ahadb_object::format::{digest, MAX_OBJECT_BYTES};
+use ahadb_object::{sql_limits, Options};
+use ahadb_object_store::{S3Config, S3};
+use ahadb_sql::Statement;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -238,7 +238,7 @@ fn main() {
                         .ok_or("fixture has no recovered image")?
                         .query(&statements, deadline(budget_ms)?)
                         .map_err(|error| format!("{error:?}"))?;
-                    let bytes = scap_sql::encode_result(&result, sql_limits())
+                    let bytes = ahadb_sql::encode_result(&result, sql_limits())
                         .map_err(|error| format!("{error:?}"))?;
                     Ok(json!({"encoded":bytes}))
                 }

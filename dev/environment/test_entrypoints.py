@@ -43,7 +43,7 @@ class EntrypointTests(unittest.TestCase):
 
     def test_real_entry_check_uses_unused_evidence_path_and_runs_command_offline(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, prefix, env = self.layout(Path(tmp))
+            repo, prefix, env = self.layout(Path(tmp).resolve())
             code = ('import json,os; print(json.dumps({"cwd":os.getcwd(),'
                     '"home":os.environ["CARGO_HOME"],"offline":os.environ["CARGO_NET_OFFLINE"],'
                     '"flags":os.environ.get("RUSTFLAGS"),"profile":os.environ.get("LLVM_PROFILE_FILE"),'
@@ -69,7 +69,7 @@ class EntrypointTests(unittest.TestCase):
     def test_dependency_drift_and_blocked_marker_never_execute_payload(self):
         for condition in ('drift', 'blocked', 'config'):
             with self.subTest(condition=condition), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp); repo, prefix, env = self.layout(root)
+                root = Path(tmp).resolve(); repo, prefix, env = self.layout(root)
                 if condition == 'drift': (repo / 'Cargo.lock').write_text('different')
                 if condition == 'blocked': (prefix / 'BLOCKED.json').write_text('{}')
                 if condition == 'config': (prefix / 'cargo/config.toml').write_text('different')
@@ -83,14 +83,14 @@ class EntrypointTests(unittest.TestCase):
 
     def test_payload_exit_status_is_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
-            _, _, env = self.layout(Path(tmp))
+            _, _, env = self.layout(Path(tmp).resolve())
             run = subprocess.run(['bash', str(HERE / 'enter.sh'), sys.executable, '-c', 'raise SystemExit(23)'],
                                  env=env, text=True, capture_output=True, timeout=10)
             self.assertEqual(run.returncode, 23)
 
     def test_validator_rejects_inside_relative_existing_and_symlinked_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); repo, _, env = self.layout(root)
+            root = Path(tmp).resolve(); repo, _, env = self.layout(root)
             subprocess.run(['git', 'init', '-q', str(repo)], check=True)
             existing = root / 'existing'; existing.mkdir()
             alias = root / 'alias'; alias.symlink_to(repo, target_is_directory=True)
@@ -120,7 +120,7 @@ class EntrypointTests(unittest.TestCase):
 
     def test_validator_records_missing_tool_after_capturing_valid_evidence_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); repo, env = self.validator_checkout(root)
+            root = Path(tmp).resolve(); repo, env = self.validator_checkout(root)
             run = subprocess.run(['bash', str(HERE / 'validate.sh')], cwd=repo,
                                  env=env | {'SCAP_PYTHON': '/missing/scap-python'},
                                  text=True, capture_output=True, timeout=10)
@@ -133,7 +133,7 @@ class EntrypointTests(unittest.TestCase):
 
     def test_validator_rejects_wrong_node_before_compilation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); repo, env = self.validator_checkout(root)
+            root = Path(tmp).resolve(); repo, env = self.validator_checkout(root)
             tools = root / 'version-fixtures'; tools.mkdir()
             # Explicit version-output fixtures, not actual toolchain acceptance.
             for name, output in [('python', '7.10.6'), ('weed', '4.51 153ab668c99731a6d29492bf6c61d0b4fa701101'),
@@ -155,7 +155,7 @@ class EntrypointTests(unittest.TestCase):
 
     def test_concurrent_validators_own_distinct_build_outputs_and_clear_instrumentation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); repo, env = self.validator_checkout(root)
+            root = Path(tmp).resolve(); repo, env = self.validator_checkout(root)
             tools = root / 'version-fixtures'; tools.mkdir()
             for name, output in [('python', '7.10.6'),
                                  ('weed', '4.51 153ab668c99731a6d29492bf6c61d0b4fa701101'),

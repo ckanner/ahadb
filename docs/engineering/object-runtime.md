@@ -2,7 +2,7 @@
 
 本候选使用 HEAD format 5，增加单调技术序号与独立物理世代地址；有界分段请求索引和不可变 `SCAPOBJ2` 帧仍保持原格式。当前仅接受物理世代 `1/1`，尚不接受 pin、freeze、迁移或 DELETE；具体边界见 [HEAD 5 基础切片](../architecture/head5-foundation.md)。HEAD 3 的正式名称目录历史验收见 [PR #31/#32 记录](catalogue-actors-validation.md)与 [ADR-0024](../adr/0024-named-catalogue-and-permanent-identities.md)，HEAD 4 记录见[发现与恢复组合](discovery-recovery-validation.md)。这些历史结果只认证各自的源码，HEAD 5 必须重新完成受影响的单元、native 和真实 S3 门禁。
 
-主入口是 `scap_object::Database`，用 `Arc<dyn scap_object_store::Objects>`、不可变 Scope、非零 worker identity 和 `Options` 装配。`Database::new` 使用默认配置；`with_options` 在构造时校验显式配置。S3 adapter 拥有异步 runtime，给独立阻塞 SQL 线程提供同步对象 port，不应从同一异步 executor 直接阻塞调用。
+主入口是 `ahadb_object::Database`，用 `Arc<dyn ahadb_object_store::Objects>`、不可变 Scope、非零 worker identity 和 `Options` 装配。`Database::new` 使用默认配置；`with_options` 在构造时校验显式配置。S3 adapter 拥有异步 runtime，给独立阻塞 SQL 线程提供同步对象 port，不应从同一异步 executor 直接阻塞调用。
 
 ## 容量与执行预算
 
@@ -29,9 +29,9 @@
 默认值是可运行的配置，不是吞吐、可靠性或容量测试结论。真实测量使用[独立容量实验](../../experiments/object-capacity/README.md)，必须区分当前配置、实际完成的负载和 SQLite 理论边界。默认关闭配额的 Rust 装配示例：
 
 ```rust
-let mut options = scap_object::Options::default();
+let mut options = ahadb_object::Options::default();
 options.quota.max_bytes = None;
-let database = scap_object::Database::with_options(objects, scope, worker_id, options)?;
+let database = ahadb_object::Database::with_options(objects, scope, worker_id, options)?;
 ```
 
 已有库通过 `set_quota(principal, expected_revision, nonce, DatabaseQuota { max_bytes: None }, deadline)` 修改。配置的 `quota` 和 `retention` 仅是显式创建默认值；打开既有库始终遵守 HEAD。准入与执行预算属于本地进程配置，可以独立调整。降低新的结果准入预算不会让原先已经提交的结果变得无法解码，历史结果使用固定格式能力读取。
@@ -80,7 +80,7 @@ cache spill 开启，尚未提交的 `xFrames` 在当前 adapter 中安全拒绝
 - `close_full` 是可信协调器接口，只关闭已满的当前世代。满窗口由条数或剩余结果空间决定，保留两代完整索引，不删除对象。
 - `set_policy` / `set_lifecycle` / `set_quota` 使用同一个 HEAD 排序；旧在途候选不能替换 ETag 继续提交。Deleted 保留身份屏障并拒绝后续操作。
 
-命名目录使用正式 `scap_object::catalogue::Catalogue`，固定 CreateDescriptor 与 ControlDescriptor，按 Reserved→Bound/Aborting 的原 ETag 竞争推进。Provisioning 禁止所有普通数据库入口；命名库只能经目录删除协议进入 Deleted，普通 set_lifecycle 不能绕过名称 Tombstone。目录 prepare 只保存原意图，Ready 与 owner 激活也分别判断；按名称 resolve 不会隐式下载全库或自动接管。具体阶段和权限见[目录协议](../architecture/name-catalogue-plan.md)。
+命名目录使用正式 `ahadb_object::catalogue::Catalogue`，固定 CreateDescriptor 与 ControlDescriptor，按 Reserved→Bound/Aborting 的原 ETag 竞争推进。Provisioning 禁止所有普通数据库入口；命名库只能经目录删除协议进入 Deleted，普通 set_lifecycle 不能绕过名称 Tombstone。目录 prepare 只保存原意图，Ready 与 owner 激活也分别判断；按名称 resolve 不会隐式下载全库或自动接管。具体阶段和权限见[目录协议](../architecture/name-catalogue-plan.md)。
 
 结果预算计量精确编码结果字节，不包含索引/帧开销；满窗口为最大 64 MiB 结果预留空间。请求终态格式最多 65,536 条，默认 4,096 条属于可配置留存合同。对外自动协调、SDK 能力协商和按小时留存尚未实现，不能把内部关闭 API 描述成完整生产网关。
 

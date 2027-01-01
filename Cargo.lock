@@ -3,6 +3,75 @@
 version = 4
 
 [[package]]
+name = "ahadb-object"
+version = "0.1.0"
+dependencies = [
+ "ahadb-object-sqlite",
+ "ahadb-object-store",
+ "ahadb-sql",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "ahadb-object-sqlite"
+version = "0.1.0"
+dependencies = [
+ "ahadb-sql",
+ "libsql-sys",
+ "rustix 0.38.44",
+ "tempfile",
+]
+
+[[package]]
+name = "ahadb-object-store"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "http",
+ "object_store",
+ "quick-xml",
+ "reqwest",
+ "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "ahadb-service"
+version = "0.1.0"
+dependencies = [
+ "ahadb-object",
+ "ahadb-object-sqlite",
+ "ahadb-object-store",
+ "ahadb-sql",
+ "axum",
+ "base64 0.22.1",
+ "http-body",
+ "hyper",
+ "hyper-util",
+ "ring",
+ "rustix 0.38.44",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "ahadb-sql"
+version = "0.0.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1451,75 +1520,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "scap-object"
-version = "0.1.0"
-dependencies = [
- "scap-object-sqlite",
- "scap-object-store",
- "scap-sql",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "scap-object-sqlite"
-version = "0.1.0"
-dependencies = [
- "libsql-sys",
- "rustix 0.38.44",
- "scap-sql",
- "tempfile",
-]
-
-[[package]]
-name = "scap-object-store"
-version = "0.0.0"
-dependencies = [
- "async-trait",
- "bytes",
- "futures-util",
- "http",
- "object_store",
- "quick-xml",
- "reqwest",
- "rustls",
- "tokio",
-]
-
-[[package]]
-name = "scap-service"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "http-body",
- "hyper",
- "hyper-util",
- "ring",
- "rustix 0.38.44",
- "scap-object",
- "scap-object-sqlite",
- "scap-object-store",
- "scap-sql",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "scap-sql"
-version = "0.0.0"
-dependencies = [
- "sha2",
 ]
 
 [[package]]

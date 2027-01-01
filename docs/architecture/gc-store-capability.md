@@ -5,7 +5,7 @@
 
 ## 能力边界
 
-`scap-object-store::GcS3` 必须使用单独的配置和 GC 存储凭据显式构造，绑定一个
+`ahadb-object-store::GcS3` 必须使用单独的配置和 GC 存储凭据显式构造，绑定一个
 非零 deployment。`S3`/`Objects` 没有 DELETE 方法，也没有自动升级转换。部署中
 应在 IAM/bucket policy 中分别限制普通 writer 和 GC 角色；Rust 类型不能证明
 操作者没有给两个配置填写同一组高权限凭据。

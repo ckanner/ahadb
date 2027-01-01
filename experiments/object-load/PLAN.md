@@ -1,6 +1,6 @@
 # 有界本机吞吐与冷恢复隔离基线
 
-本计划在执行前冻结。全部数据库工作使用未插桩的正式 `scapd`、正式 Node SDK、native
+本计划在执行前冻结。全部数据库工作使用未插桩的正式 `ahadb-server`、正式 Node SDK、native
 SQLite 和需要签名的 SeaweedFS 4.51。夹具只生成输入、限制并发、暂停一条真实 S3 GET、
 采样资源并记录原始字节。它不实现另一套数据库运行时，不自动重放 SQL。
 
@@ -78,7 +78,7 @@ exec 后二进制；不按未经证明的数字 Popen.pid 读别的进程。目�
 FD、线程；记录实际间隔、原始 status/stat 和 FD/task 名单。缓存/后端文件逻辑及分配
 字节、文件系统可用空间同时取样。wait4 kernel maxrss 单列；采样最大值不是瞬时硬峰值。
 任何指标不可用都显式失败该观测项，不能填零。Node、代理、S3 后台和共享页缓存不属于
-scapd RSS。启动后瞬时峰值或两次采样之间的峰值不在采样保证内。
+ahadb-server RSS。启动后瞬时峰值或两次采样之间的峰值不在采样保证内。
 
 保留：完整输入、每次调用/HTTP 原请求与响应、SDK 原结果及错误、S3 条件和完整 body、
 phase 起止及 gate 事件、资源 raw samples、所有 owned 子进程 wait4、原 build receipt

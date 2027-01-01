@@ -127,7 +127,7 @@ def identity(directory, inputs):
     source = directory / 'runtime-build'
     receipt = wire.parse((source / 'build-receipt.json').read_bytes())
     need(receipt['status'] == 'passed' and receipt['profile'] == 'release' and receipt['exit_code'] == 0, 'runtime-build')
-    same(receipt['binary'], inputs['tools']['scapd'], 'runtime-binary')
+    same(receipt['binary'], inputs['tools']['ahadb-server'], 'runtime-binary')
     same(receipt['inputs'], inputs['runtime_inputs'], 'runtime-inputs')
     need(receipt['source_commit'] == inputs['runtime_source_commit'], 'runtime-commit')
     archive = receipt['archived_evidence']
@@ -618,7 +618,7 @@ def resource_audit(directory, events, inputs):
     result = []
     for start, stop in zip(starts, stops):
         same(start['identity'], stop['identity'], 'owned-process-identity')
-        same(start['binary'], inputs['tools']['scapd'], 'running-binary')
+        same(start['binary'], inputs['tools']['ahadb-server'], 'running-binary')
         identity = start['identity']
         need(start['proof']['source'] == identity['proc_source'] == 'owned_pre_exec_proc_self_fd'
              and process_stat(start['proof']['stat']) == (identity['proc_pid'], identity['start_ticks'])

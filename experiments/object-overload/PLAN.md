@@ -1,6 +1,6 @@
 # 固定开环过载与显式 SQL batch 合同
 
-本计划在实际运行之前冻结。使用未插桩的正式 `scapd`、正式 Node SDK、固定 native
+本计划在实际运行之前冻结。使用未插桩的正式 `ahadb-server`、正式 Node SDK、固定 native
 SQLite 和需要签名的 SeaweedFS 4.51。S3 代理保留全部原始条件、body、ETag 和交换，
 owned 子进程通过原 `/proc/self` fd 交接采集资源。本夹具没有替代数据库实现。
 

@@ -200,7 +200,7 @@ def sources(directory, events):
                  hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() == original['git_blob'],
                  'source-bytes')
     receipt = build_audit.receipt(directory / 'service-build', profile='service')
-    need(receipt['binary'] == inputs['tools']['scapd'], 'actual-release-binary')
+    need(receipt['binary'] == inputs['tools']['ahadb-server'], 'actual-release-binary')
     original = wire.parse((directory / 'service-build/build-receipt.json').read_bytes())
     release_source_equivalence(expected, original['inputs'])
     need(inputs['node_version'] == 'v22.16.0', 'fixed-node-version')
@@ -272,7 +272,7 @@ def processes(events, read, inputs):
              and stop['usage']['available'] is True, 'owned-wait4')
         ownership.register(start['identity'], stop['monotonic_ns'])
         need(stop['status'] == (-9 if stop['crash'] else 0), 'owned-process-outcome')
-        tool = inputs['tools']['scapd' if start['id'].startswith('service-') else 'node']
+        tool = inputs['tools']['ahadb-server' if start['id'].startswith('service-') else 'node']
         need(start['command'][0] == tool['path'] and start['executable_sha256'] == tool['sha256'], 'actual-owned-executable')
         if not start['id'].startswith('service-'):
             node_source_binding(start, events, inputs)

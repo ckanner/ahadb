@@ -21,7 +21,7 @@ HTTP/S3 与内核合同各自保存来源；本页不将代码完成等同于真
 全部变化保留原 exact HEAD body/ETag、当前权限、不可变对象条件创建与回读、原 CAS、
 native publication 和 ACK 顺序；没有借助网络共享活动 SQLite 文件或重放 UNKNOWN SQL。
 
-设计入口：[读池](../../crates/scap-service/docs/read-pool.md)、
+设计入口：[读池](../../crates/ahadb-service/docs/read-pool.md)、
 [动态 fleet](../architecture/dynamic-owner-fleet.md)、
 [内核资源](../architecture/kernel-resource-envelope.md)、
 [开环负载](../../experiments/object-overload/PLAN.md)。

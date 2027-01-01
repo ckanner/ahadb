@@ -56,11 +56,11 @@ Draft，并要求分解回退原因；原配对说明第 139–140 行要求表�
 是确定的连接保留行为、旧 cap2 负控和原 fault/unit 合同，不是选取正向 TPS。
 所有上述行号对应本轮审查起点 `42b50aa` 的文档内容。
 
-实现依据见 [data_tree.rs](../../crates/scap-object/src/data_tree.rs)、
-[object_context.rs](../../crates/scap-object/src/object_context.rs)、
-[publication](../../crates/scap-object/src/lib.rs)、
-[S3 client](../../crates/scap-object-store/src/lib.rs) 与
-[HTTP connector](../../crates/scap-object-store/src/listing_guard.rs)。
+实现依据见 [data_tree.rs](../../crates/ahadb-object/src/data_tree.rs)、
+[object_context.rs](../../crates/ahadb-object/src/object_context.rs)、
+[publication](../../crates/ahadb-object/src/lib.rs)、
+[S3 client](../../crates/ahadb-object-store/src/lib.rs) 与
+[HTTP connector](../../crates/ahadb-object-store/src/listing_guard.rs)。
 前一次连接修正的独立证据见
 [服务热路径诊断](service-hot-path-profile-2026-11-17.md)。
 

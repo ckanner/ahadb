@@ -306,7 +306,7 @@ S1 历史候选仍保持 `restore_origin = null`；S2 在完整消费者中识�
 
 任意时间 PITR 还需独立的历史日志保留、时间／提交点选择、GC 保护与恢复验证，不作为
 S2 的隐含能力。HTTP 字段、资源配置和 SDK 用法见
-[恢复接口](../../crates/scap-service/docs/restore.md)，实际合同见
+[恢复接口](../../crates/ahadb-service/docs/restore.md)，实际合同见
 [S2 实验](../../experiments/object-restore-runtime/README.md)。
 
 ### 第三阶段：资源与吞吐，先量化再改协议
@@ -337,7 +337,7 @@ PR #60 两组配对中减少 Manifest GET 但 rate 下降的历史因果仍待�
 所有 owned 工作的结束也属于实际合同。长运行需跨多轮 GC、保留／释放和全缓存
 丢失，验证 metadata 与存储增长的收敛，不以一次 sweep 或逻辑配额代替。
 
-已合入的同库读池以私有完整镜像和每次新 HEAD 授权实现，见[独立合同](../../crates/scap-service/docs/read-pool.md)。
+已合入的同库读池以私有完整镜像和每次新 HEAD 授权实现，见[独立合同](../../crates/ahadb-service/docs/read-pool.md)。
 同库独立事务 group commit 已由 [PR #68](https://github.com/ckanner/scap/pull/68) 实现，
 默认关闭；native 独立事务、一次原 HEAD 发布与服务组批的完整来源见
 [专项验收](group-commit-validation-2026-11-20.md)。目标后端的吞吐与尾延迟配对仍须另外执行。

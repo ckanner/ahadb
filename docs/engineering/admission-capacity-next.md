@@ -95,11 +95,11 @@ HEAD PUT 减少也不等于总成本同比下降。第二对高档每 ACK 的 HE
 原 lease，最后一个实际所有者消失后才退款。超时、断开、receiver 消失与 native
 工作完成不是同一个边界。group 未消费成员的额度和原请求身份继续保留。
 
-实现依据为 [intake](../../crates/scap-service/src/intake.rs)、
-[HTTP ownership](../../crates/scap-service/src/http.rs)、
-[worker ownership](../../crates/scap-service/src/scheduler.rs)、
-[group consumed boundary](../../crates/scap-service/src/scheduler/group.rs)及
-[生命周期合同](../../crates/scap-service/docs/intake-reservations.md)。
+实现依据为 [intake](../../crates/ahadb-service/src/intake.rs)、
+[HTTP ownership](../../crates/ahadb-service/src/http.rs)、
+[worker ownership](../../crates/ahadb-service/src/scheduler.rs)、
+[group consumed boundary](../../crates/ahadb-service/src/scheduler/group.rs)及
+[生命周期合同](../../crates/ahadb-service/docs/intake-reservations.md)。
 
 直接增加名额会增加允许驻留的工作量；完成速度不变时，增加部分可能转化成等待、
 尾延迟和内存持有。删除某个 lease owner 则会令计数与仍存活的工作或字节脱节。

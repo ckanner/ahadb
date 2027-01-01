@@ -121,7 +121,7 @@ export async function controllerMain() {
       return readControllerConfiguration(path);
     } });
   } catch {
-    try { fs.writeSync(2, 'scap-owner-controller: stopped; check the bounded configuration, credentials and report destination\n'); }
+    try { fs.writeSync(2, 'ahadb-owner-controller: stopped; check the bounded configuration, credentials and report destination\n'); }
     catch { /* A broken diagnostic destination must not skip owned-resource cleanup. */ }
     result = 1;
   } finally {

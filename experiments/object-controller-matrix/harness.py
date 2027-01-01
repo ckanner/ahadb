@@ -68,7 +68,7 @@ class Harness:
             for row in self.original['files']:
                 archive.add(io.ROOT / row['path'], arcname=row['path'], recursive=False)
         tools = {name: {'path': str(path.resolve()), 'sha256': io.build.digest(path)}
-                 for name, path in (('node', self.node), ('weed', self.args.weed), ('scapd', self.args.server))}
+                 for name, path in (('node', self.node), ('weed', self.args.weed), ('ahadb-server', self.args.server))}
         version_environment = dict(os.environ)
         version_environment.pop('NODE_PATH', None)
         node_version = subprocess.check_output([str(self.node), '--version'], env=version_environment, text=True).strip()

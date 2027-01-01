@@ -80,7 +80,7 @@ jobs:
           case "$SCAP_CONTRACT" in
             equal-seed-load|group-width-load)
               python3 -B "experiments/$SCAP_CONTRACT/run.py" \
-                --binary "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --binary "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --weed "$RUNNER_TEMP/scap-next-tools/weed" --node "$(command -v node)" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
@@ -88,28 +88,28 @@ jobs:
             group-commit-load)
               python3 -B experiments/group-commit-load/run.py \
                 --profile "$SCAP_PROFILE" \
-                --binary "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --binary "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --weed "$RUNNER_TEMP/scap-next-tools/weed" --node "$(command -v node)" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
               ;;
             group-commit)
               python3 -B experiments/group-commit/run.py \
-                --binary "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --binary "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --weed "$RUNNER_TEMP/scap-next-tools/weed" --node "$(command -v node)" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
               ;;
             read-pool)
               python3 -B experiments/read-pool/run.py \
-                --binary "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --binary "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --weed "$RUNNER_TEMP/scap-next-tools/weed" --node "$(command -v node)" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
               ;;
             object-dynamic-fleet-runtime)
               python3 -B experiments/object-dynamic-fleet-runtime/run.py \
-                --server "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --server "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --weed "$RUNNER_TEMP/scap-next-tools/weed" --node "$(command -v node)" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
@@ -117,14 +117,14 @@ jobs:
             object-overload)
               python3 -B experiments/object-overload/run.py \
                 --source-root "$GITHUB_WORKSPACE" \
-                --server "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --server "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --weed "$RUNNER_TEMP/scap-next-tools/weed" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
               ;;
             kernel-envelope)
               python3 -B experiments/kernel-envelope/run.py \
-                --server "$RUNNER_TEMP/scap-next-release/release/scapd" \
+                --server "$RUNNER_TEMP/scap-next-release/release/ahadb-server" \
                 --build-record "$RUNNER_TEMP/scap-next-evidence/build/build.json" \
                 --evidence "$RUNNER_TEMP/scap-next-evidence/run"
               ;;

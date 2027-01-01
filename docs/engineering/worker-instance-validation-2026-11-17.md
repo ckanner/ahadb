@@ -44,20 +44,20 @@ native 依赖与 `Cargo.lock` 随冻结源码绑定。
 
 | 本次变动的生产文件 | 行 | 函数 | Region | Branch |
 | --- | ---: | ---: | ---: | ---: |
-| `crates/scap-service/src/instance.rs` | 40/40 | 4/4 | 64/64 | 10/10 |
-| `crates/scap-service/src/daemon.rs` | 257/257 | 28/28 | 373/373 | 38/38 |
-| `crates/scap-service/src/auth.rs` | 79/79 | 13/13 | 111/111 | 30/30 |
-| `crates/scap-service/src/lib.rs` | 44/44 | 2/2 | 42/42 | **0/0，门禁失败** |
+| `crates/ahadb-service/src/instance.rs` | 40/40 | 4/4 | 64/64 | 10/10 |
+| `crates/ahadb-service/src/daemon.rs` | 257/257 | 28/28 | 373/373 | 38/38 |
+| `crates/ahadb-service/src/auth.rs` | 79/79 | 13/13 | 111/111 | 30/30 |
+| `crates/ahadb-service/src/lib.rs` | 44/44 | 2/2 | 42/42 | **0/0，门禁失败** |
 
 完整覆盖检查退出码为 1，仅报告以下 7 个零 branch 分母；没有其他未覆盖行、函数、region 或分支：
 
-- `crates/scap-object/src/catalogue/types.rs`
-- `crates/scap-object/src/object_frame.rs`
-- `crates/scap-service/src/catalogue.rs`
-- `crates/scap-service/src/lib.rs`
-- `crates/scap-service/src/main.rs`
-- `crates/scap-service/src/owner_wire.rs`
-- `crates/scap-service/src/snapshot_wire.rs`
+- `crates/ahadb-object/src/catalogue/types.rs`
+- `crates/ahadb-object/src/object_frame.rs`
+- `crates/ahadb-service/src/catalogue.rs`
+- `crates/ahadb-service/src/lib.rs`
+- `crates/ahadb-service/src/main.rs`
+- `crates/ahadb-service/src/owner_wire.rs`
+- `crates/ahadb-service/src/snapshot_wire.rs`
 
 没有降低覆盖率阈值、排除生产文件或用集成结果填补 unit 分母。只把新增测试源码及实验目录
 加入原分类。首轮覆盖曾暴露 daemon 的 3 行、4 个 region；补充 claim 后实际 cache 丢失和

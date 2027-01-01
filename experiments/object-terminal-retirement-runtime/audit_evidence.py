@@ -74,7 +74,7 @@ def identity(directory, inputs, events):
     receipt = wire.parse((root / 'build-receipt.json').read_bytes())
     need(receipt['status'] == 'passed' and receipt['exit_code'] == 0 and receipt['profile'] == 'release'
          and receipt['source_commit'] == inputs['runtime_source_commit'], 'original-release-build')
-    need(receipt['binary'] == inputs['tools']['scapd'] and all(expected.get(key) == value for key, value in receipt['inputs'].items()),
+    need(receipt['binary'] == inputs['tools']['ahadb-server'] and all(expected.get(key) == value for key, value in receipt['inputs'].items()),
          'release-input-equivalence')
     need(Path(receipt['binary']['path']).is_file() and sha(Path(receipt['binary']['path']).read_bytes()) == receipt['binary']['sha256'], 'actual-release-binary')
     need(receipt['native_archives'], 'native-sqlite-build-required')
@@ -110,7 +110,7 @@ def processes(directory, inputs, events):
         need(last['forced'] is False and last['status'] == (-9 if last['crash'] else 0)
              and last['usage'].get('available') is True and last['usage'].get('source') == 'kernel_wait4_owned_child', 'owned-wait4')
         raw(directory, last['stderr'])
-        tool = 'scapd' if name.startswith('service-') else 'weed' if name == 'weed-version' else 'node'
+        tool = 'ahadb-server' if name.startswith('service-') else 'weed' if name == 'weed-version' else 'node'
         need(first['executable_sha256'] == inputs['tools'][tool]['sha256'] and first['command'][0] == inputs['tools'][tool]['path'], 'owned-executable')
     ready = select(events, 'service_ready')
     services = [name for name in starts if name.startswith('service-')]

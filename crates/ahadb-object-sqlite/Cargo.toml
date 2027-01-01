@@ -1,0 +1,17 @@
+[package]
+name = "ahadb-object-sqlite"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-sql = { path = "../ahadb-sql" }
+libsql-sys = { git = "https://github.com/tursodatabase/libsql", rev = "d8bc862d20bedc72945a1da27c8b7045414c0261", features = ["rusqlite"] }
+rustix = { version = "=0.38.44", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

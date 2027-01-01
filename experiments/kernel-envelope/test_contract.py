@@ -37,7 +37,7 @@ def fixture(root):
               'production_slo_passed': False, 'evidence_root': '/synthetic/evidence',
               'source_root': '/synthetic/source', 'uid': 1001, 'gid': 1001,
               'started_monotonic_ns': 1000000000, 'finished_monotonic_ns': 200000000000,
-              'binary': {'path': '/synthetic/target/release/scapd', 'sha256': 'a' * 64},
+              'binary': {'path': '/synthetic/target/release/ahadb-server', 'sha256': 'a' * 64},
               'python': {'path': '/synthetic/python3.12', 'sha256': 'b' * 64, 'version': 'synthetic'},
               'host_boot_id': '11111111-1111-1111-1111-111111111111\n',
               'runner_mount_namespace': {'device': 4, 'inode': 99},
@@ -141,7 +141,7 @@ def fixture(root):
         if name == 'valid':
             stderr = json_bytes({'event': 'configuration_validated', 'kernel_resource_envelope': True})
         elif name in spec.REJECTIONS:
-            stderr = b'scapd: RESOURCE_ENVELOPE\n'
+            stderr = b'ahadb-server: RESOURCE_ENVELOPE\n'
         elif name == 'memory-pressure':
             stdout = json_bytes({'mode': 'memory', 'memory_max': 67108864, 'oom_group': '1'})
         elif name == 'cpu-pressure':
@@ -375,7 +375,7 @@ class ContractTests(unittest.TestCase):
     def test_missing_host_retains_not_run_and_complete_source_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'evidence'
-            args = SimpleNamespace(evidence=root, server=Path('/missing/scapd'), build_record=Path('/missing/build.json'))
+            args = SimpleNamespace(evidence=root, server=Path('/missing/ahadb-server'), build_record=Path('/missing/build.json'))
             with mock.patch.object(run.sys, 'platform', 'unit-unsupported'):
                 with self.assertRaisesRegex(ValueError, 'NOT_RUN'):
                     run.main(args)

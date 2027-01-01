@@ -10,7 +10,7 @@ lifetimes, followed by independently targeted negative controls.
 
 The executable under test is `sdk/node/bin/owner-controller.mjs`, assembling the
 real Node SDK controller, Fleet and owned HTTP transport. Its daemon is the
-verified release `scapd`, with native SQLite and real SigV4-authenticated local
+verified release `ahadb-server`, with native SQLite and real SigV4-authenticated local
 SeaweedFS 4.51. No controller, database state machine, response body or durable
 decision is replaced by a model. Metadata and target route policy are fixed per
 process. Transport observers may hold or close an original request/response;

@@ -352,7 +352,7 @@ def build_evidence(directory):
     binary = receipt['binary']
     require(sha(Path(binary['path']).read_bytes()) == binary['sha256'], 'actual worker binary changed')
     executables = [r for r in cargo if r.get('reason') == 'compiler-artifact' and r.get('executable')]
-    require(len(executables) == 1 and executables[0]['target']['name'] == 'scap-resource-limits'
+    require(len(executables) == 1 and executables[0]['target']['name'] == 'ahadb-resource-limits'
             and executables[0]['executable'] == binary['path'] and executables[0]['profile']['test'] is False,
             'Cargo executable identity differs')
     require(receipt['native_archives'], 'native archive identity missing')

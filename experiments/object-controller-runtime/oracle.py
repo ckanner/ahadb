@@ -87,13 +87,13 @@ def sources(directory, events):
                  hashlib.sha1(b'blob ' + str(len(value)).encode() + b'\0' + value).hexdigest() == row['git_blob'],
                  'source-bytes')
     receipt = build_audit.receipt(directory / 'service-build', profile='service')
-    need(receipt['binary'] == inputs['tools']['scapd'], 'actual-release-binary')
+    need(receipt['binary'] == inputs['tools']['ahadb-server'], 'actual-release-binary')
     need(inputs['node_version'] == 'v22.16.0', 'fixed-node-version')
     for tool in inputs['tools'].values():
         path = Path(tool['path'])
         need(path.is_file() and build_audit.file_digest(path) == tool['sha256'], 'actual-tool-bytes')
     for start in select(events, 'child_started'):
-        tool = inputs['tools']['scapd' if start['id'].startswith('service-') else 'node']
+        tool = inputs['tools']['ahadb-server' if start['id'].startswith('service-') else 'node']
         need(start['command'][0] == tool['path'] and start['executable_sha256'] == tool['sha256'],
              'actual-owned-executable')
     need(one(events, 'backend_started')['binary'] == inputs['tools']['weed'], 'actual-s3-binary')

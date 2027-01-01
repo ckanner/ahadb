@@ -4,7 +4,7 @@
 精确覆盖，以及修正观察后的 42 场景真实兼容后端合同已通过；来源和范围见
 [本地验收记录](../../docs/engineering/gc-store-validation.md)。完整 workspace/产品组合、
 AWS Standard 及生产 SLO 仍为 NOT_RUN。该 worker 只装配
-`scap-object-store::GcS3`，不实现 HEAD/退休/pin/删除算法，不运行 SQLite。
+`ahadb-object-store::GcS3`，不实现 HEAD/退休/pin/删除算法，不运行 SQLite。
 产品物理 GC 仍关闭。
 
 冻结计划 `plan.py` 包含 42 个调用场景、预期 115 次生产存储请求。四个 worker
@@ -17,7 +17,7 @@ wait4 记录，并用夹具私有凭据重新计算签名；审计报告不包�
 
 ```sh
 python3 experiments/object-gc-store/build.py --target /tmp/scap-gc-release-UNIQUE --evidence /tmp/scap-gc-build-UNIQUE
-python3 experiments/object-gc-store/run.py --worker /tmp/scap-gc-release-UNIQUE/release/scap-object-gc-store --build-receipt /tmp/scap-gc-build-UNIQUE/build.json --weed /path/to/pinned/weed --evidence /tmp/scap-gc-run-UNIQUE
+python3 experiments/object-gc-store/run.py --worker /tmp/scap-gc-release-UNIQUE/release/ahadb-object-gc-store --build-receipt /tmp/scap-gc-build-UNIQUE/build.json --weed /path/to/pinned/weed --evidence /tmp/scap-gc-run-UNIQUE
 ```
 
 原始 `run.json` 只有在全量审计及十三项负控、一项正控通过后才写 `passed`。

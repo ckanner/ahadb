@@ -29,7 +29,7 @@ deployment、tenant、数据库、缓存目录或可配置前缀。改变 endpoi
 正文固定为 ASCII `SCAP-WORKER-INSTANCE-v1`、一个 NUL 字节以及 big-endian u64。
 不保存凭据、主体、地址或业务明文；只需有限常量大小即可永久拒绝重用。
 
-[`instance::claim`](../../crates/scap-service/src/instance.rs) 执行：
+[`instance::claim`](../../crates/ahadb-service/src/instance.rs) 执行：
 
 1. 检查非零身份和同一个绝对 deadline。
 2. 恰好一次 `Condition::Absent` PUT（S3 `If-None-Match: *`）。
@@ -54,7 +54,7 @@ PUT 可能已成功的 UNKNOWN 会保留一条无人使用的 marker，这是保
 
 ## 3. 服务接入与原 fencing 的关系
 
-[`assemble_identified`](../../crates/scap-service/src/daemon.rs) 是共同接入点，
+[`assemble_identified`](../../crates/ahadb-service/src/daemon.rs) 是共同接入点，
 `assemble`、`assemble_with_listings`、`assemble_with_storage` 和真实 `serve` 均经过这里。
 transport、output、Options、调度额度、三个 intake、catalogue、discovery/GC 能力、
 worker 数值、监听地址和缓存目录先验证，再使用原后端完成 claim，最后启动数据库/
@@ -123,7 +123,7 @@ AWS 支持用 `s3:if-none-match` 条件键约束创建；应对 worker prefix �
 所有无效本地配置必须在 marker I/O 之前失败；marker 失败不创建服务 cache/worker。
 真实 S3 adapter 的单位 HTTP fixture 不计作兼容存储验收。
 
-独立运行使用实际 `scapd` 和 pinned SeaweedFS：两个进程并发启动、正常退出/崩溃后的
+独立运行使用实际 `ahadb-server` 和 pinned SeaweedFS：两个进程并发启动、正常退出/崩溃后的
 重复身份、全新身份、后端接受 PUT 后丢响应、读回记录被破坏，以及无 S3 时失败关闭。
 原 bounded-transport healthz 实验也必须使用真实本地后端完成启动登记，不能保留
 “S3 不可达仍启动”的旧假设。AWS 条件写/IAM、恶意管理员、跨区域复制与历史迁移

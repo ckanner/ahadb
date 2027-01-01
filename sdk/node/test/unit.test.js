@@ -279,7 +279,7 @@ test('committed materialization failures retain the original receipt and verifie
     assert.throws(()=>wire.committed(value,SCOPE,t.request,limits,allocation),e=>e instanceof CommittedResultError&&
       e.outcome==='committed'&&e.code==='LIMIT'&&e.receipt.result_hash===value.receipt.result_hash&&e.rawResult.equals(Buffer.from(value.result,'base64')));
   }
-  const invalidResult=commit(t,Buffer.from('not a SCAP result'));
+  const invalidResult=commit(t,Buffer.from('invalid ahadb result'));
   assert.throws(()=>wire.committed(invalidResult,SCOPE,t.request,{},{}),e=>e instanceof CommittedResultError&&e.code==='MALFORMED');
 });
 

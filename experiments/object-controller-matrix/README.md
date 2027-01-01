@@ -13,7 +13,7 @@ Do not run a performance-sensitive capacity/latency fixture concurrently.
 
 ```sh
 python experiments/object-controller-matrix/run.py \
-  --server /absolute/path/to/scapd \
+  --server /absolute/path/to/ahadb-server \
   --build-record /absolute/path/to/service-build/build.json \
   --weed /absolute/path/to/weed \
   --node /absolute/path/to/node \

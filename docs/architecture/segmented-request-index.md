@@ -57,7 +57,7 @@ Leaf 是 level 0，父节点必须比孩子恰好多一级。最大 level 为 3�
 
 ### 新真实合同的固定输入与原始证据
 
-`experiments/object-service/segmented_contract.py` 使用正式 `scapd`、原生 libSQL、官方 Node SDK 和真正的 SeaweedFS 签名 S3。`segmented_spec.py` 在进程启动前冻结 2,114 项保留身份：两次原始 SQL 提交，2,112 次取消；另外保存 Unknown 与 identity conflict 两个探针输入。七个 SDK 阶段一共 2,145 次 HTTP 调用，不重试或删除失败分母。分裂观测点固定为第 129 项和第 2,113 项。
+`experiments/object-service/segmented_contract.py` 使用正式 `ahadb-server`、原生 libSQL、官方 Node SDK 和真正的 SeaweedFS 签名 S3。`segmented_spec.py` 在进程启动前冻结 2,114 项保留身份：两次原始 SQL 提交，2,112 次取消；另外保存 Unknown 与 identity conflict 两个探针输入。七个 SDK 阶段一共 2,145 次 HTTP 调用，不重试或删除失败分母。分裂观测点固定为第 129 项和第 2,113 项。
 
 六次全新 daemon 进程使用同一既有 owner identity，前一进程被 kill 并由 kernel wait4 证实退出，其本地目录删除后才启动下一进程；这验证缓存全失后的恢复，不声称自动 owner 接管。冷 Open 以及修复后的 Open 必须读取当前全部索引、原结果与页树。三类损坏都实际施加在最后一片、与第一个 ID 无关的叶：替换 magic、实际 DELETE 后返回 404，以及重新哈希后的虚假结果长度。每类都要求原第一个 ID 点查成功、Open 与 HTTP 冷 Query 拒绝、Status 可用。HTTP 冷 Query 走 `Engine::session` 的完整恢复路径；低层 `Database::query` 新增校验的真实证据另由 native retained-result 合同的 12 场景 × 6 入口（含 query）提供。损坏修复后再检查原 SQL 随机值和 BLOB 字节。DELETE 是私有故障 fixture 的操作；产品 Objects API 与物理 GC 没有因此新增 DELETE。
 
@@ -67,7 +67,7 @@ Leaf 是 level 0，父节点必须比孩子恰好多一级。最大 level 为 3�
 
 ```sh
 python3 experiments/object-service/build.py --target-dir "$RELEASE_TARGET" --evidence "$BUILD_EVIDENCE"
-python3 experiments/object-service/segmented_contract.py --server "$RELEASE_TARGET/release/scapd" --weed "$SCAP_WEED" --build-record "$BUILD_EVIDENCE/build.json" --evidence "$CONTRACT_EVIDENCE"
+python3 experiments/object-service/segmented_contract.py --server "$RELEASE_TARGET/release/ahadb-server" --weed "$SCAP_WEED" --build-record "$BUILD_EVIDENCE/build.json" --evidence "$CONTRACT_EVIDENCE"
 python3 experiments/object-service/segmented_oracle.py "$CONTRACT_EVIDENCE"
 python3 experiments/object-service/segmented_controls.py --evidence "$CONTRACT_EVIDENCE" --output "$CONTROL_EVIDENCE"
 ```

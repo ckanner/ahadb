@@ -21,10 +21,10 @@ def artifact(events, target):
             and event.get("executable") is not None]
     assert len(exes) == 1
     event = exes[0]
-    assert event["target"]["name"] == "scap-object-gc-store" and event["target"]["kind"] == ["bin"]
+    assert event["target"]["name"] == "ahadb-object-gc-store" and event["target"]["kind"] == ["bin"]
     assert event["profile"]["test"] is False and event["profile"]["debug_assertions"] is False
     binary = Path(event["executable"]).resolve()
-    assert binary == target / "release" / "scap-object-gc-store"
+    assert binary == target / "release" / "ahadb-object-gc-store"
     archives = {str(path): digest(path) for path in sorted((target / "release").rglob("*.a"))}
     assert archives, "native dependency archives missing"
     return {"path": str(binary), "sha256": digest(binary)}, archives

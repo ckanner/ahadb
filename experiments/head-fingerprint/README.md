@@ -18,8 +18,8 @@ SHA-256、产品的 JSON 缓冲区加二进制 SHA-256，以及直接流入 SHA-
 
 1. 将当前 checkout 复制到临时目录，排除 `.git`、`target`、运行日志与缓存。
 2. 将本目录的 `profile.rs` 复制为临时目录中的
-   `crates/scap-object/src/head_fingerprint_profile.rs`。
-3. 仅在临时 `crates/scap-object/src/object_context.rs` 末尾追加：
+   `crates/ahadb-object/src/head_fingerprint_profile.rs`。
+3. 仅在临时 `crates/ahadb-object/src/object_context.rs` 末尾追加：
 
    ```rust
    #[cfg(test)]
@@ -31,7 +31,7 @@ SHA-256、产品的 JSON 缓冲区加二进制 SHA-256，以及直接流入 SHA-
 
    ```bash
    export CARGO_TARGET_DIR="$(mktemp -d /tmp/scap-fingerprint-target.XXXXXXXX)"
-   cargo test --locked --release -p scap-object --lib \
+   cargo test --locked --release -p ahadb-object --lib \
      object_context::fingerprint_profile::profile -- \
      --exact --nocapture --test-threads=1
    ```

@@ -166,7 +166,7 @@ def verify(directory):
         contract = spec.CONTRACTS[cell['rate'], cell['max_members']]
         with deadline(spec.DEADLINES['audit_seconds']):
             report = audit_cell(directory / cell['name'], contract)
-        same(report['binary'], inputs['tools']['scapd'], 'observed-service-binary')
+        same(report['binary'], inputs['tools']['ahadb-server'], 'observed-service-binary')
         geometry = report['geometry_and_cost']['seed']
         if seed is None:
             seed = geometry

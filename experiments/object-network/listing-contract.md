@@ -1,6 +1,6 @@
 # N2-A：有界 LIST 原语合同
 
-此合同只验收 `scap-object-store::Listings` 的单页候选发现。名称目录遍历、
+此合同只验收 `ahadb-object-store::Listings` 的单页候选发现。名称目录遍历、
 当前租户权限、公开 continuation、孤儿分类及全计算丢失后的完整恢复仍属于
 后续批次。这里的 `Exhausted` 仅表示本次原始 ListObjectsV2 响应明确结束，
 不是跨页快照或恢复完成证明。
@@ -43,7 +43,7 @@ frontier 后方插入新键；本合同实际演示该键本轮遗漏、重新�
 ## 独立真实实验
 
 `listing_worker.rs` 是 Cargo example，只装配正式 storage port；不增加默认
-`scap-object-network` build 的 executable 数量。`listing_contract.py` 启动
+`ahadb-object-network` build 的 executable 数量。`listing_contract.py` 启动
 固定 SeaweedFS 4.51 和真实工作进程，通过代理转发实际签名请求，独立校验 SigV4
 并保存原始请求意图、原始后端 XML、故障响应、生产返回值及 owned wait4 收据。
 凭据仅保存在测试私有临时目录中。
@@ -53,7 +53,7 @@ python3 experiments/object-network/listing_build.py \
   --target-dir /absolute/development-target \
   --evidence /absolute/listing-build
 python3 experiments/object-network/listing_contract.py \
-  --worker /absolute/development-target/debug/examples/scap-object-listing \
+  --worker /absolute/development-target/debug/examples/ahadb-object-listing \
   --weed /absolute/pinned/weed \
   --build-receipt /absolute/listing-build/build.json \
   --evidence /absolute/listing-run

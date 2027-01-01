@@ -1,6 +1,6 @@
 # 独立事务 group commit 的实际合同
 
-本目录只装配正式 `scapd`、未修改的 Node SDK 和经认证的固定 SeaweedFS 4.51 后端。
+本目录只装配正式 `ahadb-server`、未修改的 Node SDK 和经认证的固定 SeaweedFS 4.51 后端。
 产品实现位于 crates，协议见[设计](../../docs/architecture/independent-group-commit.md)。
 本地兼容 S3 不代表 AWS Standard/Express 或生产 SLO 认证。
 
@@ -40,7 +40,7 @@ python3 -B experiments/group-commit/model.py
 python3 -B experiments/object-service/build.py \
   --target-dir /tmp/scap-group-release --evidence /tmp/scap-group-build
 python3 -B experiments/group-commit/run.py \
-  --binary /tmp/scap-group-release/release/scapd \
+  --binary /tmp/scap-group-release/release/ahadb-server \
   --build-record /tmp/scap-group-build/build.json \
   --weed /path/to/weed --node /path/to/node \
   --evidence /tmp/scap-group-actual

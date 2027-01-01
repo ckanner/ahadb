@@ -54,7 +54,7 @@ class Harness:
             for row in self.original_source['files']:
                 archive.add(io.ROOT / row['path'], arcname=row['path'], recursive=False)
         tools = {name: {'path': str(path.resolve()), 'sha256': io.service_build.digest(path)}
-                 for name, path in (('node', self.node), ('weed', self.args.weed), ('scapd', self.args.server))}
+                 for name, path in (('node', self.node), ('weed', self.args.weed), ('ahadb-server', self.args.server))}
         for name, path, option in (('node', self.node, '--version'), ('weed', self.args.weed, 'version')):
             child = self.child([str(path), option], name + '-version')
             status, usage = io.network.wait_child(child.process, 10)

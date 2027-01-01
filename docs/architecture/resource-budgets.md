@@ -50,23 +50,23 @@ intake 生命周期及单次 typed-result graph 预算；修正版为
 
 原始 body extent 继续保留其明确语义；Vec 额外容量及复制另行计入工作区或运输预算。
 SQLite cache target、保留结果总量、累计恢复 I/O 与上述存活字节是不同指标。
-相关源码见 [HTTP](../../crates/scap-service/src/http.rs)、
-[结果表示](../../crates/scap-service/src/wire.rs) 和
-[native 结果收集](../../crates/scap-object-sqlite/src/sql.rs)。
+相关源码见 [HTTP](../../crates/ahadb-service/src/http.rs)、
+[结果表示](../../crates/ahadb-service/src/wire.rs) 和
+[native 结果收集](../../crates/ahadb-object-sqlite/src/sql.rs)。
 
 ## 4. 已有冷恢复行为
 
-[Database::restore](../../crates/scap-object/src/lib.rs) 调用
-[data_tree::walk](../../crates/scap-object/src/data_tree.rs)，每次处理 32 页、128 KiB 数据块。
-[ImageBuilder](../../crates/scap-object-sqlite/src/file.rs) 将块顺序写入私有文件，再同步并打开。
+[Database::restore](../../crates/ahadb-object/src/lib.rs) 调用
+[data_tree::walk](../../crates/ahadb-object/src/data_tree.rs)，每次处理 32 页、128 KiB 数据块。
+[ImageBuilder](../../crates/ahadb-object-sqlite/src/file.rs) 将块顺序写入私有文件，再同步并打开。
 这条路径没有把完整 10 GiB 数据库收集成一个常驻 Vec。
 
 历史请求索引采用有界深度的遍历，逐条读取并验证 retained Result 后释放。
-[validate_result](../../crates/scap-sql/src/result_validation.rs) 不构造完整 decoded row graph。
-但 [decode_object](../../crates/scap-object/src/format.rs) 会同时持有原始对象与 payload 副本。
+[validate_result](../../crates/ahadb-sql/src/result_validation.rs) 不构造完整 decoded row graph。
+但 [decode_object](../../crates/ahadb-object/src/format.rs) 会同时持有原始对象与 payload 副本。
 单个历史结果仍可达到 64 MiB；普通 GET 上限为 64 MiB + 64 KiB。
 两路恢复可叠加这些缓冲区、Vec 剩余容量和运输开销，并没有对应的全局 resident-byte reservation。
-[RecoveryBudget](../../crates/scap-object/src/catalogue/recovery_budget.rs) 是累计 I/O 消耗预算，不是内存租约。
+[RecoveryBudget](../../crates/ahadb-object/src/catalogue/recovery_budget.rs) 是累计 I/O 消耗预算，不是内存租约。
 
 ## 5. 按阶段在分配前预留
 

@@ -3,7 +3,7 @@
 - 日期：2026-11-06。
 - 状态：已实现；本地 HTTP/进程故障、1 GiB 独立数据及默认 10 GiB 文件边界验收已通过，证据见[当前验证记录](../evidence/production-capacity-local-2026-11-06.json)。AWS 与生产阶段分别验收。
 - 范围：替代 [ADR-0021](0021-object-native-runtime.md) 中用于首轮验证的 256 KiB 单库 profile、逐页对象和完整页列表；继续遵守 [ADR-0020](0020-object-storage-native-authority.md) 的唯一对象权威与无旧版本兼容要求。
-- 实现入口：[运行时与会话](../../crates/scap-object/src/lib.rs)、[配置](../../crates/scap-object/src/options.rs)、[格式](../../crates/scap-object/src/format.rs)、[数据树](../../crates/scap-object/src/data_tree.rs)、[原生 SQLite](../../crates/scap-object-sqlite/src/lib.rs)。
+- 实现入口：[运行时与会话](../../crates/ahadb-object/src/lib.rs)、[配置](../../crates/ahadb-object/src/options.rs)、[格式](../../crates/ahadb-object/src/format.rs)、[数据树](../../crates/ahadb-object/src/data_tree.rs)、[原生 SQLite](../../crates/ahadb-object-sqlite/src/lib.rs)。
 
 ## 1. 问题与目标
 

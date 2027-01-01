@@ -102,7 +102,7 @@ class AbsenceOracle(unittest.TestCase):
 
 class RealResponseHold(unittest.TestCase):
     def test_signed_real_404_is_kept_after_concurrent_conditional_create(self):
-        # A transport unit, not scapd or SeaweedFS acceptance. The actual runner
+        # A transport unit, not ahadb-server or SeaweedFS acceptance. The actual runner
         # never uses this backend and the oracle requires native build receipts.
         access, secret, stored = 'absence-unit-access', 'absence-unit-secret', {}
         failures, first = [], queue.Queue()

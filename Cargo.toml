@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/scap-sql", "crates/scap-object", "crates/scap-object-store", "crates/scap-object-sqlite", "crates/scap-service"]
+members = ["crates/ahadb-sql", "crates/ahadb-object", "crates/ahadb-object-store", "crates/ahadb-object-sqlite", "crates/ahadb-service"]
 resolver = "2"
 
 [workspace.package]

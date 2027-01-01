@@ -14,7 +14,7 @@ specification.loader.exec_module(support)
 class ServiceBuildEvidenceTests(support.BuildEvidenceCases, unittest.TestCase):
     builder = support.load_module("scap_service_build_sync_controls", HERE / "build.py")
     entry = "main"
-    target_name = "scapd"
+    target_name = "ahadb-server"
     stdout_hash = "cargo.stdout.jsonl_sha256"
     stderr_hash = "cargo.stderr.log_sha256"
     missing_archive = "missing native SQLite build provenance"

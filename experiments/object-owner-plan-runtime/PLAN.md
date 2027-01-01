@@ -4,7 +4,7 @@
 
 ## 权威、目的与固定分母
 
-使用正式 `scapd`、公开 Node SDK、正式 native seed worker、带 SigV4 的本地 SeaweedFS S3。直接数据库通过公开 create/SQL/策略 API 建立；具名数据库通过真实 Catalogue Creation/Name/Control 建立；260 次 native SQL 建立 129/129/2 三个 retained 窗口。禁止重写 HEAD 构造正例，禁止私有 Session/路由/计数器，禁止在 UNKNOWN 后刷新原输入或 If-Match。恢复成功结果只调用原 request 的 lookup；另有一个明确的负边界探针，在 pending owner 时提交旧已成功 request 的 execute，必须在 SQL 执行前返回 FENCED，不计作新的 SQL 成功或恢复。
+使用正式 `ahadb-server`、公开 Node SDK、正式 native seed worker、带 SigV4 的本地 SeaweedFS S3。直接数据库通过公开 create/SQL/策略 API 建立；具名数据库通过真实 Catalogue Creation/Name/Control 建立；260 次 native SQL 建立 129/129/2 三个 retained 窗口。禁止重写 HEAD 构造正例，禁止私有 Session/路由/计数器，禁止在 UNKNOWN 后刷新原输入或 If-Match。恢复成功结果只调用原 request 的 lookup；另有一个明确的负边界探针，在 pending owner 时提交旧已成功 request 的 execute，必须在 SQL 执行前返回 FENCED，不计作新的 SQL 成功或恢复。
 
 `spec.py` 独立固定全部 SQL、Scope、owner identity、mode、目标进程身份和四个 nonce。原 `expected_revision/expected_head_serial` 只在该新意图首次保存时取自前驱真实观察，此后 JSON 持久保存，任何重试沿用原字节。分母由固定输入计算并在单位、runner 和独立 oracle 中分别核对。
 

@@ -541,8 +541,8 @@ def verify_source(evidence, events):
             and value["source_commit"] == inputs["build_source_commit"]
             and all(manifest.get(name) == expected for name, expected in value["inputs"].items()), "runtime build source changed")
     tools = inputs["tools"]
-    require(set(tools) == {"scapd", "node", "weed"}, "actual executable inventory changed")
-    equal(tools["scapd"], value["binary"], "invoked daemon differs from release build")
+    require(set(tools) == {"ahadb-server", "node", "weed"}, "actual executable inventory changed")
+    equal(tools["ahadb-server"], value["binary"], "invoked daemon differs from release build")
     for worker in WORKERS:
         config_path = evidence / (worker + "-config.json")
         config = parse(config_path.read_bytes())
@@ -551,7 +551,7 @@ def verify_source(evidence, events):
                 and config["worker_instance"] == WORKERS[worker]
                 and config["cache"] == {"pages_per_actor": 8192, "parallel_recoveries": 4}, "actual service configuration changed")
         equal(config["admission"]["group_commit"], PROFILE, "actual group profile changed")
-        require(start["binary_sha256"] == tools["scapd"]["sha256"] == digest(Path(tools["scapd"]["path"])), "daemon binary changed")
+        require(start["binary_sha256"] == tools["ahadb-server"]["sha256"] == digest(Path(tools["ahadb-server"]["path"])), "daemon binary changed")
     for name, event, field in (("node", "probe_started", "node_sha256"), ("weed", "backend_started", "binary_sha256")):
         require(one(events, event)[field] == tools[name]["sha256"] == digest(Path(tools[name]["path"])), "tool executable bytes changed")
     return {"source_files_verified": len(manifest), "build": audit_build(evidence / "build", profile="service", source_root=ROOT)}

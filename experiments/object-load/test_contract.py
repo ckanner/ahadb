@@ -380,7 +380,7 @@ class ContractTests(unittest.TestCase):
     def test_negative_control_atomic_replacement_does_not_mutate_original_hardlink(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); source = root / 'source'; source.mkdir()
-            original = b'{"tools":{"scapd":{"sha256":"original"}}}\n'
+            original = b'{"tools":{"ahadb-server":{"sha256":"original"}}}\n'
             (source / 'inputs.json').write_bytes(original)
             target = root / 'target'; shutil.copytree(source, target, copy_function=os.link)
             controls.mutate(target, 'wrong_binary')

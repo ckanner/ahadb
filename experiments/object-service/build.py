@@ -59,10 +59,10 @@ def release_artifacts(events, target):
                 and event.get("executable") is not None]
     assert len(binaries) == 1, "missing or ambiguous release executable artifact"
     artifact = binaries[0]
-    assert (artifact.get("target", {}).get("name") == "scapd"
+    assert (artifact.get("target", {}).get("name") == "ahadb-server"
             and artifact["target"].get("kind") == ["bin"]), "unexpected executable target"
     binary = Path(artifact["executable"]).resolve()
-    assert binary == target / "release" / "scapd", "executable outside the isolated release target"
+    assert binary == target / "release" / "ahadb-server", "executable outside the isolated release target"
     native = [event for event in events if event.get("reason") == "build-script-executed"
               and event.get("package_id", "").rsplit("#", 1)[-1].split("@", 1)[0] == "libsql-ffi"]
     assert len(native) == 1, "missing or duplicate native libSQL build record"
@@ -126,8 +126,8 @@ def main(args):
     evidence.mkdir(parents=True, exist_ok=False, mode=0o700)
     target = args.target_dir.resolve()
     environment = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    command = ["cargo", "+1.90.0", "build", "--release", "--locked", "-p", "scap-service",
-               "--bin", "scapd", "--message-format=json-render-diagnostics"]
+    command = ["cargo", "+1.90.0", "build", "--release", "--locked", "-p", "ahadb-service",
+               "--bin", "ahadb-server", "--message-format=json-render-diagnostics"]
     record = {"schema": 1, "status": "failed", "profile": "release", "command": command}
     output = evidence / "cargo.stdout.jsonl"
     errors = evidence / "cargo.stderr.log"

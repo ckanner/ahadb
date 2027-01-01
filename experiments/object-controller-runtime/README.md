@@ -19,14 +19,14 @@
 ## 运行
 
 需要干净、已提交源码，固定 Node 22.16.0 / SeaweedFS 4.51，以及由
-`experiments/object-service/build.py` 产生的 release `scapd` 和原 build receipt。
+`experiments/object-service/build.py` 产生的 release `ahadb-server` 和原 build receipt。
 该 receipt 包含实际静态链接的原生 SQLite archive；不需要另一个模拟 worker。
 证据目录必须不存在且在源码目录外；每次失败和重验使用不同目录。
 
 ```bash
 python -m unittest discover -s experiments/object-controller-runtime -p 'test_*.py'
 python experiments/object-controller-runtime/run.py \
-  --server /absolute/path/to/service-release/release/scapd \
+  --server /absolute/path/to/service-release/release/ahadb-server \
   --build-record /absolute/path/to/service-build/build.json \
   --weed /absolute/path/to/weed \
   --node /absolute/path/to/node \

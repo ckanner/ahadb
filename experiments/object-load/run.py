@@ -82,7 +82,7 @@ class Suite:
             for name in self.fixture:
                 archive.add(HERE / name, arcname=name, recursive=False)
         self.tools = {name: {'path': str(path.resolve()), 'sha256': self.build.digest(path)}
-                      for name, path in (('scapd', self.args.server), ('node', self.node), ('weed', self.args.weed))}
+                      for name, path in (('ahadb-server', self.args.server), ('node', self.node), ('weed', self.args.weed))}
         save_json(self.evidence / 'inputs.json', {'fixture': self.fixture,
             'fixture_archive_sha256': self.build.digest(self.evidence / 'fixture-source.tar'),
             'fixture_commit': self.fixture_commit, 'fixture_source_root': str(HERE),
@@ -143,7 +143,7 @@ class Suite:
         self.process, self.proc, self.identity, proof = resources.spawn_owned(
             [str(self.args.server.resolve()), str(path)], environment, self.source,
             self.private / f'service-{self.round}.private.log', self.events.emit)
-        expected = self.tools['scapd']
+        expected = self.tools['ahadb-server']
         deadline = time.monotonic() + self.remaining(20)
         while time.monotonic() < deadline:
             connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=.5)

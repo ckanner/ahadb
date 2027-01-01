@@ -1,7 +1,7 @@
 # HEAD7 终态存储退休实际验收
 
 本目录验证 Deleted 数据库显式 seal 后，最后 active generation 也能进入有原 ETag 的
-GC checkpoint，同时永久 HEAD、名称和来源记录不会被删除。它装配正式 `scapd`、公开
+GC checkpoint，同时永久 HEAD、名称和来源记录不会被删除。它装配正式 `ahadb-server`、公开
 Node SDK、服务内链接的 native SQLite 和要求 SigV4 的 SeaweedFS S3，不新增产品接口，
 不实现替代数据库或替代 GC。
 
@@ -74,7 +74,7 @@ python3 -B -m unittest discover \
 node --check experiments/object-terminal-retirement-runtime/client.mjs
 
 python3 -B experiments/object-terminal-retirement-runtime/run.py \
-  --server /absolute/head7-release/scapd \
+  --server /absolute/head7-release/ahadb-server \
   --build-record /absolute/head7-build/build.json \
   --weed /absolute/weed --node /absolute/node \
   --evidence /absolute/new-terminal-actual-directory

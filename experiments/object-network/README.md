@@ -1,6 +1,6 @@
 # 对象原生单库的独立真实故障合同
 
-本实验启动固定 SeaweedFS 4.51 的 master、volume、filer、S3 四个独立进程，和多个实际 Rust worker 子进程。worker 直接调用正式 `scap-object`、`scap-object-store`、`scap-object-sqlite`；SQLite 执行、HEAD 发布、物理恢复、权限、请求结果和 fencing 算法没有在实验里重写。
+本实验启动固定 SeaweedFS 4.51 的 master、volume、filer、S3 四个独立进程，和多个实际 Rust worker 子进程。worker 直接调用正式 `ahadb-object`、`ahadb-object-store`、`ahadb-object-sqlite`；SQLite 执行、HEAD 发布、物理恢复、权限、请求结果和 fencing 算法没有在实验里重写。
 
 `run.py` 只负责进程与 TCP 故障编排及观察断言。worker 的标准输入 JSON 是实验驱动接口，不是产品 HTTP API 或已发布 SDK。单元覆盖率与本实验分开执行；设置 `LLVM_PROFILE_FILE` 时实验拒绝启动。
 
@@ -25,7 +25,7 @@ python3 experiments/object-network/build.py \
   --target-dir "$PWD/target/object-network-build" \
   --evidence /absolute/path/to/new-build-evidence
 python3 experiments/object-network/run.py \
-  --worker "$PWD/target/object-network-build/release/scap-object-network" \
+  --worker "$PWD/target/object-network-build/release/ahadb-object-network" \
   --weed /absolute/path/to/weed \
   --build-record /absolute/path/to/new-build-evidence/build.json \
   --evidence /absolute/path/to/new-object-evidence
@@ -86,7 +86,7 @@ HEAD 已接受但没有 execute ACK 的场景，在计算丢失前由独立 obse
 
 ```bash
 python3 experiments/object-network/schema_contract.py \
-  --worker "$PWD/target/object-network-build/release/scap-object-network" \
+  --worker "$PWD/target/object-network-build/release/ahadb-object-network" \
   --weed /absolute/path/to/weed \
   --build-record /absolute/path/to/new-build-evidence/build.json \
   --evidence /absolute/path/to/new-schema-evidence
@@ -104,7 +104,7 @@ python3 experiments/object-network/schema_contract.py \
 
 ```bash
 python3 experiments/object-network/retained_result_contract.py \
-  --worker "$PWD/target/object-network-build/release/scap-object-network" \
+  --worker "$PWD/target/object-network-build/release/ahadb-object-network" \
   --weed /absolute/path/to/weed \
   --build-record /absolute/path/to/new-build-evidence/build.json \
   --evidence /absolute/path/to/new-result-evidence
@@ -134,7 +134,7 @@ python3 experiments/object-network/retained_result_contract.py \
 ```bash
 python3 -m unittest discover -s experiments/object-network -p 'test_lifecycle*.py' -v
 python3 experiments/object-network/lifecycle_contract.py \
-  --worker "$PWD/target/object-network-build/release/scap-object-network" \
+  --worker "$PWD/target/object-network-build/release/ahadb-object-network" \
   --weed /absolute/path/to/weed \
   --build-record /absolute/path/to/new-build-evidence/build.json \
   --evidence /absolute/path/to/new-lifecycle-evidence

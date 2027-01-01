@@ -1,6 +1,6 @@
 # 本机吞吐与冷恢复隔离基线
 
-本夹具执行 [固定计划](PLAN.md)，使用正式未插桩的 `scapd`、正式 Node SDK、native
+本夹具执行 [固定计划](PLAN.md)，使用正式未插桩的 `ahadb-server`、正式 Node SDK、native
 SQLite 和 SeaweedFS 4.51。计划为八库、两个租户、871 个固定 POST，其中 185 份原始
 execute、288 次测量调用。任何原 execute 都只发送一次；后续只用原身份 lookup/cancel。
 夹具不实现数据库的恢复、提交、重试或复制算法。
@@ -27,7 +27,7 @@ node --check experiments/object-load/probe.mjs
 
 python experiments/object-load/run.py \
   --source-root /absolute/frozen-product-checkout \
-  --server /absolute/release/scapd \
+  --server /absolute/release/ahadb-server \
   --build-record /absolute/service-build/build.json \
   --weed /absolute/weed \
   --evidence /absolute/evidence/object-load-attempt-1
@@ -89,7 +89,7 @@ SeaweedFS 用随机私有凭据启动，既有 HEAD 的无签名读取必须得�
 owned launcher 在 exec 前打开自身 `/proc/self` directory fd，经私有 Unix socket
 传父进程；父进程核对原 stat/start ticks 和 exec 后正式二进制。不能用未经证明的
 数字 Popen.pid 采另一个 PID namespace 的进程。资源采样针对该 fd，不把 Node、代理、
-后端或共享页缓存当成 `scapd` RSS。采样在服务就绪后开始，在发送正常 SIGINT 前结束；
+后端或共享页缓存当成 `ahadb-server` RSS。采样在服务就绪后开始，在发送正常 SIGINT 前结束；
 报告首尾缺口与每次采集耗时。owned `wait4` 在退出后提供整段生命周期 kernel maxrss，
 并独立于取样最大值。所有服务和 SDK 子进程的真实 wait4、后端退出及代理 join 都是
 必要证据，强制杀死正式 daemon 不能冒充正常停机。

@@ -85,7 +85,7 @@ def identity(directory, inputs, events, plan_path='experiments/object-owner-plan
     need(inputs['plan_sha256'] == expected[plan_path], 'frozen-plan')
     receipts = {}
     for name, tool, stdout_key, stderr_key in (
-            ('service-build', 'scapd', 'cargo.stdout.jsonl_sha256', 'cargo.stderr.log_sha256'),
+            ('service-build', 'ahadb-server', 'cargo.stdout.jsonl_sha256', 'cargo.stderr.log_sha256'),
             ('seed-build', 'native-seed', 'build_stdout_sha256', 'build_stderr_sha256')):
         root = directory / name
         receipt = wire.parse((root / 'build-receipt.json').read_bytes())
@@ -178,7 +178,7 @@ def processes(directory, inputs, events):
              and last['usage'].get('available') is True
              and last['usage'].get('source') == 'kernel_wait4_owned_child', 'owned-wait4')
         raw(directory, last['stderr'])
-        tool = ('scapd' if name.startswith('service-') else 'native-seed' if name == 'native-seed'
+        tool = ('ahadb-server' if name.startswith('service-') else 'native-seed' if name == 'native-seed'
                 else 'weed' if name == 'weed-version' else 'node')
         need(first['command'][0] == inputs['tools'][tool]['path']
              and first['executable_sha256'] == inputs['tools'][tool]['sha256'], 'owned-executable')

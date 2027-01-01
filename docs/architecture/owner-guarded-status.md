@@ -44,16 +44,16 @@ Rust 单位/覆盖及实际 Rust HTTP/S3 门禁仍为 **NOT_RUN**，不由 Node 
 | 显式 `null`、JSON 数字、`"0"`、前导零、符号或溢出 | `INVALID`，不能用这些值关闭 guard |
 | 有效字段与接收 worker 不同 | `TARGET_MISMATCH`，HTTP 409 |
 
-[`wire::Action`](../../crates/scap-service/src/wire.rs) 复用已有 `present_worker` 和
+[`wire::Action`](../../crates/ahadb-service/src/wire.rs) 复用已有 `present_worker` 和
 `Action::validate`。takeover / activate 的 guard 不变；其他 operation 不接受这个新字段。
 status 仍属于 `control` admission，不占用 native recovery permit。
 
-[`Engine::execute`](../../crates/scap-service/src/engine.rs) 保持原顺序：先检查请求版本、
+[`Engine::execute`](../../crates/ahadb-service/src/engine.rs) 保持原顺序：先检查请求版本、
 deadline、完整 Scope 与 action 值，再检查已认证 principal 的 deployment/tenant 准入，
 随后核对接收 worker。错误 guard 在本次数据库缓存访问、路径序号推进、S3 或恢复动作前返回。
 HTTP token 认证与有界调度仍属于外层既有流程；这不承诺外层没有资源分配。
 
-guard 通过后，原 [`Database::status`](../../crates/scap-object/src/lib.rs) 执行一次 exact HEAD GET，
+guard 通过后，原 [`Database::status`](../../crates/ahadb-object/src/lib.rs) 执行一次 exact HEAD GET，
 按当前 HEAD ACL 检查 READ，并返回原 `DatabaseStatus`。guard 不授予 READ/ADMIN，不绕过
 S3 不可得、错误 Scope 或损坏 HEAD；也不创建 lease、观察票据或新的 HEAD 转换。
 

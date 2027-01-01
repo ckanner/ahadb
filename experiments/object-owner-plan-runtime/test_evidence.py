@@ -1,7 +1,7 @@
 """Raw-ledger omissions, independent format rules and concurrent real SDK I/O.
 
 Loopback replies below are explicit fixture units, never product acceptance.
-The formal runner always uses the separately built scapd and native worker.
+The formal runner always uses the separately built ahadb-server and native worker.
 """
 from __future__ import annotations
 

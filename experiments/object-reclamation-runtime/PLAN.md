@@ -1,6 +1,6 @@
 # HEAD6 compaction / GC 真实运行合同
 
-状态：实现前计划，尚未运行。此目录只装配正式 native seed worker、`scapd`、Node SDK
+状态：实现前计划，尚未运行。此目录只装配正式 native seed worker、`ahadb-server`、Node SDK
 与签名本地 S3；不实现第二套产品维护算法。执行前须冻结本目录、正式实现、SDK、全部
 构建输入与本计划。每次失败保留原目录；任何输入变更使用新候选和新 evidence。
 

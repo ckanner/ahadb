@@ -169,7 +169,7 @@ def audit(directory):
          and all(r['wait_status'] == -9 and r['kernel_usage'].get('source') == 'kernel_wait4_owned_child'
                  for r in backend['processes']), 'owned-cleanup')
     startup = common.startup_objects(config, events, history,
-        phases=('setup', 'after-stalled', 'after-drip', 'lookup', *SLOW), binary=inputs['tools']['scapd'],
+        phases=('setup', 'after-stalled', 'after-drip', 'lookup', *SLOW), binary=inputs['tools']['ahadb-server'],
         configuration_sha256=common.digest((directory / 'service-config.json').read_bytes()))
     return {'status': 'PASSED', 'profile': inputs['profile'], 'http_posts': len(requests),
         'peer_truncated_responses': len(SLOW), 'body_drips': 3, 'business_sql_executions': 1,

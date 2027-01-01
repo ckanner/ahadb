@@ -1,11 +1,11 @@
 # S2 实际恢复专项
 
 `run.py` 复用既有 pinned SeaweedFS 4.51 进程夹具；`probe.mjs` 使用正式 Node SDK、
-实际 `scapd` HTTP、native SQLite 和签名 S3。产品逻辑只在 Rust crates 中。
+实际 `ahadb-server` HTTP、native SQLite 和签名 S3。产品逻辑只在 Rust crates 中。
 
 ```bash
 python experiments/object-restore-runtime/run.py \
-  --server /absolute/path/to/scapd \
+  --server /absolute/path/to/ahadb-server \
   --weed /absolute/path/to/weed \
   --node /absolute/path/to/node \
   --evidence /absolute/path/to/new-empty-evidence-directory

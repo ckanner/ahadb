@@ -3,7 +3,7 @@
 状态：**首次实际执行未完成；已修正夹具的权限前置，等待新冻结源的完整重验**。
 原产品 `7b757f7` / 夹具 `430f7a3` 的 actual01 在撤回 READ/WRITE 后调用普通 status，
 收到正确的 DENIED，但旧 runner 错误要求成功而停止。原失败和清理账本保留，不作为合同通过。
-固定输入分母与命令见本目录 README；精确产品基线和源码清单由每次实际记录绑定。这里只装配正式 `scapd`、Node SDK、
+固定输入分母与命令见本目录 README；精确产品基线和源码清单由每次实际记录绑定。这里只装配正式 `ahadb-server`、Node SDK、
 native SQLite 与需要签名的 S3 兼容后端，不实现另一套退休或目录恢复算法。
 
 协议依据是 `docs/architecture/terminal-storage-retirement.md`。现有 HEAD6 完整保留窗口、

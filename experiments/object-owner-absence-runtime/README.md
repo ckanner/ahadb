@@ -4,7 +4,7 @@
 
 三个 Scope 分别验证：原404之后另一 daemon prepare+Claim；原404之后另一 daemon 将计划替换成永久历史；两次真实404与稳定 HEAD 之后出现新 Proof，此时必须再读变化的 HEAD 并 Conflict。所有正例 hold 都位于实际 S3 后端响应之后，不改 HEAD/ETag、不注入 Missing、不删除对象。
 
-正式 `scapd` 内 native SQLite 创建并提交 6 份带随机值的 SQL 原结果，OwnerPlanClient 通过公开 HTTP API 完成 27 次 owner POST。竞争结束后逐字节 lookup 6 份原结果，3 次业务查询验证原行。服务、SDK、后端进程都有 owned wait4，所有 HTTP/S3 原始字节和关闭分母保存；oracle 复用独立格式解码器和 closure verifier，但不导入 runner/输入生成器/产品实现。
+正式 `ahadb-server` 内 native SQLite 创建并提交 6 份带随机值的 SQL 原结果，OwnerPlanClient 通过公开 HTTP API 完成 27 次 owner POST。竞争结束后逐字节 lookup 6 份原结果，3 次业务查询验证原行。服务、SDK、后端进程都有 owned wait4，所有 HTTP/S3 原始字节和关闭分母保存；oracle 复用独立格式解码器和 closure verifier，但不导入 runner/输入生成器/产品实现。
 
 ## 固定命令
 
@@ -18,9 +18,9 @@ node --check experiments/object-owner-plan-runtime/client.mjs
 python3 -B scripts/source_manifest.py capture /absolute/evidence/absence-source.json
 
 python3 -B experiments/object-owner-absence-runtime/run.py \
-  --server /absolute/target/service/release/scapd \
+  --server /absolute/target/service/release/ahadb-server \
   --build-record /absolute/evidence/service-build/build.json \
-  --worker /absolute/target/native/release/scap-object-network \
+  --worker /absolute/target/native/release/ahadb-object-network \
   --seed-build-record /absolute/evidence/native-build/build.json \
   --weed /absolute/bin/weed --node /absolute/bin/node \
   --evidence /absolute/evidence/owner-absence-01

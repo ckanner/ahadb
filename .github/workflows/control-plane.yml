@@ -120,7 +120,7 @@ jobs:
           SCAP_NATIVE_SEED: ${{ matrix.native }}
         run: |
           arguments=(
-            --server "$RUNNER_TEMP/scap-control-release/release/scapd"
+            --server "$RUNNER_TEMP/scap-control-release/release/ahadb-server"
             --build-record "$RUNNER_TEMP/scap-control-evidence/service-build/build.json"
             --weed "$RUNNER_TEMP/scap-control-tools/weed"
             --node "$(command -v node)"
@@ -128,7 +128,7 @@ jobs:
           )
           if [ "$SCAP_NATIVE_SEED" = true ]; then
             arguments+=(
-              --worker "$RUNNER_TEMP/scap-control-release/release/scap-object-network"
+              --worker "$RUNNER_TEMP/scap-control-release/release/ahadb-object-network"
               --seed-build-record "$RUNNER_TEMP/scap-control-evidence/native-build/build.json"
             )
           fi
@@ -197,7 +197,7 @@ jobs:
           case "$SCAP_CONTRACT" in
             snapshot-restore)
               python3 -B experiments/object-restore-runtime/run.py \
-                --server "$RUNNER_TEMP/scap-startup-release/release/scapd" \
+                --server "$RUNNER_TEMP/scap-startup-release/release/ahadb-server" \
                 --weed "$RUNNER_TEMP/scap-startup-tools/weed" \
                 --node "$(command -v node)" \
                 --evidence "$RUNNER_TEMP/scap-startup-evidence/run"
@@ -206,7 +206,7 @@ jobs:
               script=run.py
               if [ "$SCAP_CONTRACT" = automatic-worker-identity ]; then script=auto.py; fi
               python3 -B "experiments/worker-instance/$script" \
-                --binary "$RUNNER_TEMP/scap-startup-release/release/scapd" \
+                --binary "$RUNNER_TEMP/scap-startup-release/release/ahadb-server" \
                 --weed "$RUNNER_TEMP/scap-startup-tools/weed" \
                 --evidence "$RUNNER_TEMP/scap-startup-evidence/run"
               ;;

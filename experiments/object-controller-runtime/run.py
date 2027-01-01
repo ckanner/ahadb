@@ -54,7 +54,7 @@ class Harness:
             for row in self.original['files']:
                 archive.add(io.ROOT / row['path'], arcname=row['path'], recursive=False)
         tools = {name: {'path': str(path.resolve()), 'sha256': io.build.digest(path)}
-                 for name, path in (('node', self.node), ('weed', self.args.weed), ('scapd', self.args.server))}
+                 for name, path in (('node', self.node), ('weed', self.args.weed), ('ahadb-server', self.args.server))}
         node_version = subprocess.check_output([str(self.node), '--version'], text=True).strip()
         assert node_version == 'v22.16.0'
         io.save(self.evidence / 'inputs.json', io.encoded({

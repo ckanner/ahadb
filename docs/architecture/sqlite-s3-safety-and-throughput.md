@@ -50,15 +50,15 @@ SCAP 让数据库引擎使用私有本地文件，通过服务 API 提供远程�
 
 | 边界 | 实现入口 | 行为 |
 | --- | --- | --- |
-| 目录准入 | [storage.rs](../../crates/scap-object-sqlite/src/storage.rs) | 检查实际打开目录的文件系统，拒绝已知网络、FUSE 和未知类型，并检查临时目录候选 |
-| 镜像创建 | [file.rs](../../crates/scap-object-sqlite/src/file.rs) | 独占创建私有目录／镜像，不复用旧文件或 sidecar |
-| native 配置 | [sql.rs](../../crates/scap-object-sqlite/src/sql.rs)、[config.rs](../../crates/scap-object-sqlite/src/config.rs) | 使用受信默认 Unix VFS 与私有连接，关闭自动 checkpoint，保留受检同步路径 |
-| 执行所有权 | [scheduler.rs](../../crates/scap-service/src/scheduler.rs)、[engine.rs](../../crates/scap-service/src/engine.rs) | 连接在所属线程创建、使用、销毁；writer 和各 reader 镜像独立 |
-| 失败处理 | [Engine::execute_using](../../crates/scap-service/src/engine.rs) | 丢弃受影响 Session，新恢复重新检查对象权威 |
+| 目录准入 | [storage.rs](../../crates/ahadb-object-sqlite/src/storage.rs) | 检查实际打开目录的文件系统，拒绝已知网络、FUSE 和未知类型，并检查临时目录候选 |
+| 镜像创建 | [file.rs](../../crates/ahadb-object-sqlite/src/file.rs) | 独占创建私有目录／镜像，不复用旧文件或 sidecar |
+| native 配置 | [sql.rs](../../crates/ahadb-object-sqlite/src/sql.rs)、[config.rs](../../crates/ahadb-object-sqlite/src/config.rs) | 使用受信默认 Unix VFS 与私有连接，关闭自动 checkpoint，保留受检同步路径 |
+| 执行所有权 | [scheduler.rs](../../crates/ahadb-service/src/scheduler.rs)、[engine.rs](../../crates/ahadb-service/src/engine.rs) | 连接在所属线程创建、使用、销毁；writer 和各 reader 镜像独立 |
+| 失败处理 | [Engine::execute_using](../../crates/ahadb-service/src/engine.rs) | 丢弃受影响 Session，新恢复重新检查对象权威 |
 
 读池使用多份完整私有镜像，不共享 writer 的活动 WAL。同一镜像仍由所属线程和
 受控连接使用。前提见[存储部署要求](../operations/sqlite-storage-safety.md)及
-[同库强读池](../../crates/scap-service/docs/read-pool.md)。
+[同库强读池](../../crates/ahadb-service/docs/read-pool.md)。
 
 文件系统准入是防误配置措施，不是恶意宿主沙箱。允许 overlayfs 不表示自动核验
 全部底层挂载；部署器须保持挂载、目录解析、环境与 VFS 稳定。本地缓存可以丢弃，
@@ -70,7 +70,7 @@ SCAP 让数据库引擎使用私有本地文件，通过服务 API 提供远程�
 本地 `.db/WAL/SHM` 只用于执行。远端保存不可变页块、数据树、原始结果和请求索引，
 由单库 HEAD 引用；S3 没有被挂载后交给 SQLite 当作 POSIX 文件系统。
 
-[ObjectContext](../../crates/scap-object/src/object_context.rs) 固定后端、完整 Scope、
+[ObjectContext](../../crates/ahadb-object/src/object_context.rs) 固定后端、完整 Scope、
 原 HEAD body/ETag、物理 generation 和绝对 deadline。恢复不能拼接不同根的页面，
 也不能在依赖缺失时建空库。只有 fresh 权威证明原世代永久退休，才可把相应未完成
 旧读取分类为 `SnapshotExpired`；真实损坏仍失败关闭。
@@ -78,7 +78,7 @@ SCAP 让数据库引擎使用私有本地文件，通过服务 API 提供远程�
 S1 保留根参与完整复制、恢复与 GC 判断。S2 逐层重封装数据到新 Scope，完整验证
 后创建独立目标，不继承旧 ACL、owner、请求和取消屏障。目标完成后不依赖源
 payload；provenance 本身不永久 pin 源库。见[快照设计](retained-snapshot-restore.md)
-及 [S2 HTTP 合同](../../crates/scap-service/docs/restore.md)。
+及 [S2 HTTP 合同](../../crates/ahadb-service/docs/restore.md)。
 
 ## 3. S3 提交、fencing 与丢响应的精确边界
 
@@ -99,10 +99,10 @@ payload；provenance 本身不永久 pin 源库。见[快照设计](retained-sna
 受检 checkpoint/镜像收养和各成员 ACK。先发生的私有 COMMIT 不产生持久成功，也不
 对其他 reader 可见。完整错误与取消语义见[组提交协议](independent-group-commit.md)。
 
-代码入口：[Session](../../crates/scap-object/src/lib.rs)、
-[GateWal](../../crates/scap-object-sqlite/src/gate.rs)、
-[PreparedHead](../../crates/scap-object/src/head_publication.rs) 与
-[SqliteWriter](../../crates/scap-object-sqlite/src/lib.rs)。当前保留普通精确 Manifest GET、
+代码入口：[Session](../../crates/ahadb-object/src/lib.rs)、
+[GateWal](../../crates/ahadb-object-sqlite/src/gate.rs)、
+[PreparedHead](../../crates/ahadb-object/src/head_publication.rs) 与
+[SqliteWriter](../../crates/ahadb-object-sqlite/src/lib.rs)。当前保留普通精确 Manifest GET、
 `synchronous=FULL` 和受检 TRUNCATE，没有改成异步确认或减少必要回读。
 
 S3 提供单 key 强一致和条件写，不提供跨 key 原子事务。SCAP 用“先持久依赖，再
@@ -121,7 +121,7 @@ S3 提供单 key 强一致和条件写，不提供跨 key 原子事务。SCAP �
 持久取消屏障封闭迟到管理操作；该格式不再接受 legacy 接管入口，见
 [owner 计划](accepted-owner-plan.md)。
 
-主线 [instance.rs](../../crates/scap-service/src/instance.rs) 已实现永久 claim 和自动
+主线 [instance.rs](../../crates/ahadb-service/src/instance.rs) 已实现永久 claim 和自动
 编号。失败或退出不释放身份；不确定启动失败关闭。allocator 缺失时不自动初始化，
 历史 high-water 和永久 marker 必须保留。见[实例占用](worker-instance-claim.md)及
 [自动分配](worker-instance-allocation.md)。

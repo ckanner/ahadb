@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
-use scap_object_store::{
+use ahadb_object_store::{
     Condition, ListEnd, ListKind, ListMode, ListRequest, Listings, Objects, S3Config, S3,
 };
 use serde::Deserialize;

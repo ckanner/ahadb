@@ -225,7 +225,7 @@ XML 校验器需要独立精确单元覆盖和真实故障代理负对照。可�
 
 - `docs/architecture/name-catalogue-plan.md` §§2、3、9、10。
 - `docs/architecture/object-storage-native-proposal.md` §§8、10、14、18。
-- `crates/scap-object-store/src/lib.rs`、`crates/scap-object/src/catalogue/{mod,inspect,records,types}.rs`、`crates/scap-object/src/format.rs`、`crates/scap-service/src/auth.rs`。
+- `crates/ahadb-object-store/src/lib.rs`、`crates/ahadb-object/src/catalogue/{mod,inspect,records,types}.rs`、`crates/ahadb-object/src/format.rs`、`crates/ahadb-service/src/auth.rs`。
 - 固定依赖 `object_store-0.14.2/src/{list.rs,aws/mod.rs,aws/client.rs,aws/builder.rs,client/s3.rs,client/http/connection.rs,client/http/body.rs,path/mod.rs}`；crate checksum `f1796bc93603f78c5760a69f2d58badc9618d22adade0a95385bb2adbae4eb94`。
 
 官方外部依据：

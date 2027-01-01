@@ -252,9 +252,9 @@ manifest与bundle身份见机器证据及随交付的校验清单。原始HTTP/S
 request-index、最终Manifest/HEAD耗时；用明确计时边界区分重叠区间与观测开销。
 只有证据支持时，才设计固定小并发（例如1→2）的独立不可变对象持久化对照。
 
-依据是正式 [commit_group](../../crates/scap-object/src/group.rs) 仍逐成员做数据树
+依据是正式 [commit_group](../../crates/ahadb-object/src/group.rs) 仍逐成员做数据树
 更新、原结果保存及请求索引追加，只共用最后HEAD；
-[save_raw](../../crates/scap-object/src/object_context.rs) 仍逐对象create-only PUT
+[save_raw](../../crates/ahadb-object/src/object_context.rs) 仍逐对象create-only PUT
 与exact GET。下一轮应研究真实服务时间，不能把少量HEAD摊销变化当成整体
 持久化工作消失。
 

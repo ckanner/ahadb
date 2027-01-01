@@ -2,7 +2,7 @@
   "version": 1,
   "scopes": [
     {
-      "tokenEnv": "SCAP_OWNER_CONTROLLER_TOKEN",
+      "tokenEnv": "AHADB_OWNER_CONTROLLER_TOKEN",
       "policy": {
         "scope": {
           "deployment": "1",

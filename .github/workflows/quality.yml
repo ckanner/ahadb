@@ -163,7 +163,7 @@ jobs:
           python3 experiments/resource-limits/build.py --target "$RUNNER_TEMP/scap-resource-release" \
             --evidence "$RUNNER_TEMP/scap-resource-evidence/resource-build"
           python3 experiments/resource-limits/run.py \
-            --worker "$RUNNER_TEMP/scap-resource-release/release/scap-resource-limits" \
+            --worker "$RUNNER_TEMP/scap-resource-release/release/ahadb-resource-limits" \
             --build "$RUNNER_TEMP/scap-resource-evidence/resource-build/build.json" \
             --weed "$RUNNER_TEMP/scap-resource-tools/weed" \
             --evidence "$RUNNER_TEMP/scap-resource-evidence/resource-limits"
@@ -177,7 +177,7 @@ jobs:
           python3 experiments/object-gc-store/build.py --target "$RUNNER_TEMP/scap-gc-release" \
             --evidence "$RUNNER_TEMP/scap-resource-evidence/gc-build"
           python3 experiments/object-gc-store/run.py \
-            --worker "$RUNNER_TEMP/scap-gc-release/release/scap-object-gc-store" \
+            --worker "$RUNNER_TEMP/scap-gc-release/release/ahadb-object-gc-store" \
             --build-receipt "$RUNNER_TEMP/scap-resource-evidence/gc-build/build.json" \
             --weed "$RUNNER_TEMP/scap-resource-tools/weed" \
             --evidence "$RUNNER_TEMP/scap-resource-evidence/gc-store"
@@ -253,12 +253,12 @@ jobs:
             --target-dir "$CARGO_TARGET_DIR" --release \
             --evidence "$GITHUB_WORKSPACE/target/evidence/listing-build"
           python3 experiments/object-network/listing_contract.py \
-            --worker "$CARGO_TARGET_DIR/release/examples/scap-object-listing" \
+            --worker "$CARGO_TARGET_DIR/release/examples/ahadb-object-listing" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-receipt "$GITHUB_WORKSPACE/target/evidence/listing-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/listing"
           python3 experiments/object-network/response_contract.py \
-            --worker "$CARGO_TARGET_DIR/release/examples/scap-object-listing" \
+            --worker "$CARGO_TARGET_DIR/release/examples/ahadb-object-listing" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-receipt "$GITHUB_WORKSPACE/target/evidence/listing-build/build.json" --bounded \
             --evidence "$GITHUB_WORKSPACE/target/evidence/response-bounds"
@@ -266,7 +266,7 @@ jobs:
         # Private loopback services only. AWS Standard and production SLO remain NOT_RUN.
         run: |
           python3 experiments/object-network/run.py \
-            --worker "$CARGO_TARGET_DIR/release/scap-object-network" \
+            --worker "$CARGO_TARGET_DIR/release/ahadb-object-network" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-network-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/object-network"
@@ -274,7 +274,7 @@ jobs:
         # Each entrypoint gets a fresh worker; unit profiles never enter this run.
         run: |
           python3 experiments/object-network/retained_result_contract.py \
-            --worker "$CARGO_TARGET_DIR/release/scap-object-network" \
+            --worker "$CARGO_TARGET_DIR/release/ahadb-object-network" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-network-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/retained-result-contract"
@@ -282,7 +282,7 @@ jobs:
         # Separate release evidence; never merged into unit coverage profiles.
         run: |
           python3 experiments/object-capacity/run.py \
-            --worker "$CARGO_TARGET_DIR/release/scap-object-network" \
+            --worker "$CARGO_TARGET_DIR/release/ahadb-object-network" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-network-build/build.json" \
             --profile gib1 \
@@ -291,7 +291,7 @@ jobs:
         # Independent raw-history oracle; local S3 never stands in for AWS.
         run: |
           python3 experiments/object-network/lifecycle_contract.py \
-            --worker "$CARGO_TARGET_DIR/release/scap-object-network" \
+            --worker "$CARGO_TARGET_DIR/release/ahadb-object-network" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-network-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/lifecycle-contract"
@@ -299,7 +299,7 @@ jobs:
         # Exact-name recovery only; full inventory and AWS are separate gates.
         run: |
           python3 experiments/object-network/catalogue_contract.py \
-            --worker "$CARGO_TARGET_DIR/release/scap-object-network" \
+            --worker "$CARGO_TARGET_DIR/release/ahadb-object-network" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-network-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/catalogue-contract"
@@ -309,9 +309,9 @@ jobs:
             --target-dir "$CARGO_TARGET_DIR" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/deployment-recovery-build"
           python3 experiments/object-discovery/discovery_contract.py \
-            --seed-worker "$CARGO_TARGET_DIR/release/scap-object-network" \
+            --seed-worker "$CARGO_TARGET_DIR/release/ahadb-object-network" \
             --seed-build "$GITHUB_WORKSPACE/target/evidence/object-network-build/build.json" \
-            --worker "$CARGO_TARGET_DIR/release/scap-object-discovery" \
+            --worker "$CARGO_TARGET_DIR/release/ahadb-object-discovery" \
             --build "$GITHUB_WORKSPACE/target/evidence/deployment-recovery-build/build.json" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/deployment-recovery"
@@ -328,14 +328,14 @@ jobs:
             --target-dir "$service_target" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/object-service-build"
           python3 experiments/object-service/run.py \
-            --server "$service_target/release/scapd" \
+            --server "$service_target/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/object-service"
       - name: Verify actual connection and HTTP header limits
         run: |
           python3 experiments/bounded-transport/run.py \
-            --binary "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --binary "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --evidence "$RUNNER_TEMP/scap-bounded-transport"
           python3 experiments/bounded-transport/oracle.py \
@@ -345,7 +345,7 @@ jobs:
         # One source-bound daemon binary; private credentials stay outside evidence.
         run: |
           python3 experiments/object-service/owner_contract.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$RUNNER_TEMP/scap-owner-evidence/owner"
@@ -358,7 +358,7 @@ jobs:
       - name: Verify guarded status across an actual endpoint replacement
         run: |
           python3 -B experiments/guarded-status/run.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$RUNNER_TEMP/scap-guarded-evidence/run"
@@ -372,7 +372,7 @@ jobs:
         run: |
           python3 -B experiments/output-pool/run.py \
             --source-root "$GITHUB_WORKSPACE" \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --transport-profile bounded --evidence "$RUNNER_TEMP/scap-output-evidence/run"
@@ -384,7 +384,7 @@ jobs:
         run: |
           python3 -B experiments/bounded-transport/response/run.py \
             --source-root "$GITHUB_WORKSPACE" \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$RUNNER_TEMP/scap-response-evidence/run"
@@ -396,7 +396,7 @@ jobs:
         # Separate dedicated M listener; no timestamp-based shared S3 attribution.
         run: |
           python3 -B experiments/object-metadata/run.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$RUNNER_TEMP/scap-metadata-evidence/run"
@@ -409,14 +409,14 @@ jobs:
       - name: Verify catalogue HTTP intents, independent admission, and recovery
         run: |
           python3 experiments/object-service/catalogue_contract.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/catalogue-service"
       - name: Verify hot queries and controls while a cold database restore is blocked
         run: |
           python3 experiments/object-service/isolation_contract.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/isolation-service"
@@ -426,7 +426,7 @@ jobs:
       - name: Verify segmented request index growth and full cold integrity
         run: |
           python3 experiments/object-service/segmented_contract.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/segmented-service"
@@ -439,7 +439,7 @@ jobs:
       - name: Verify bounded discovery, current authorization, and independent admission
         run: |
           python3 experiments/object-service/discovery_contract.py \
-            --server "$GITHUB_WORKSPACE/target/object-service-build/release/scapd" \
+            --server "$GITHUB_WORKSPACE/target/object-service-build/release/ahadb-server" \
             --weed "$GITHUB_WORKSPACE/target/object-network-tools/weed" \
             --build-record "$GITHUB_WORKSPACE/target/evidence/object-service-build/build.json" \
             --evidence "$GITHUB_WORKSPACE/target/evidence/discovery-service"
@@ -588,9 +588,9 @@ jobs:
       - name: Observe original requests across copy promotion and retirement
         run: |
           python3 -B experiments/object-reclamation-runtime/run.py \
-            --server "$RUNNER_TEMP/scap-reclamation-release/release/scapd" \
+            --server "$RUNNER_TEMP/scap-reclamation-release/release/ahadb-server" \
             --build-record "$RUNNER_TEMP/scap-reclamation-evidence/service-build/build.json" \
-            --worker "$RUNNER_TEMP/scap-reclamation-release/release/scap-object-network" \
+            --worker "$RUNNER_TEMP/scap-reclamation-release/release/ahadb-object-network" \
             --seed-build-record "$RUNNER_TEMP/scap-reclamation-evidence/native-build/build.json" \
             --weed "$RUNNER_TEMP/scap-reclamation-tools/weed" \
             --evidence "$RUNNER_TEMP/scap-reclamation-evidence/run"
@@ -656,7 +656,7 @@ jobs:
       - name: Observe late requests and permanent deletion identities
         run: |
           python3 -B experiments/object-terminal-retirement-runtime/run.py \
-            --server "$RUNNER_TEMP/scap-terminal-release/release/scapd" \
+            --server "$RUNNER_TEMP/scap-terminal-release/release/ahadb-server" \
             --build-record "$RUNNER_TEMP/scap-terminal-evidence/build/build.json" \
             --weed "$RUNNER_TEMP/scap-terminal-tools/weed" \
             --evidence "$RUNNER_TEMP/scap-terminal-evidence/run"
@@ -723,7 +723,7 @@ jobs:
         run: |
           python3 -B experiments/object-load/run.py \
             --source-root "$GITHUB_WORKSPACE" \
-            --server "$RUNNER_TEMP/scap-load-release/release/scapd" \
+            --server "$RUNNER_TEMP/scap-load-release/release/ahadb-server" \
             --build-record "$RUNNER_TEMP/scap-load-evidence/build/build.json" \
             --weed "$RUNNER_TEMP/scap-load-tools/weed" \
             --evidence "$RUNNER_TEMP/scap-load-evidence/run"

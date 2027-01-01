@@ -45,7 +45,7 @@ workspace 单位门禁，见[原始完整单位回执](https://github.com/ckanne
 
 ## 源码依据
 
-- 本库：`crates/scap-service/src/engine.rs`、`wire.rs`、`http.rs`、`discovery.rs`。
+- 本库：`crates/ahadb-service/src/engine.rs`、`wire.rs`、`http.rs`、`discovery.rs`。
 - 固定 serde_json 1.0.145 的 [`json!` 宏](https://github.com/serde-rs/json/blob/v1.0.145/src/macros.rs)
   与 [`Value` 序列化](https://github.com/serde-rs/json/blob/v1.0.145/src/value/ser.rs)。
 

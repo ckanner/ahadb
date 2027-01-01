@@ -1,6 +1,6 @@
 # 真实 HTTP 服务与 Node SDK 合同
 
-这个实验启动正式 `scapd` 和正式无依赖 Node SDK，通过真实 HTTP/SigV4/S3 调用固定 SeaweedFS 4.51。实验不实现数据库协议，不贡献 Rust 或 SDK 单元覆盖率，也不会发现、创建或修改 AWS 资源。
+这个实验启动正式 `ahadb-server` 和正式无依赖 Node SDK，通过真实 HTTP/SigV4/S3 调用固定 SeaweedFS 4.51。实验不实现数据库协议，不贡献 Rust 或 SDK 单元覆盖率，也不会发现、创建或修改 AWS 资源。
 
 ## 运行
 
@@ -11,13 +11,13 @@ python3 experiments/object-service/build.py \
   --target-dir /absolute/isolated-release \
   --evidence /absolute/new-service-build
 python3 experiments/object-service/run.py \
-  --server /absolute/isolated-release/release/scapd \
+  --server /absolute/isolated-release/release/ahadb-server \
   --weed /absolute/weed \
   --build-record /absolute/new-service-build/build.json \
   --evidence /absolute/new-service-evidence
 ```
 
-build receipt 绑定实际 stable release、所有 Rust/SDK/fixture 输入和工具版本，并记录构建时实际 native libSQL archive 的摘要。最终运行在开始与结束核对源码输入清单、`scapd` 字节以及实际 Node／S3 可执行文件摘要；运行时不重新链接或读取 archive。`--diagnostic` 只用于开发定位，完成时标记 `completed_diagnostic` 和 `formal_gate_status: NOT_RUN`，不产生冻结验收结论。缺二进制、缺收据、测试失败或清理错误都非零退出。
+build receipt 绑定实际 stable release、所有 Rust/SDK/fixture 输入和工具版本，并记录构建时实际 native libSQL archive 的摘要。最终运行在开始与结束核对源码输入清单、`ahadb-server` 字节以及实际 Node／S3 可执行文件摘要；运行时不重新链接或读取 archive。`--diagnostic` 只用于开发定位，完成时标记 `completed_diagnostic` 和 `formal_gate_status: NOT_RUN`，不产生冻结验收结论。缺二进制、缺收据、测试失败或清理错误都非零退出。
 
 ## 实际判据
 
@@ -83,7 +83,7 @@ owned `wait4` 回收；它验证 observer 时序，**不计作实际 SQLite/S3 �
 
 ```bash
 python3 experiments/object-service/catalogue_contract.py \
-  --server /absolute/isolated-release/release/scapd \
+  --server /absolute/isolated-release/release/ahadb-server \
   --weed /absolute/weed \
   --build-record /absolute/new-service-build/build.json \
   --evidence /absolute/new-catalogue-service-evidence

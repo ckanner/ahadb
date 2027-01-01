@@ -8,7 +8,7 @@
 每个响应大于 21 MiB；客户端只读响应头并保留真实 socket。前三个必须在固定 2 秒发送期限
 后观察服务端截断，最后一个必须在固定 500 ms 连接关闭窗口后回收 owned daemon。
 真实时序容差见 PLAN；确定性时钟精确边界、stream producer gaps、Hyper 最后一帧和 backing
-析构顺序由 `crates/scap-service/src/transport/tests.rs` 单元测试覆盖。
+析构顺序由 `crates/ahadb-service/src/transport/tests.rs` 单元测试覆盖。
 
 `INSERT ... RETURNING` 只发送一次，截断后用保存的原请求身份 `lookup`，验证原始结果
 hash、receipt、实际 S3 HEAD CAS、结果对象回读、`COUNT(*) = 1`。关闭连接不取消事务，
@@ -22,7 +22,7 @@ hash、receipt、实际 S3 HEAD CAS、结果对象回读、`COUNT(*) = 1`。关�
 ```bash
 python3 experiments/bounded-transport/response/run.py \
   --source-root "$PWD" \
-  --server /tmp/scap-service-target/release/scapd \
+  --server /tmp/scap-service-target/release/ahadb-server \
   --build-record /tmp/scap-service-build/build.json \
   --weed /path/to/weed --evidence /tmp/scap-response-evidence
 python3 experiments/bounded-transport/response/oracle.py /tmp/scap-response-evidence

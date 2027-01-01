@@ -88,12 +88,12 @@ python3 experiments/object-network/build.py --target-dir "$CARGO_TARGET_DIR" --e
 python3 experiments/object-network/listing_build.py --target-dir "$CARGO_TARGET_DIR" --release \
   --evidence "$SCAP_EVIDENCE/listing-build"
 python3 experiments/object-network/listing_contract.py \
-  --worker "$CARGO_TARGET_DIR/release/examples/scap-object-listing" --weed "$SCAP_WEED" \
+  --worker "$CARGO_TARGET_DIR/release/examples/ahadb-object-listing" --weed "$SCAP_WEED" \
   --build-receipt "$SCAP_EVIDENCE/listing-build/build.json" --evidence "$SCAP_EVIDENCE/listing"
 python3 experiments/object-network/response_contract.py \
-  --worker "$CARGO_TARGET_DIR/release/examples/scap-object-listing" --weed "$SCAP_WEED" \
+  --worker "$CARGO_TARGET_DIR/release/examples/ahadb-object-listing" --weed "$SCAP_WEED" \
   --build-receipt "$SCAP_EVIDENCE/listing-build/build.json" --bounded --evidence "$SCAP_EVIDENCE/response-bounds"
-worker="$CARGO_TARGET_DIR/release/scap-object-network"
+worker="$CARGO_TARGET_DIR/release/ahadb-object-network"
 record="$SCAP_EVIDENCE/build/build.json"
 python3 experiments/object-network/run.py --worker "$worker" --weed "$SCAP_WEED" \
   --build-record "$record" --evidence "$SCAP_EVIDENCE/network"
@@ -109,7 +109,7 @@ python3 experiments/object-discovery/discovery_build.py --target-dir "$CARGO_TAR
   --evidence "$SCAP_EVIDENCE/discovery-build"
 python3 experiments/object-discovery/discovery_contract.py \
   --seed-worker "$worker" --seed-build "$record" \
-  --worker "$CARGO_TARGET_DIR/release/scap-object-discovery" \
+  --worker "$CARGO_TARGET_DIR/release/ahadb-object-discovery" \
   --build "$SCAP_EVIDENCE/discovery-build/build.json" --weed "$SCAP_WEED" \
   --evidence "$SCAP_EVIDENCE/deployment-recovery"
 python3 experiments/object-discovery/discovery_oracle.py \
@@ -118,31 +118,31 @@ python3 experiments/object-discovery/discovery_controls.py \
   --evidence "$SCAP_EVIDENCE/deployment-recovery" > "$SCAP_EVIDENCE/deployment-recovery-controls.json"
 export CARGO_TARGET_DIR="$target_root/service-release"
 python3 experiments/object-service/build.py --target-dir "$CARGO_TARGET_DIR" --evidence "$SCAP_EVIDENCE/service-build"
-python3 experiments/object-service/run.py --server "$CARGO_TARGET_DIR/release/scapd" --weed "$SCAP_WEED" \
+python3 experiments/object-service/run.py --server "$CARGO_TARGET_DIR/release/ahadb-server" --weed "$SCAP_WEED" \
   --build-record "$SCAP_EVIDENCE/service-build/build.json" --evidence "$SCAP_EVIDENCE/service"
-python3 experiments/bounded-transport/run.py --binary "$CARGO_TARGET_DIR/release/scapd" \
+python3 experiments/bounded-transport/run.py --binary "$CARGO_TARGET_DIR/release/ahadb-server" \
   --evidence "$SCAP_EVIDENCE/bounded-transport"
 python3 experiments/bounded-transport/oracle.py "$SCAP_EVIDENCE/bounded-transport/observations.json" \
   > "$SCAP_EVIDENCE/bounded-transport-oracle.json"
-python3 experiments/object-service/owner_contract.py --server "$CARGO_TARGET_DIR/release/scapd" --weed "$SCAP_WEED" \
+python3 experiments/object-service/owner_contract.py --server "$CARGO_TARGET_DIR/release/ahadb-server" --weed "$SCAP_WEED" \
   --build-record "$SCAP_EVIDENCE/service-build/build.json" --evidence "$SCAP_EVIDENCE/owner"
 python3 experiments/object-service/owner_oracle.py --evidence "$SCAP_EVIDENCE/owner" \
   > "$SCAP_EVIDENCE/owner-oracle.json"
 python3 experiments/object-service/owner_controls.py --evidence "$SCAP_EVIDENCE/owner" \
   --output "$SCAP_EVIDENCE/owner-controls"
-python3 experiments/object-service/catalogue_contract.py --server "$CARGO_TARGET_DIR/release/scapd" --weed "$SCAP_WEED" \
+python3 experiments/object-service/catalogue_contract.py --server "$CARGO_TARGET_DIR/release/ahadb-server" --weed "$SCAP_WEED" \
   --build-record "$SCAP_EVIDENCE/service-build/build.json" --evidence "$SCAP_EVIDENCE/catalogue-service"
-python3 experiments/object-service/isolation_contract.py --server "$CARGO_TARGET_DIR/release/scapd" --weed "$SCAP_WEED" \
+python3 experiments/object-service/isolation_contract.py --server "$CARGO_TARGET_DIR/release/ahadb-server" --weed "$SCAP_WEED" \
   --build-record "$SCAP_EVIDENCE/service-build/build.json" --evidence "$SCAP_EVIDENCE/isolation-service"
 python3 experiments/object-service/isolation_controls.py --evidence "$SCAP_EVIDENCE/isolation-service" \
   --output "$SCAP_EVIDENCE/isolation-controls"
-python3 experiments/object-service/segmented_contract.py --server "$CARGO_TARGET_DIR/release/scapd" --weed "$SCAP_WEED" \
+python3 experiments/object-service/segmented_contract.py --server "$CARGO_TARGET_DIR/release/ahadb-server" --weed "$SCAP_WEED" \
   --build-record "$SCAP_EVIDENCE/service-build/build.json" --evidence "$SCAP_EVIDENCE/segmented-service"
 python3 experiments/object-service/segmented_oracle.py "$SCAP_EVIDENCE/segmented-service" \
   > "$SCAP_EVIDENCE/segmented-oracle.json"
 python3 experiments/object-service/segmented_controls.py --evidence "$SCAP_EVIDENCE/segmented-service" \
   --output "$SCAP_EVIDENCE/segmented-controls"
-python3 experiments/object-service/discovery_contract.py --server "$CARGO_TARGET_DIR/release/scapd" --weed "$SCAP_WEED" \
+python3 experiments/object-service/discovery_contract.py --server "$CARGO_TARGET_DIR/release/ahadb-server" --weed "$SCAP_WEED" \
   --build-record "$SCAP_EVIDENCE/service-build/build.json" --evidence "$SCAP_EVIDENCE/discovery-service"
 export CARGO_TARGET_DIR="$target_root/resource-check"
 cargo +1.90.0 fmt --manifest-path experiments/object-gc-store/Cargo.toml --all -- --check
@@ -152,12 +152,12 @@ cargo +1.90.0 clippy --manifest-path experiments/resource-limits/Cargo.toml --al
 # These builders require unused output directories outside the source checkout.
 python3 experiments/object-gc-store/build.py --target "$SCAP_EVIDENCE/gc-target" \
   --evidence "$SCAP_EVIDENCE/gc-build"
-python3 experiments/object-gc-store/run.py --worker "$SCAP_EVIDENCE/gc-target/release/scap-object-gc-store" \
+python3 experiments/object-gc-store/run.py --worker "$SCAP_EVIDENCE/gc-target/release/ahadb-object-gc-store" \
   --build-receipt "$SCAP_EVIDENCE/gc-build/build.json" --weed "$SCAP_WEED" \
   --evidence "$SCAP_EVIDENCE/gc-store"
 python3 experiments/resource-limits/build.py --target "$SCAP_EVIDENCE/resource-target" \
   --evidence "$SCAP_EVIDENCE/resource-build"
-python3 experiments/resource-limits/run.py --worker "$SCAP_EVIDENCE/resource-target/release/scap-resource-limits" \
+python3 experiments/resource-limits/run.py --worker "$SCAP_EVIDENCE/resource-target/release/ahadb-resource-limits" \
   --build "$SCAP_EVIDENCE/resource-build/build.json" --weed "$SCAP_WEED" \
   --evidence "$SCAP_EVIDENCE/resource-limits"
 python3 experiments/resource-limits/oracle.py "$SCAP_EVIDENCE/resource-limits" \

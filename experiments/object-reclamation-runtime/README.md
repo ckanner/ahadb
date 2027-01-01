@@ -1,6 +1,6 @@
 # Explicit HEAD6 compaction and reclamation: native runtime contract
 
-This experiment exercises the production `scapd`, native SQLite seed worker,
+This experiment exercises the production `ahadb-server`, native SQLite seed worker,
 Node SDK, and a pinned authenticated SeaweedFS S3 backend. The runner assembles
 those components and introduces explicit transport cuts. It does not implement
 the product's copy, fencing, retirement, or deletion algorithm.
@@ -76,9 +76,9 @@ frozen candidate's actual artifacts. Each evidence directory must be new.
 python3 -B -m unittest discover -s experiments/object-reclamation-runtime -p 'test_*.py'
 
 python3 -B experiments/object-reclamation-runtime/run.py \
-  --server /absolute/target/service/release/scapd \
+  --server /absolute/target/service/release/ahadb-server \
   --build-record /absolute/evidence/service-build/build.json \
-  --worker /absolute/target/native/release/scap-object-network \
+  --worker /absolute/target/native/release/ahadb-object-network \
   --seed-build-record /absolute/evidence/native-build/build.json \
   --weed /absolute/bin/weed \
   --node /absolute/bin/node \

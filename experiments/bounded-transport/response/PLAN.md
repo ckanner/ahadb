@@ -1,6 +1,6 @@
 # 真实响应期限合同（执行前固定）
 
-本夹具装配正式未插桩 `scapd`、原生 SQLite、正式 Node SDK、真实 SeaweedFS S3，
+本夹具装配正式未插桩 `ahadb-server`、原生 SQLite、正式 Node SDK、真实 SeaweedFS S3，
 通过原始 TCP 慢消费者验证发送期限，不读取或改写产品内部计数。它与 LLVM 单元覆盖分开。
 
 固定候选 transport：8 connections、5000 ms header、2000 ms response、500 ms shutdown。

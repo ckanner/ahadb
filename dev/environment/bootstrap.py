@@ -293,7 +293,7 @@ def prepare(repo, prefix, libclang, commands):
         # Git cache. A standalone Rust hello-world does not prove libSQL's
         # build script or libclang/SQLite archive can be used offline.
         commands.run("native-compile-probe", ["cargo", "+" + RUST, "test", "--manifest-path", repo / "Cargo.toml",
-                     "-p", "scap-object-sqlite", "--lib", "--all-features", "--frozen", "--no-run"],
+                     "-p", "ahadb-object-sqlite", "--lib", "--all-features", "--frozen", "--no-run"],
                      env=env | {"CARGO_NET_OFFLINE": "true", "CARGO_TARGET_DIR": str(prefix / "native-probe-target")}, cwd=repo)
         state["native_probe_scope"] = "Pinned native adapter/test binary compiled and linked; tests NOT executed"
         state["smoke"] = smoke(prefix, libclang, commands, env)

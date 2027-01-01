@@ -34,7 +34,7 @@ python3 experiments/object-network/build.py \
   --target-dir /tmp/scap-result-build \
   --evidence /tmp/scap-result-build-record
 python3 experiments/object-network/retained_result_contract.py \
-  --worker /tmp/scap-result-build/release/scap-object-network \
+  --worker /tmp/scap-result-build/release/ahadb-object-network \
   --weed /path/to/pinned/weed \
   --build-record /tmp/scap-result-build-record/build.json \
   --evidence /tmp/scap-result-contract

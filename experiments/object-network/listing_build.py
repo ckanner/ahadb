@@ -16,7 +16,7 @@ import subprocess
 import build
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = "scap-object-listing"
+TARGET = "ahadb-object-listing"
 
 
 def digest(path):

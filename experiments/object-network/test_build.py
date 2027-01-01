@@ -40,7 +40,7 @@ class BuildEvidenceCases:
         self.directory = Path(temporary.name)
         self.source = self.directory / "source"
         for relative in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-                         "crates/scap-service/Cargo.toml", "crates/scap-service/src/main.rs", "crates/scap-sql/src/lib.rs",
+                         "crates/ahadb-service/Cargo.toml", "crates/ahadb-service/src/main.rs", "crates/ahadb-sql/src/lib.rs",
                          "experiments/object-network/Cargo.toml", "experiments/object-network/Cargo.lock",
                          "experiments/object-network/src/main.rs", "experiments/object-capacity/run.py",
                          "experiments/object-service/build.py", "sdk/node/src/client.js"):
@@ -62,8 +62,8 @@ class BuildEvidenceCases:
             {"reason": "build-script-executed", "package_id": "git+https://example.invalid/libsql#libsql-ffi@0.10.0",
              "out_dir": str(self.native), "linked_libs":["static=libsql"], "linked_paths":["native="+str(self.native)]},
             {"reason": "compiler-artifact", "target": {"name": self.target_name, "kind": ["bin"],
-             "src_path":str(self.source/("crates/scap-service/src/main.rs" if self.target_name=="scapd" else "experiments/object-network/src/main.rs"))},
-             "manifest_path":str(self.source/("crates/scap-service/Cargo.toml" if self.target_name=="scapd" else "experiments/object-network/Cargo.toml")),
+             "src_path":str(self.source/("crates/ahadb-service/src/main.rs" if self.target_name=="ahadb-server" else "experiments/object-network/src/main.rs"))},
+             "manifest_path":str(self.source/("crates/ahadb-service/Cargo.toml" if self.target_name=="ahadb-server" else "experiments/object-network/Cargo.toml")),
              "profile":{"opt_level":"3","debuginfo":0,"debug_assertions":False,"overflow_checks":False,"test":False},
              "filenames":[str(self.binary)], "executable": str(self.binary)},
             {"reason": "build-finished", "success": True},
@@ -268,7 +268,7 @@ class BuildEvidenceCases:
 class NetworkBuildEvidenceTests(BuildEvidenceCases, unittest.TestCase):
     builder = load_module("scap_network_build_sync_controls", HERE / "build.py")
     entry = "run"
-    target_name = "scap-object-network"
+    target_name = "ahadb-object-network"
     stdout_hash = "build_stdout_sha256"
     stderr_hash = "build_stderr_sha256"
     missing_archive = "no actual native libSQL archive"

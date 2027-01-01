@@ -32,13 +32,13 @@ PR #60 的 `fd508cc052c21dba0e3c54b8e8e82d11c167777a`。
 
 | 生产文件 | 行 | 函数 | region | branch | 源码中实际存在的结构 |
 | --- | --- | --- | --- | --- | --- |
-| `crates/scap-object/src/catalogue/types.rs` | 8/8 | 1/1 | 8/8 | 0/0 | 配额选择的 `match` |
-| `crates/scap-object/src/object_frame.rs` | 60/60 | 5/5 | 101/101 | 0/0 | payload `match` 与错误传播 |
-| `crates/scap-service/src/catalogue.rs` | 55/55 | 3/3 | 103/103 | 0/0 | action 分派与错误映射 |
-| `crates/scap-service/src/lib.rs` | 44/44 | 2/2 | 42/42 | 0/0 | 错误分类及嵌套 `match` |
-| `crates/scap-service/src/main.rs` | 3/3 | 1/1 | 6/6 | 0/0 | 委托到服务实现的薄入口 |
-| `crates/scap-service/src/owner_wire.rs` | 81/81 | 12/12 | 144/144 | 0/0 | preparation/state 分派 |
-| `crates/scap-service/src/snapshot_wire.rs` | 78/78 | 16/16 | 146/146 | 0/0 | state 分派与 Option 映射 |
+| `crates/ahadb-object/src/catalogue/types.rs` | 8/8 | 1/1 | 8/8 | 0/0 | 配额选择的 `match` |
+| `crates/ahadb-object/src/object_frame.rs` | 60/60 | 5/5 | 101/101 | 0/0 | payload `match` 与错误传播 |
+| `crates/ahadb-service/src/catalogue.rs` | 55/55 | 3/3 | 103/103 | 0/0 | action 分派与错误映射 |
+| `crates/ahadb-service/src/lib.rs` | 44/44 | 2/2 | 42/42 | 0/0 | 错误分类及嵌套 `match` |
+| `crates/ahadb-service/src/main.rs` | 3/3 | 1/1 | 6/6 | 0/0 | 委托到服务实现的薄入口 |
+| `crates/ahadb-service/src/owner_wire.rs` | 81/81 | 12/12 | 144/144 | 0/0 | preparation/state 分派 |
+| `crates/ahadb-service/src/snapshot_wire.rs` | 78/78 | 16/16 | 146/146 | 0/0 | state 分派与 Option 映射 |
 
 因此历史记录中的“自然零分母”只可理解为**采集器实际输出了零**。
 “这 7 个文件结构上没有分支”的解释不成立。薄入口本身没有需要凭空制造的源码分支；

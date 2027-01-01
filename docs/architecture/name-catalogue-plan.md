@@ -8,9 +8,9 @@
 
 ## 1. 当前能力与本工作包
 
-当前 `scap-object` 已有不可变 Scope、条件建库、原子 HEAD 发布、权限、显式接管/激活、请求取消、结果退休及 Deleted 屏障。HTTP/Node SDK 使用 deployment、tenant、database、incarnation、generation 五元组，并保留原 SQL 请求以查证 UNKNOWN。参见[运行时](../engineering/object-runtime.md)、[HTTP ADR](../adr/0023-authenticated-http-and-node-sdk.md)和[路线图](../engineering/roadmap.md)。
+当前 `ahadb-object` 已有不可变 Scope、条件建库、原子 HEAD 发布、权限、显式接管/激活、请求取消、结果退休及 Deleted 屏障。HTTP/Node SDK 使用 deployment、tenant、database、incarnation、generation 五元组，并保留原 SQL 请求以查证 UNKNOWN。参见[运行时](../engineering/object-runtime.md)、[HTTP ADR](../adr/0023-authenticated-http-and-node-sdk.md)和[路线图](../engineering/roadmap.md)。
 
-本轮工作分支已在 `crates/scap-object/src/catalogue/` 写入名称 reservation、Provisioning HEAD、名称解析、名称取消/删除/重用的正式实现草稿，并保留 `Database::create` 直接建立 Ready、inactive HEAD 的能力。新增代码仍待完整单元覆盖、独立审查和真实目录合同验收；不能把工作分支的开发回归称为主线验收或 N2 退出。名称枚举仍未实现。
+本轮工作分支已在 `crates/ahadb-object/src/catalogue/` 写入名称 reservation、Provisioning HEAD、名称解析、名称取消/删除/重用的正式实现草稿，并保留 `Database::create` 直接建立 Ready、inactive HEAD 的能力。新增代码仍待完整单元覆盖、独立审查和真实目录合同验收；不能把工作分支的开发回归称为主线验收或 N2 退出。名称枚举仍未实现。
 
 第一版目录提供固定创建意图、逐步创建、**仅在 Reserved 阶段可接受的创建取消**、按名解析和已绑定名称删除。自动 owner 路由、冷热隔离、结果索引分段、GC、PITR 与 lazy VFS 不在此工作包内。全目录枚举有独立门槛，不能以几个调用者已知的名字代替。
 
@@ -169,7 +169,7 @@ Aborting 和 Bound 的名称 CAS 互斥，因此取消被接受后，不存在�
 
 ## 5. Provisioning 不可绕过
 
-`scap-object` 必须统一审查以下入口，不能只在 HTTP 层拦截：
+`ahadb-object` 必须统一审查以下入口，不能只在 HTTP 层拦截：
 
 - `execute`/Session execute、`query`/Session query、`session`/恢复物化；
 - `lookup`、`cancel`、`close_full`；
@@ -211,7 +211,7 @@ Ready 完成与后续正常删除仍在同一 HEAD 上排序。一个迟到 comp
 
 ## 8. 模块和 API 边界
 
-正式目录采用 `scap-object` 内独立 `catalogue` 子模块，利用 Rust 模块隐私保留命名 HEAD 完成/取消/删除原语。先前建议的独立 `scap-catalogue` crate 暂不采用，避免为了跨 crate 访问而暴露一个只相信调用者已见 Bound 的 `pub complete_named`。目录不复制 SQL、完整恢复、HEAD 发布或当前权限算法。
+正式目录采用 `ahadb-object` 内独立 `catalogue` 子模块，利用 Rust 模块隐私保留命名 HEAD 完成/取消/删除原语。先前建议的独立 `scap-catalogue` crate 暂不采用，避免为了跨 crate 访问而暴露一个只相信调用者已见 Bound 的 `pub complete_named`。目录不复制 SQL、完整恢复、HEAD 发布或当前权限算法。
 
 公开 Catalogue 自己 exact GET descriptor/Binding/HEAD 并核对来源、权限和恢复闭包；客户端提供的 JSON、Scope、名字或所谓 proof 不能替代这些读取。全部新生产文件进入原精确覆盖分母，不把产品逻辑放在实验目录。
 

@@ -12,7 +12,7 @@
 
 ## 候选实现
 
-新增正式 `scap_sql::validate_result`，共用既有 Decoder 的有界游标，检查：
+新增正式 `ahadb_sql::validate_result`，共用既有 Decoder 的有界游标，检查：
 
 - 精确版本、语句/列/全事务行数和结果字节预算。
 - 列名及 Text 的 UTF-8、每值字节预算、已知类型标签。

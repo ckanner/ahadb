@@ -59,7 +59,7 @@ def processes(directory, inputs, events):
              and last['usage'].get('available') is True
              and last['usage'].get('source') == 'kernel_wait4_owned_child', 'owned-wait4')
         raw(directory, last['stderr'])
-        tool = 'scapd' if name.startswith('service-') else 'native-seed' if name == 'native-seed' else 'weed' if name == 'weed-version' else 'node'
+        tool = 'ahadb-server' if name.startswith('service-') else 'native-seed' if name == 'native-seed' else 'weed' if name == 'weed-version' else 'node'
         need(first['command'][0] == inputs['tools'][tool]['path'] and
              first['executable_sha256'] == inputs['tools'][tool]['sha256'], 'owned-executable')
     ready = selection(events, 'service_ready')

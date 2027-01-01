@@ -1,13 +1,13 @@
 # HTTP 服务运行与原请求查证
 
-服务入口为 `scapd`，配置类型见[config.rs](../../crates/scap-service/src/config.rs)，完整合同见 [ADR-0023](../adr/0023-authenticated-http-and-node-sdk.md)。对象凭据由指定环境变量提供，配置文件只保存这些变量的名字。API 凭据配置仅存 SHA-256，不能放在公共仓库中。
+服务入口为 `ahadb-server`，配置类型见[config.rs](../../crates/ahadb-service/src/config.rs)，完整合同见 [ADR-0023](../adr/0023-authenticated-http-and-node-sdk.md)。对象凭据由指定环境变量提供，配置文件只保存这些变量的名字。API 凭据配置仅存 SHA-256，不能放在公共仓库中。
 
 ## 启动
 
 ```bash
-cargo +1.90.0 build --release --locked -p scap-service --bin scapd
+cargo +1.90.0 build --release --locked -p ahadb-service --bin ahadb-server
 install -d -m 700 /var/lib/scap/cache
-target/release/scapd /etc/scap/service.json
+target/release/ahadb-server /etc/scap/service.json
 ```
 
 配置中的 `worker_instance` 是一次服务进程的身份，必须非零且从未被另一实例使用。重启使用新身份；不要让新旧进程共享这个值。`cache_directory` 为已经存在的绝对私有目录；其子目录是可丢弃缓存。配置按所有者保护，运行用户只拥有必要 bucket 前缀权限。
@@ -16,7 +16,7 @@ target/release/scapd /etc/scap/service.json
 
 普通请求、控制请求、恢复请求有独立准入。SDK自动发送对应的 `x-scap-admission`，服务核对其操作类别。普通期限与恢复期限均从本次 HTTP 接收开始，排队、读取和执行都计入；慢请求不会在每次内部步骤获得全新 deadline。
 
-数据库执行采用显式有界 actor 配置：`active_database_actors`、`active_database_actors_per_tenant`、`actor_idle_timeout_ms`、全局 `queued_total` 与缓存 `pages_per_actor`。每个活跃 HEAD 独占一个线程并保留至多一个完整 scope Session，闲置超时自动关闭。旧 `workers`、`queued_per_worker`、`sessions_per_worker`、`pages_per_worker` 配置必须迁移，严格解析不会沿用旧语义。示例见[服务配置](../../crates/scap-service/README.md)，不变量及剩余吞吐边界见[执行隔离设计](../architecture/execution-isolation-and-throughput.md)。
+数据库执行采用显式有界 actor 配置：`active_database_actors`、`active_database_actors_per_tenant`、`actor_idle_timeout_ms`、全局 `queued_total` 与缓存 `pages_per_actor`。每个活跃 HEAD 独占一个线程并保留至多一个完整 scope Session，闲置超时自动关闭。旧 `workers`、`queued_per_worker`、`sessions_per_worker`、`pages_per_worker` 配置必须迁移，严格解析不会沿用旧语义。示例见[服务配置](../../crates/ahadb-service/README.md)，不变量及剩余吞吐边界见[执行隔离设计](../architecture/execution-isolation-and-throughput.md)。
 
 ## 建库与接入
 
@@ -28,7 +28,7 @@ target/release/scapd /etc/scap/service.json
 
 ## 命名创建与删除
 
-目录正式候选的实现与验收状态见 [ADR-0024](../adr/0024-named-catalogue-and-permanent-identities.md)。启用方式及严格字段见[目录服务接口](../../crates/scap-service/catalogue.md)；配置缺省时不启用目录，启用时必须完整提供独立队列、worker、HTTP 和期限预算。
+目录正式候选的实现与验收状态见 [ADR-0024](../adr/0024-named-catalogue-and-permanent-identities.md)。启用方式及严格字段见[目录服务接口](../../crates/ahadb-service/catalogue.md)；配置缺省时不启用目录，启用时必须完整提供独立队列、worker、HTTP 和期限预算。
 
 创建前先用 `CatalogueClient.prepareIntent` 构造 prepare_create 意图，再将 `saveIntent` 的完整值写入应用的持久日志。`submit` 返回 PreparedCreate 只证明 descriptor 已保存。保存返回的 Creation，再以该原身份调用 resume_create，直到明示 Ready；随后用返回的固定 Scope 显式 activate。UNKNOWN 后先 inspect_create_operation，或显式恢复原意图重入，不改 create operation、名称或 Scope 重新创建。
 
@@ -71,6 +71,6 @@ abort_create 和 delete_name 都先保存完整控制意图，包括 control ope
 
 ## 当前持续运行边界
 
-当前已有不可变 ID、名称目录、全目录发现、静态 owner 路由和保存原意图的显式协调；有限自动 owner controller 已在 PR #57 实现候选，仍需独立真实服务/S3组合验收。专属 actor 消除跨库固定 lane 的恢复阻塞，但共享存储、网络、CPU、HTTP 解析与磁盘容量仍须单独限流和负载验收。全部计算丢失后的完整发现须遍历名称及永久 HEAD 槽位，并按[部署恢复合同](../architecture/catalogue-discovery-plan.md)核对各状态；仅按调用者已知名称恢复不能代替完整发现。请求窗口有界，管理员通过 closeFull 有序关闭满窗口；SDK 不暗中改变 request epoch。HEAD6 回收管理见[接口说明](../../crates/scap-service/docs/reclamation.md)，候选验收、自动协调及长期留存分别记录。
+当前已有不可变 ID、名称目录、全目录发现、静态 owner 路由和保存原意图的显式协调；有限自动 owner controller 已在 PR #57 实现候选，仍需独立真实服务/S3组合验收。专属 actor 消除跨库固定 lane 的恢复阻塞，但共享存储、网络、CPU、HTTP 解析与磁盘容量仍须单独限流和负载验收。全部计算丢失后的完整发现须遍历名称及永久 HEAD 槽位，并按[部署恢复合同](../architecture/catalogue-discovery-plan.md)核对各状态；仅按调用者已知名称恢复不能代替完整发现。请求窗口有界，管理员通过 closeFull 有序关闭满窗口；SDK 不暗中改变 request epoch。HEAD6 回收管理见[接口说明](../../crates/ahadb-service/docs/reclamation.md)，候选验收、自动协调及长期留存分别记录。
 
 HEAD6/7 的完整代际复制、持久 GC checkpoint 与 Deleted 最后一代永久退休已合入。只有安全退休代且经过公平重复 sweep 的 payload 才能物理回收。HEAD9 S1 保留根与 COPY/GC 的组合仍为实现候选，新 Scope 恢复和任意时间 PITR 未交付；永久身份/证明对象和不可达 orphan 的成本仍须计入。10 GiB 配额限制当前逻辑数据库，不限制 bucket 总量。服务适合受控开发与验收；生产可用性、总成本与长时间运行仍须完成 N3/N4 的门禁。

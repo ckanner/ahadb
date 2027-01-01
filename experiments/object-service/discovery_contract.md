@@ -265,7 +265,7 @@ python experiments/object-service/build.py \
   --evidence /absolute/new-build-evidence
 
 python experiments/object-service/discovery_contract.py \
-  --server /absolute/new-release-target/release/scapd \
+  --server /absolute/new-release-target/release/ahadb-server \
   --weed /absolute/pinned/weed \
   --node /absolute/node-v22.16.0/bin/node \
   --build-record /absolute/new-build-evidence/build.json \

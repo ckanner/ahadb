@@ -26,7 +26,7 @@ release、原 receipt 或运行记录的身份。
 刷新 ETag 继续旧候选。完整设计见
 [原候选设计](https://github.com/ckanner/scap/blob/fd508cc052c21dba0e3c54b8e8e82d11c167777a/docs/architecture/verified-manifest-publication.md)。
 
-生产改动仅位于 `crates/scap-object/src/{data_tree,object_context,lib}.rs`。它不是同库
+生产改动仅位于 `crates/ahadb-object/src/{data_tree,object_context,lib}.rs`。它不是同库
 MVCC、group commit、lazy VFS、异步 ACK、跨节点活动 WAL 或新恢复协议。
 
 ## 2. 测量方案与源码身份

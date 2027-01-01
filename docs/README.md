@@ -1,11 +1,17 @@
-# SCAP 文档
+# ahadb 文档
+
+[项目入口](../README.md) · [代码来源、PR 与命名](upstream/README.md) · [开发规范](../CONTRIBUTING.md)
+
+## 当前继承的对象协议与历史验证
+
+以下 ADR、工程记录和原始证据描述各自的 SCAP 候选。按版本核对源码，旧结论不能自动外推给 ahadb。
 
 | 主题 | 入口 |
 | --- | --- |
 | 已接受的目标方案 | [对象存储原生方案](architecture/object-storage-native-proposal.md)、[ADR-0020](adr/0020-object-storage-native-authority.md) |
 | 当前实际实现 | [对象运行时](engineering/object-runtime.md)、[ADR-0021](adr/0021-object-native-runtime.md) |
-| HTTP 与 Node 接入 | [ADR-0023](adr/0023-authenticated-http-and-node-sdk.md)、[服务配置](../crates/scap-service/README.md)、[Node SDK](../sdk/node/README.md)、[恢复手册](operations/http-service.md) |
-| 名称目录正式候选 | [ADR-0024](adr/0024-named-catalogue-and-permanent-identities.md)、[协议](architecture/name-catalogue-plan.md)、[服务接口](../crates/scap-service/catalogue.md)、[真实切点矩阵](../experiments/object-network/catalogue-matrix.md) |
+| HTTP 与 Node 接入 | [ADR-0023](adr/0023-authenticated-http-and-node-sdk.md)、[服务配置](../crates/ahadb-service/README.md)、[Node SDK](../sdk/node/README.md)、[恢复手册](operations/http-service.md) |
+| 名称目录正式候选 | [ADR-0024](adr/0024-named-catalogue-and-permanent-identities.md)、[协议](architecture/name-catalogue-plan.md)、[服务接口](../crates/ahadb-service/catalogue.md)、[真实切点矩阵](../experiments/object-network/catalogue-matrix.md) |
 | HTTP／Node 完整本地验收 | [冻结候选、独立审计与限制](engineering/http-service-validation.md)、[机器证据](evidence/http-service-local-2026-11-07.json) |
 | 逻辑协议模型 | [N0 验证](engineering/object-authority-n0.md) |
 | 当前状态与剩余工作 | [独立事务组提交验证](engineering/group-commit-validation-2026-11-20.md)、[接续交付计划](engineering/sqlite-s3-delivery-plan.md)、[路线图](engineering/roadmap.md) |

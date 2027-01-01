@@ -1,6 +1,6 @@
 # 同库读池的实际合同
 
-本夹具启动正式 `scapd`、原 Node SDK 和固定 SeaweedFS 4.51；复用现有完整 HTTP／S3
+本夹具启动正式 `ahadb-server`、原 Node SDK 和固定 SeaweedFS 4.51；复用现有完整 HTTP／S3
 字节代理，保存原始请求、响应、HEAD body／ETag 和 owned 子进程身份。它不是单位
 覆盖，也不认证 AWS、生产 TPS、RSS 硬上限或 lazy VFS。
 
@@ -9,7 +9,7 @@
 证据目录必须新建，原失败保留；`oracle.py` 只读复核完整原始记录。
 `source.json`／`source.tar` 保存完整 tracked 源码，包括本夹具与全部复用 helper，
 `source-after.json` 证明执行期间未变。独立 oracle 同时核验原 release build archive、
-实际配置、Node／SeaweedFS／scapd 二进制与 owned 进程退出记录。
+实际配置、Node／SeaweedFS／ahadb-server 二进制与 owned 进程退出记录。
 
 ## 固定合同
 

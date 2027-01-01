@@ -49,13 +49,13 @@ coverage profile 与不同时间的实际历史拼接成一个新的完整通过
 | 内存与磁盘 | 可选 cgroup v2/CPU/tmpfs 实际准入；`--check-config` 在占用身份和监听之前执行 | 整组资源边界不是每租户硬隔离，普通文件系统项目配额不在此合同内 |
 | 快照、恢复与 GC | HEAD6/7 回收、S1 retained roots、S2 独立新 Scope 已合入 | 任意时间 PITR、长期存储增长/成本仍需独立工作 |
 
-实现入口：[私有镜像](../../crates/scap-object-sqlite/src/file.rs)、
-[文件系统与临时目录](../../crates/scap-object-sqlite/src/storage.rs)、
-[提交 gate](../../crates/scap-object-sqlite/src/gate.rs)、
-[权威协议](../../crates/scap-object/src/lib.rs)、
-[调度器](../../crates/scap-service/src/scheduler.rs)、
-[执行器](../../crates/scap-service/src/engine.rs)、
-[资源准入](../../crates/scap-service/src/resource_envelope.rs)。
+实现入口：[私有镜像](../../crates/ahadb-object-sqlite/src/file.rs)、
+[文件系统与临时目录](../../crates/ahadb-object-sqlite/src/storage.rs)、
+[提交 gate](../../crates/ahadb-object-sqlite/src/gate.rs)、
+[权威协议](../../crates/ahadb-object/src/lib.rs)、
+[调度器](../../crates/ahadb-service/src/scheduler.rs)、
+[执行器](../../crates/ahadb-service/src/engine.rs)、
+[资源准入](../../crates/ahadb-service/src/resource_envelope.rs)。
 
 ## 3. 本轮代码变更：减少参数绑定的中间副本
 
@@ -78,7 +78,7 @@ rusqlite 在 native bind 时再把该参数复制到 SQLite。旧迭代器逐参
 - [`str_for_sqlite`](https://github.com/tursodatabase/libsql/blob/d8bc862d20bedc72945a1da27c8b7045414c0261/vendored/rusqlite/src/lib.rs)
   对非空 Text 使用 `SQLITE_TRANSIENT`，空 Text 使用永久静态空串，仍区别于 NULL。
 
-新增三项[回归](../../crates/scap-object-sqlite/src/parameter_tests.rs)：原参数缓冲区确实
+新增三项[回归](../../crates/ahadb-object-sqlite/src/parameter_tests.rs)：原参数缓冲区确实
 被借用；绑定后覆盖并销毁输入仍读取原值；正式 writer 的 RETURNING、持久原结果和
 私有镜像恢复在请求销毁后仍完全一致。覆盖五种类型、空 Text/BLOB、Unicode 和内嵌 NUL。
 

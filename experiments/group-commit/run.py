@@ -202,7 +202,7 @@ def run(args):
             "source_archive_sha256": sha(evidence / "source.tar"), "build_source_commit": receipt["source_commit"],
             "build_receipt_sha256": sha(evidence / "build/build-receipt.json"),
             "tools": {name: {"path": str(path), "sha256": sha(path)}
-                      for name, path in (("scapd", args.binary), ("node", args.node), ("weed", args.weed))}})
+                      for name, path in (("ahadb-server", args.binary), ("node", args.node), ("weed", args.weed))}})
         backend = NET.Backend(args.weed, private / "backend")
         backend.start()
         events.emit("backend_started", identities=backend.identities(), binary_sha256=sha(args.weed))

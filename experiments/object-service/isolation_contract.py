@@ -48,7 +48,7 @@ class Service:
         path.chmod(0o600)
         # This exact file has token hashes and environment variable names only.
         shutil.copyfile(path, evidence / "isolation-service-config.json")
-        self.log = evidence / "scapd.stdout.log"
+        self.log = evidence / "ahadb-server.stdout.log"
         environment = dict(os.environ, SCAP_TEST_ACCESS=backend.access, SCAP_TEST_SECRET=backend.secret)
         command = [str(binary), str(path)]
         executable = {"path": str(binary), "sha256": build.digest(binary)}

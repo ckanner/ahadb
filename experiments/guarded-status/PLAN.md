@@ -2,7 +2,7 @@
 
 ## 固定目标与恢复边界
 
-本实验装配正式 `scapd`、Node SDK、native SQLite 与签名 S3 TCP。输入在编写执行器前固定于
+本实验装配正式 `ahadb-server`、Node SDK、native SQLite 与签名 S3 TCP。输入在编写执行器前固定于
 `inputs.json`。旧环境中未执行的输入和实现已经不可读；这里从已记录的30命令合同重建，
 **不声称恢复了旧输入字节或旧实际测试结果**。输入明确保留旧 SHA 作为失踪检查点标识。
 准备过程改用两个显式拥有并 `wait4` 的版本检查进程，以及进程内有界 SigV4 readiness；

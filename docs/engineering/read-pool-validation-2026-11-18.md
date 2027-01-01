@@ -7,7 +7,7 @@ SQLite 与本地 SeaweedFS 的一次完整执行；AWS S3 Standard、生产吞�
 
 执行候选为 [`a2cc536770d7fc2e1b155d439616e29d25ad724a`](https://github.com/ckanner/scap/commit/a2cc536770d7fc2e1b155d439616e29d25ad724a)，
 属于 [PR #66](https://github.com/ckanner/scap/pull/66) 的开发工作。
-协议见[同库强读池设计](../../crates/scap-service/docs/read-pool.md)，固定场景见
+协议见[同库强读池设计](../../crates/ahadb-service/docs/read-pool.md)，固定场景见
 [read-pool 实验](../../experiments/read-pool/README.md)，完整计数、原始证据 SHA-256
 和分类见[机器记录](../evidence/read-pool-local-2026-11-18.json)。
 
@@ -88,7 +88,7 @@ HTTP 与 S3 原始请求、响应、完整字节及 ETag 均被保存和校验�
 每条 Query 仍依赖新的授权 HEAD；此实验没有增加缓存授权租约。允许的 stale 重建
 严格发生在用户 SQL 之前，最多一次；它不改变 writer 的原 HEAD CAS、原请求 UNKNOWN
 处理或 durable-before-ACK 顺序。运行中的完整私有镜像、GC 和 owner 交接的协议边界
-见[设计](../../crates/scap-service/docs/read-pool.md)；本固定实际合同没有额外执行
+见[设计](../../crates/ahadb-service/docs/read-pool.md)；本固定实际合同没有额外执行
 并发 GC 或 owner 交接。
 
 ## 4. 负控的准确范围

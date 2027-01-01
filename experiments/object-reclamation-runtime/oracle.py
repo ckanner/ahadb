@@ -81,7 +81,7 @@ def identity(directory, inputs, events):
     need(inputs['plan_sha256'] == expected['experiments/object-reclamation-runtime/PLAN.md'], 'frozen-plan')
     receipts = {}
     for name, tool, stdout_key, stderr_key in (
-            ('service-build', 'scapd', 'cargo.stdout.jsonl_sha256', 'cargo.stderr.log_sha256'),
+            ('service-build', 'ahadb-server', 'cargo.stdout.jsonl_sha256', 'cargo.stderr.log_sha256'),
             ('seed-build', 'native-seed', 'build_stdout_sha256', 'build_stderr_sha256')):
         root = directory / name
         receipt = wire.parse((root / 'build-receipt.json').read_bytes())
@@ -127,7 +127,7 @@ def process_audit(directory, inputs, events):
              and stop['usage'].get('source') == 'kernel_wait4_owned_child'
              and stop['usage'].get('available') is True, 'owned-wait4')
         raw(directory, stop['stderr'])
-        tool = ('scapd' if name.startswith('service-') else 'native-seed' if name.startswith('seed-')
+        tool = ('ahadb-server' if name.startswith('service-') else 'native-seed' if name.startswith('seed-')
                 else 'node' if name.startswith('sdk-') or name == 'node-version' else 'weed')
         need(start['executable_sha256'] == inputs['tools'][tool]['sha256']
              and start['command'][0] == inputs['tools'][tool]['path'], 'owned-executable')

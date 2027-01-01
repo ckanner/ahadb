@@ -1,6 +1,6 @@
 # 独立事务 group commit：固定开环配对测量
 
-本实验执行正式 release `scapd`、公开 Node SDK 与固定 SeaweedFS 4.51 本地 S3。
+本实验执行正式 release `ahadb-server`、公开 Node SDK 与固定 SeaweedFS 4.51 本地 S3。
 它填补 #68 的**性能测量**缺口，并为接纳拒绝保留独立诊断证据，不改变提交、取消、ACK 或 native durability。
 S3 为真实进程端点；AWS Standard、云端成本、跨 AZ 和生产 SLO 均为 `NOT_RUN`。
 
@@ -109,14 +109,14 @@ oracle 不接受证据中自行增大的 page/entry/trace/时间界限。本地�
 python3 -B -m unittest discover -s experiments/group-commit-load -p 'test_*.py' -v
 python3 -B experiments/group-commit-load/run.py \
   --profile short-v1 \
-  --binary /absolute/release/scapd --build-record /absolute/build/build.json \
+  --binary /absolute/release/ahadb-server --build-record /absolute/build/build.json \
   --weed /absolute/weed --node /absolute/node --evidence /absolute/new-evidence
 python3 -B experiments/group-commit-load/oracle.py /absolute/new-evidence
 python3 -B experiments/group-commit-load/controls.py /absolute/new-evidence
 
 python3 -B experiments/group-commit-load/run.py \
   --profile admission-curve-v1 \
-  --binary /absolute/release/scapd --build-record /absolute/build/build.json \
+  --binary /absolute/release/ahadb-server --build-record /absolute/build/build.json \
   --weed /absolute/weed --node /absolute/node --evidence /absolute/new-curve-evidence
 python3 -B experiments/group-commit-load/oracle.py /absolute/new-curve-evidence
 python3 -B experiments/group-commit-load/controls.py /absolute/new-curve-evidence

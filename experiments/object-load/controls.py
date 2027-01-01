@@ -108,7 +108,7 @@ def mutate(directory, case):
         replace(directory / 'resources-1.jsonl', b'')
     elif case == 'wrong_binary':
         path = directory / 'inputs.json'
-        value = json.loads(path.read_bytes()); value['tools']['scapd']['sha256'] = 'f' * 64
+        value = json.loads(path.read_bytes()); value['tools']['ahadb-server']['sha256'] = 'f' * 64
         replace(path, json.dumps(value).encode())
     elif case == 'unreaped_service':
         ledger(directory / 'events.jsonl', lambda values: next(v for v in values

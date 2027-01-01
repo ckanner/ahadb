@@ -93,7 +93,7 @@ def identity(directory, inputs):
          'runtime-build')
     need(receipt['source_commit'] == inputs['runtime_source_commit']
          and receipt['inputs'] == inputs['runtime_inputs'], 'runtime-source')
-    need(receipt['binary'] == inputs['tools']['scapd'], 'runtime-binary')
+    need(receipt['binary'] == inputs['tools']['ahadb-server'], 'runtime-binary')
     saved = receipt['archived_evidence']
     for key, hash_key in (('source_archive', 'source_archive_sha256'),
                           ('source_manifest', 'source_manifest_sha256')):
@@ -298,7 +298,7 @@ def audit(directory):
     need(len(backend[0]['processes']) == 4 and all(p['wait_status'] == -9
          and p['kernel_usage'].get('source') == 'kernel_wait4_owned_child' for p in backend[0]['processes']), 'backend-cleanup')
     startup = startup_objects(config, events, s3, phases=(*phases, 'a1', 'a2', 'a3', 'b1'),
-        binary=inputs['tools']['scapd'], configuration_sha256=digest((directory / 'service-config.json').read_bytes()))
+        binary=inputs['tools']['ahadb-server'], configuration_sha256=digest((directory / 'service-config.json').read_bytes()))
     return {'status': 'PASSED', 'profile': inputs['profile'], 'http_posts': len(requests),
         'complete_responses': len(responses), 'held_responses': 4, 'reset_without_body': 1,
         'tenant_limit': 1, 'global_limit': 1, 'protected_controls': 1, 'business_sql_executions': 1,

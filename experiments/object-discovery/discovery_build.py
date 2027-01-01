@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = "scap-object-discovery"
+TARGET = "ahadb-object-discovery"
 MANIFEST = "experiments/object-discovery/Cargo.toml"
 COMMAND = ["cargo", "+1.90.0", "build", "--release", "--frozen", "--manifest-path",
            MANIFEST, "--message-format=json-render-diagnostics"]

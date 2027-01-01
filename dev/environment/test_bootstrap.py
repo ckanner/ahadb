@@ -212,6 +212,7 @@ class CommandTests(unittest.TestCase):
 
 class PreparationTests(unittest.TestCase):
     def execute(self, root, *, fail=None, bad_hash=False, drift=False, smoke_fail=False):
+        root = root.resolve()
         repo, native = checkout(root); prefix = root/'env'
         commands = FakeCommands(prefix, fail, bad_hash, repo/'Cargo.lock' if drift else None)
         with mock.patch.object(b.platform,'system',return_value='Linux'), \
@@ -301,18 +302,23 @@ class PreparationTests(unittest.TestCase):
                 with self.assertRaises(b.Blocked): b.check_ready(repo,prefix)
     def test_ready_is_not_published_if_env_script_creation_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); repo, native = checkout(root); prefix = root/'env'
+            root = Path(tmp).resolve(); repo, native = checkout(root); prefix = root/'env'
             commands = FakeCommands(prefix)
             original = Path.write_text
             def write(path, *args, **kwargs):
                 if path == prefix/'env.sh':
                     raise OSError('injected env.sh failure')
                 return original(path, *args, **kwargs)
-            with mock.patch.object(b.shutil, 'which', return_value='present'), \
+            # Reach the env.sh fault even on non-x86 development machines.
+            # The unsupported-host tests above exercise the real admission guard.
+            with mock.patch.object(b.platform, 'system', return_value='Linux'), \
+                 mock.patch.object(b.platform, 'machine', return_value='x86_64'), \
+                 mock.patch.object(b.shutil, 'which', return_value='present'), \
                  mock.patch.object(b, 'extract_weed'), \
                  mock.patch.object(b, 'extract_node', side_effect=fake_node_install), \
                  mock.patch.object(b, 'smoke', return_value={'scope': 'mock only'}), \
-                 mock.patch.object(Path, 'write_text', write), self.assertRaises(OSError):
+                 mock.patch.object(Path, 'write_text', write), \
+                 self.assertRaisesRegex(OSError, 'injected env.sh failure'):
                 b.prepare(repo, prefix, native, commands)
             self.assertFalse((prefix/'READY.json').exists())
             self.assertEqual(json.loads((prefix/'BLOCKED.json').read_text())['status'], 'blocked')

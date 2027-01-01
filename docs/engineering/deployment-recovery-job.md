@@ -4,7 +4,7 @@
 
 ## 产品路径
 
-`catalogue::RecoveryJob` 在正式 `scap-object` crate 中协调恢复。输入只有 Objects、Listings、可信 deployment capability、可信 `TenantReaders` 身份映射、运行选项、总预算和绝对 deadline；没有已知名称、Scope、对象键或数据库数量参数。实验只装配这一正式路径。
+`catalogue::RecoveryJob` 在正式 `ahadb-object` crate 中协调恢复。输入只有 Objects、Listings、可信 deployment capability、可信 `TenantReaders` 身份映射、运行选项、总预算和绝对 deadline；没有已知名称、Scope、对象键或数据库数量参数。实验只装配这一正式路径。
 
 作业从 deployment 根开始调用 `RecoveryInventory`。每次 `step` 最多分类一个候选；只有永久物理 HEAD 触发数据恢复，因此历史 Name/Create/Control/Proof 不会造成同一槽重复物化。内部状态只有固定深度 inventory 前沿、一个可空 pending Scope、累计计数和 deadline，不收集全部署 Scope 集合。
 

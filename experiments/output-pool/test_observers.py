@@ -27,7 +27,7 @@ controls = load('scap_output_test_controls', 'controls.py')
 
 
 def startup_fixture():
-    binary = {'path': '/frozen/scapd', 'sha256': 'a' * 64}
+    binary = {'path': '/frozen/ahadb-server', 'sha256': 'a' * 64}
     child = {'pid': 101, 'pid_source': 'owned_Popen_child', 'spawn_monotonic_ns': 50}
     events = [
         {'event': 'service_started', 'monotonic_ns': 60, 'spawn_requested_ns': 10,

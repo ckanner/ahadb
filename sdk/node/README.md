@@ -1,6 +1,6 @@
-# Node.js S3 原生 HTTP SDK
+# ahadb Node.js SDK（`@ahadb/node`）
 
-这个无第三方运行时依赖的 ESM 客户端连接新的 `scap-service`。`Client` 使用 `POST /v1`，`CatalogueClient` 使用 `POST /v1/catalogue`。它复用 [node-codec](../node-codec/README.md) 的精确 SQL 指纹及结果编解码，保留 u64 身份、i64 整数、负零、Unicode 和 BLOB；没有引入旧 Raft 协议。包目前标记 `private`，从仓库使用，尚未发布到 npm。
+这个无第三方运行时依赖的 ESM 客户端连接新的 `ahadb-service`。`Client` 使用 `POST /v1`，`CatalogueClient` 使用 `POST /v1/catalogue`。它复用 [node-codec](../node-codec/README.md) 的精确 SQL 指纹及结果编解码，保留 u64 身份、i64 整数、负零、Unicode 和 BLOB；没有引入旧 Raft 协议。包目前标记 `private`，从仓库使用，尚未发布到 npm。
 
 原 `Client`、`CatalogueClient`、`DiscoveryClient` 的每次方法调用最多发出一个 HTTP 请求。可选 `RoutedClient` 先读取 fresh status，再派发至当前 owner，仍最多发送一个业务 SQL 请求。`OwnerPlanClient` 逐次执行持久 owner 计划，支持 prepare 响应丢失后的原输入查证；旧 `OwnerClient` 保留 HEAD8 之前的显式 takeover 与 activation 流程。SDK 不自动重跑 SQL、不换 request ID、不重新取得 epoch，也不跟随重定向。HTTP 超时或 Abort 只能结束客户端等待，服务端可能已经提交或仍在执行。
 
@@ -20,7 +20,7 @@ import { Client, UnknownError, CommittedResultError } from './sdk/node/src/clien
 
 const db = new Client({
   endpoint: 'http://127.0.0.1:8080/v1',
-  token: process.env.SCAP_TOKEN,
+  token: process.env.AHADB_TOKEN,
   principal: '7',
   scope: {
     deployment: '1', tenant: '2', database: '3',
@@ -95,7 +95,7 @@ ID 必须在一个数据库的同一请求世代中唯一，所有主体共享�
 
 ## 显式保留快照（HEAD9 S1 候选）
 
-快照捕获当前已提交的数据根，不复制请求历史，不提供任意墙上时间的PITR。字段、权限和生命周期见[接口合同](../../crates/scap-service/docs/snapshots.md)。新Scope恢复仍属于后续S2。
+快照捕获当前已提交的数据根，不复制请求历史，不提供任意墙上时间的PITR。字段、权限和生命周期见[接口合同](../../crates/ahadb-service/docs/snapshots.md)。新Scope恢复仍属于后续S2。
 
 ```javascript
 const current = await db.status();
@@ -173,7 +173,7 @@ if (page.status.storage.sweep !== null) {
 
 服务默认不授予 GC，需配置与普通读写身份分离的固定 namespace 凭据。当前没有 retained
 snapshot/持久 reader pin；未退休 Deleted 的最后 active 代仍受保护。完整 HTTP 字段、
-32 项预算、重启/UNKNOWN 处理及部署约束见[服务文档](../../crates/scap-service/docs/reclamation.md)。
+32 项预算、重启/UNKNOWN 处理及部署约束见[服务文档](../../crates/ahadb-service/docs/reclamation.md)。
 
 ## 删除后的显式存储退休
 
@@ -239,7 +239,7 @@ const routes = [
 ];
 const routed = new RoutedClient({
   bootstrapEndpoint: 'https://worker-a.example/v1', routes,
-  token: process.env.SCAP_TOKEN, principal: '7', scope,
+  token: process.env.AHADB_TOKEN, principal: '7', scope,
 });
 const current = await routed.status();
 const request = routed.prepare([
@@ -301,7 +301,7 @@ const ownerV2 = new OwnerPlanClient({
     { workerInstance: '1001', endpoint: 'https://worker-a.example/v1' },
     { workerInstance: '1002', endpoint: 'https://worker-b.example/v1' },
   ],
-  token: process.env.SCAP_ADMIN_TOKEN,
+  token: process.env.AHADB_ADMIN_TOKEN,
   principal: '7', scope: db.scope,
 });
 const before = await db.status();
@@ -398,7 +398,7 @@ import { OwnerClient, OwnerReconcileError } from './sdk/node/src/client.js';
 
 const owner = new OwnerClient({
   bootstrapEndpoint: 'https://worker-a.example/v1', routes,
-  token: process.env.SCAP_ADMIN_TOKEN, principal: '9', scope,
+  token: process.env.AHADB_ADMIN_TOKEN, principal: '9', scope,
 });
 const observed = await owner.observe();
 const intent = owner.prepareTakeover(observed, {
@@ -478,7 +478,7 @@ import { CatalogueClient, UnknownError } from './sdk/node/src/client.js';
 
 const names = new CatalogueClient({
   endpoint: 'http://127.0.0.1:8080/v1/catalogue',
-  token: process.env.SCAP_TOKEN,
+  token: process.env.AHADB_TOKEN,
   deployment: '1', tenant: '2', principal: '7',
 });
 
@@ -575,7 +575,7 @@ prepare/inspect/abort 是普通 catalogue 调用；resume 使用 recovery header
 名称。已经 Bound 时返回 cannot_abort_bound，需使用正常具名删除。源 snapshot 释放、
 权限撤销和取消屏障由服务端重新验证；客户端保存的 metadata 不授予恢复权限。
 
-完整配置、资源与错误语义见[服务 S2 合同](../../crates/scap-service/docs/restore.md)。
+完整配置、资源与错误语义见[服务 S2 合同](../../crates/ahadb-service/docs/restore.md)。
 这不是任意时间 PITR、metadata-only clone 或按需读页。
 
 ## 原始结果和回执校验
@@ -620,11 +620,11 @@ canonical policy 合计 64 KiB；全局 8 个 tick、每 tenant 4 个、1 个恢
 
 部署时使用[示例配置](examples/controller.json)，填入真实完整 Scope、专用 READ+ADMIN
 principal、受信 metadata 入口和从未复用的 worker incarnation。rank 固定且严格递增；
-自动 takeover 只向较高 rank 推进。凭据通过示例中的 `SCAP_OWNER_CONTROLLER_TOKEN`
+自动 takeover 只向较高 rank 推进。凭据通过示例中的 `AHADB_OWNER_CONTROLLER_TOKEN`
 环境变量提供，不写入 JSON。配置和 worker 表在整个进程生命周期内不变。
 
 ```bash
-# 从可信 Secret/环境提供 SCAP_OWNER_CONTROLLER_TOKEN 后运行。
+# 从可信 Secret/环境提供 AHADB_OWNER_CONTROLLER_TOKEN 后运行。
 node sdk/node/bin/owner-controller.mjs /absolute/path/controller.json
 ```
 

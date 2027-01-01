@@ -4,7 +4,7 @@
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
-use scap_object_store::{GcS3, S3Config, MAX_DELETE_BATCH, MAX_GC_RESPONSE_BYTES};
+use ahadb_object_store::{GcS3, S3Config, MAX_DELETE_BATCH, MAX_GC_RESPONSE_BYTES};
 use serde::Deserialize;
 use serde_json::{json, Value};
 

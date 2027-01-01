@@ -62,7 +62,7 @@ OwnerClient.probe(workerInstance: Decimal, options?: CallOptions): Promise<Datab
 
 | 范围 | 文件与改动 |
 | --- | --- |
-| Rust 生产 | `crates/scap-service/src/wire.rs`：Status 可选 guard、纳入 `expected_worker`；`engine.rs`：Status 匹配改成 `{ .. }`，复用原 guard 顺序 |
+| Rust 生产 | `crates/ahadb-service/src/wire.rs`：Status 可选 guard、纳入 `expected_worker`；`engine.rs`：Status 匹配改成 `{ .. }`，复用原 guard 顺序 |
 | Node 生产 | `sdk/node/src/client.js`：guardedStatus；`owner.js`：受信 route probe；`client.d.ts`：两方法声明 |
 | Rust 单位 | `wire/tests.rs`：absent/null/0/非规范；`engine/tests.rs`：正确/错误 worker、认证先行、错误 guard 零 S3/cache；既有 Status literal 的兼容修改见下 |
 | 既有 literal | `daemon/tests.rs`、`http/intake_tests.rs`、`scheduler/tests.rs` 增加 `expected_worker_instance: None`；resource-limits 已使用 `{ .. }` 匹配，无需修改；不改夹具预算或行为 |
@@ -297,7 +297,7 @@ HEAD 保存有界 plan identity/hash、单调 plan/phase identity、`claimed` / 
 
 生产需要新格式/最大 HEAD 编码证明、全部构造器与 admission gates、current authority/worker/phase 验证、完整恢复/最终 barrier、错误与 SDK 映射、资源上限及真实网络门禁。它应采用新的 API 类型与明确版本，不能作为 V1 journal controller 的小修补发布。
 
-可落地的边界是新 `crates/scap-object/src/owner_plan.rs` 中的封闭 planner/resume/abort；`format.rs` 与 `head_publication.rs` 定义严格 HEAD plan 状态和合法 delta；`lib.rs` 及 catalogue 的所有 HEAD 构造路径处理 pending/terminal 计划。service 的 wire/engine/scheduler/http 接入新的只读控制与恢复步骤；Node 新 `owner_plan.js`/wire/types 提供新 API。另建独立 owner-plan 模型、真实网络夹具和 oracle。原 OwnerClient 文件只记录与新 API 的区别，不放宽其派发权。
+可落地的边界是新 `crates/ahadb-object/src/owner_plan.rs` 中的封闭 planner/resume/abort；`format.rs` 与 `head_publication.rs` 定义严格 HEAD plan 状态和合法 delta；`lib.rs` 及 catalogue 的所有 HEAD 构造路径处理 pending/terminal 计划。service 的 wire/engine/scheduler/http 接入新的只读控制与恢复步骤；Node 新 `owner_plan.js`/wire/types 提供新 API。另建独立 owner-plan 模型、真实网络夹具和 oracle。原 OwnerClient 文件只记录与新 API 的区别，不放宽其派发权。
 
 这片不自动接受 storage generation/pin/freeze 等状态。将来与 N3 协议组合时，owner-plan admission、abort 和 activation 仍要服从该版本的完整存储准入合同，不能从这个独立 owner 设计推导组合安全。
 

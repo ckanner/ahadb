@@ -10,7 +10,7 @@
 
 ## 决定
 
-在正式 `scap-object` 内增加 `catalogue`，复用相同的 exact GET、原 ETag CAS、期限和严格对象校验。它可以使用 crate 私有的 HEAD 读取与发布原语；外部调用方不能提交“已完成绑定”或“已取消”的可信证明。实验只装配这些正式 API。
+在正式 `ahadb-object` 内增加 `catalogue`，复用相同的 exact GET、原 ETag CAS、期限和严格对象校验。它可以使用 crate 私有的 HEAD 读取与发布原语；外部调用方不能提交“已完成绑定”或“已取消”的可信证明。实验只装配这些正式 API。
 
 名称采用 1–128 字节 UTF-8，拒绝控制字符，区分大小写，不做 trim 或 Unicode 归一化。`CreateDescriptor` 以 deployment、tenant、creator 和 create operation 唯一定位，冻结名称、派生 Scope、原创建选项及首次生效的配额/留存。相同 operation 更换输入返回冲突，不另外分配身份。
 
@@ -68,4 +68,4 @@ Node `CatalogueClient` 使用单独 endpoint 和明确的 deployment/tenant/prin
 
 这次交付的目标是精确名称及固定操作身份的持久目录。**全目录发现/分页、自动 owner 路由、完整冷热隔离和预定义负载活性仍是 N2 退出条件。** 已知名称列表不能证明完整 inventory。GC、pin、PITR、长期成本收敛、AWS Standard 和生产 SLO 仍分别验收；本 ADR 不开放 bucket TTL 或物理 GC。
 
-实现入口：[目录核心](../../crates/scap-object/src/catalogue/mod.rs)、[服务装配](../../crates/scap-service/src/catalogue.rs)、[SDK](../../sdk/node/src/catalogue.js)、[真实切点矩阵](../../experiments/object-network/catalogue-matrix.md)。
+实现入口：[目录核心](../../crates/ahadb-object/src/catalogue/mod.rs)、[服务装配](../../crates/ahadb-service/src/catalogue.rs)、[SDK](../../sdk/node/src/catalogue.js)、[真实切点矩阵](../../experiments/object-network/catalogue-matrix.md)。

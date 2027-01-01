@@ -61,10 +61,10 @@ def release_artifacts(events, target):
                   and event.get("executable") is not None]
     assert len(executable) == 1, "missing or ambiguous release executable artifact"
     artifact = executable[0]
-    assert (artifact.get("target", {}).get("name") == "scap-object-network"
+    assert (artifact.get("target", {}).get("name") == "ahadb-object-network"
             and artifact["target"].get("kind") == ["bin"]), "unexpected executable target"
     binary = Path(artifact["executable"]).resolve()
-    assert binary == target / "release" / "scap-object-network", "executable outside the isolated release target"
+    assert binary == target / "release" / "ahadb-object-network", "executable outside the isolated release target"
     native = [event for event in events if event.get("reason") == "build-script-executed"
               and event.get("package_id", "").rsplit("#", 1)[-1].split("@", 1)[0] == "libsql-ffi"]
     assert len(native) == 1, "missing or duplicate native libSQL build record"

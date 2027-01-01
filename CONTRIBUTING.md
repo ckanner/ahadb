@@ -1,6 +1,6 @@
 # 开发与审查
 
-先阅读 [AGENTS](AGENTS.md)、[新架构方案](docs/architecture/object-storage-native-proposal.md)和[运行时格式](docs/engineering/object-runtime.md)。当前工作区只保留对象原生实现，不修复旧运行时兼容链路。
+先阅读 [AGENTS](AGENTS.md)、[ahadb 文档入口](docs/README.md)、[已实现对象协议](docs/architecture/object-storage-native-proposal.md)和[运行时格式](docs/engineering/object-runtime.md)。当前工作区只保留对象原生实现，不修复旧运行时兼容链路。
 
 在独立分支/工作区开发；公开接口变更与文档、机器合同、单位及实际故障验收一起交付。第一方源文件逐文件要求 100% 单元行、函数、region、分支覆盖，不使用 coverage exclusion。
 

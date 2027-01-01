@@ -127,7 +127,7 @@ def mutate(directory, case):
         ledger(directory / 's3.jsonl', edit)
     elif case == 'wrong_binary':
         value = json.loads((directory / 'inputs.json').read_bytes())
-        value['tools']['scapd']['sha256'] = 'f' * 64
+        value['tools']['ahadb-server']['sha256'] = 'f' * 64
         save(directory / 'inputs.json', value)
     elif case == 'wrong_owned_process':
         ledger(directory / 'resources.jsonl', lambda values: values[0]['identity'].update(start_ticks=1))

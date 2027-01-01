@@ -10,13 +10,13 @@ HEAD6 已有 live database 压缩、放弃 target 的永久退休和可重启 GC
 
 | 现有合同 | 源码与含义 |
 | --- | --- |
-| 新 lookup、status、SQL 在 Deleted 后不可进入 | [`Database::authorize`](../../crates/scap-object/src/lib.rs) 先拒绝 Deleted/Provisioning，再检查权限；`lookup` 在创建数据 context 前调用它。因此当前合同没有“删除后仍可新查 retained Result”的承诺。 |
-| 直接删除与具名删除入口不同 | `Database::set_lifecycle` 禁止给 `creation.is_some()` 的 HEAD 直接设置 Deleted；具名删除必须经过 [`Catalogue::delete`](../../crates/scap-object/src/catalogue/control.rs)。直接删除目前不强制清除历史 `active` 标志，但新请求仍由 Deleted 拒绝。 |
-| 最后 A 尚未退休 | [`Storage::retired`](../../crates/scap-object/src/storage.rs) 仅接受 `1 <= g <= M && g != A && g != current_target`。[`maintenance_base`](../../crates/scap-object/src/reclamation.rs) 还要求 Ready，所以目前不能给 Deleted HEAD 安装 GC checkpoint。 |
+| 新 lookup、status、SQL 在 Deleted 后不可进入 | [`Database::authorize`](../../crates/ahadb-object/src/lib.rs) 先拒绝 Deleted/Provisioning，再检查权限；`lookup` 在创建数据 context 前调用它。因此当前合同没有“删除后仍可新查 retained Result”的承诺。 |
+| 直接删除与具名删除入口不同 | `Database::set_lifecycle` 禁止给 `creation.is_some()` 的 HEAD 直接设置 Deleted；具名删除必须经过 [`Catalogue::delete`](../../crates/ahadb-object/src/catalogue/control.rs)。直接删除目前不强制清除历史 `active` 标志，但新请求仍由 Deleted 拒绝。 |
+| 最后 A 尚未退休 | [`Storage::retired`](../../crates/ahadb-object/src/storage.rs) 仅接受 `1 <= g <= M && g != A && g != current_target`。[`maintenance_base`](../../crates/ahadb-object/src/reclamation.rs) 还要求 Ready，所以目前不能给 Deleted HEAD 安装 GC checkpoint。 |
 | 名称释放依赖真实删除记录 | `Catalogue::delete` 在新 admission 或旧 operation 重入时都检查当前 ADMIN；若 HEAD 已引用删除 mark，先 `delete_source` 核对已存在的原 control，不能用调用者字段重新创建一个缺失 control。 |
-| 取消证明绑定原业务 transition | [`Catalogue::barrier`](../../crates/scap-object/src/catalogue/mod.rs) 对 `OwnDeleted` 要求 `head.transition == proof.transition`；`Head::validate_named` 还要求正常删除的 `expected_head_revision + 1 == revision`。 |
-| HEAD 位置永久占用 | [`head_key`](../../crates/scap-object/src/format.rs) 由 deployment/tenant/database 定位，完整逻辑 Scope 另含 incarnation/generation。删除 HEAD 会重新开放 Absent 创建条件；不能把它当 payload 清理。 |
-| 目录可以只靠元数据恢复 | `Catalogue::view`、`deleted`、`barrier`、`tombstone_view` 与 [`recovery_job`](../../crates/scap-object/src/catalogue/recovery_job.rs) 对 Deleted 的分类不需要重新物化 SQLite 数据根。 |
+| 取消证明绑定原业务 transition | [`Catalogue::barrier`](../../crates/ahadb-object/src/catalogue/mod.rs) 对 `OwnDeleted` 要求 `head.transition == proof.transition`；`Head::validate_named` 还要求正常删除的 `expected_head_revision + 1 == revision`。 |
+| HEAD 位置永久占用 | [`head_key`](../../crates/ahadb-object/src/format.rs) 由 deployment/tenant/database 定位，完整逻辑 Scope 另含 incarnation/generation。删除 HEAD 会重新开放 Absent 创建条件；不能把它当 payload 清理。 |
+| 目录可以只靠元数据恢复 | `Catalogue::view`、`deleted`、`barrier`、`tombstone_view` 与 [`recovery_job`](../../crates/ahadb-object/src/catalogue/recovery_job.rs) 对 Deleted 的分类不需要重新物化 SQLite 数据根。 |
 
 在当前封闭 mutator 集合中，Deleted 已不可逆；不能声称“只要直接删 A 就一定存在一个当前可执行的复活路径”。但当前格式仍把 A 定义为受保护的数据 namespace，没有显式解除根依赖的状态，也没有允许这种清扫的验证器。必须新增一个可识别、不可撤销的协议边界，才能使旧 context 的失败分类、checkpoint 验证器、目录恢复和所有消费者达成一致。
 
@@ -92,7 +92,7 @@ Catalogue::storage_status(caller, &Creation, deadline)
     -> Result<Head, CatalogueError>;
 ```
 
-直接入口要求 `creation == None && deletion == None`。具名入口必须由 [`catalogue/terminal.rs`](../../crates/scap-object/src/catalogue/terminal.rs) 构造私有 `VerifiedDeletionSource`，随后把该次 exact HEAD snapshot 交给私有 `retire_named_storage/retire_deleted` 技术候选构造；它不能调用一个只检查 lifecycle 的公共通用退役函数。`publish_technical` 再限制终态之后只有 serial 与 sweep 可变，最终仍由持有原 ETag 的 `PreparedHead` 一次发布。
+直接入口要求 `creation == None && deletion == None`。具名入口必须由 [`catalogue/terminal.rs`](../../crates/ahadb-object/src/catalogue/terminal.rs) 构造私有 `VerifiedDeletionSource`，随后把该次 exact HEAD snapshot 交给私有 `retire_named_storage/retire_deleted` 技术候选构造；它不能调用一个只检查 lifecycle 的公共通用退役函数。`publish_technical` 再限制终态之后只有 serial 与 sweep 可变，最终仍由持有原 ETag 的 `PreparedHead` 一次发布。
 
 `storage_status` 是专门的 Deleted 管理元数据观察，要求当前 ADMIN；直接与具名路径分别执行自己的身份/来源检查，不能替代普通 status/lookup，也不授予可执行 Snapshot。service 复用现有状态投影，增加必填 `storage.terminal: null | {serial}`；这是 API 的归一字段，不表示真实 HEAD6 wire 允许 `terminal:null`。直接 HTTP action 为 `storage_status/retire_storage`，具名 action 为 `named_storage_status/retire_named_storage`，避免 SDK transport 的全局 operation 分类冲突。两个客户端均可公开 `storageStatus/retireStorage` 方法。
 
@@ -126,7 +126,7 @@ seal 不等 Name Release，避免把目录进度引入物理安全条件；但�
 
 没有 ordinary read pins。terminal seal 与 HEAD6 的可中止读一致：已进入的旧读可以完成它已经完整、正确物化的原结果；若后续 raw 依赖因清扫失败，该执行前缀立即关闭，不换代继续读取，也不重放 SQL。
 
-[`ObjectContext::physical`](../../crates/scap-object/src/object_context.rs) 继续只允许一次原 backend/meter/deadline 的 exact HEAD 调查。完整 Scope、serial/A/M 单调性、同 serial 的 body/ETag 一致性、后继 serial 与原 ETag 的 fence 都必须核实。只有这次证明原 g 已退休，才返回 `SnapshotExpired`。调查 UNKNOWN、超预算、超时或仍为 HEAD6 protected A 时保留原故障；hash-valid 内容语义坏、native InvalidImage 和 authority 矛盾仍进入全局 latch，不能用 terminal 转成正常过期。
+[`ObjectContext::physical`](../../crates/ahadb-object/src/object_context.rs) 继续只允许一次原 backend/meter/deadline 的 exact HEAD 调查。完整 Scope、serial/A/M 单调性、同 serial 的 body/ETag 一致性、后继 serial 与原 ETag 的 fence 都必须核实。只有这次证明原 g 已退休，才返回 `SnapshotExpired`。调查 UNKNOWN、超预算、超时或仍为 HEAD6 protected A 时保留原故障；hash-valid 内容语义坏、native InvalidImage 和 authority 矛盾仍进入全局 latch，不能用 terminal 转成正常过期。
 
 旧 context 必须从非 terminal 的 HEAD6 入场，因此新鲜 HEAD7 的 `terminal.serial` 还必须严格大于原 `basis.head_serial`。例如原 HEAD6 revision=2、serial=100、A=M=1，随后调查得到 HEAD7 serial=102、terminal.serial=3：该 HEAD 单独满足 `revision < terminal.serial`，但结合原 context 就是一个不可能历史。它意味着终态之后曾出现新的 HEAD6 authority，必须全局隔离，不能正常 expiry。物理失败调查仍返回原 raw 错误；若原失败是 Missing，对外保持 MISSING，同时该谱系进入全局隔离。静态 HEAD7 格式矛盾则由普通解码直接返回 CORRUPT。
 
@@ -194,8 +194,8 @@ ETag 不必是每次重新写入都不同的 payload 版本号。同 bytes 重�
 
 | 批次 | 拟修改文件 / 责任 | 完成条件 |
 | --- | --- | --- |
-| 核心格式与候选 | `crates/scap-object/src/{format.rs,storage.rs,head_publication.rs,object_context.rs,reclamation.rs,lib.rs}` | 严格 V6/V7 wire、私有 terminal candidate、payload context 拒绝终态、新退休谓词、live/terminal 健康域、原 receipt/expiry 语义全部贯通。 |
-| 真实目录组合 | `crates/scap-object/src/catalogue/{mod.rs,control.rs,inspect.rs,recovery_job.rs,types.rs}` 及相关 discovery 消费者 | own 删除来源、proof-before-HEAD / Name 双读、原意图重入；terminal sweep 不阻止纯元数据 Release/Done；ForeignOccupied 不获清扫权。 |
+| 核心格式与候选 | `crates/ahadb-object/src/{format.rs,storage.rs,head_publication.rs,object_context.rs,reclamation.rs,lib.rs}` | 严格 V6/V7 wire、私有 terminal candidate、payload context 拒绝终态、新退休谓词、live/terminal 健康域、原 receipt/expiry 语义全部贯通。 |
+| 真实目录组合 | `crates/ahadb-object/src/catalogue/{mod.rs,control.rs,inspect.rs,recovery_job.rs,types.rs}` 及相关 discovery 消费者 | own 删除来源、proof-before-HEAD / Name 双读、原意图重入；terminal sweep 不阻止纯元数据 Release/Done；ForeignOccupied 不获清扫权。 |
 | service 与 SDK | 现有 service control/recovery admission、status/wire 与 `sdk/node` 对应 decode/client/types | 专门的 terminal 管理观察与一次 POST；不自动重试旧操作；不暴露 ETag/key；已删除普通调用仍是 Lifecycle。 |
 | 真实验收 | 新的 terminal runtime fixture，与冻结 HEAD6 fixture 分开 | 正式 binary、native SQLite、签名 HTTP/S3、真实进程退出、原始独立 history oracle 与定向负控。 |
 

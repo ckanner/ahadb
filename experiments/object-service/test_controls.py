@@ -75,7 +75,7 @@ class CliPreflightControls(unittest.TestCase):
             marker = directory / "unexpected-child"
             # Even a regressed guard cannot start a real tool or backend. Any
             # invocation is observable and makes the negative control fail.
-            for name in ("cargo", "rustc", "git", "node", "weed", "scapd"):
+            for name in ("cargo", "rustc", "git", "node", "weed", "ahadb-server"):
                 executable = executable_directory / name
                 executable.write_text(
                     '#!/bin/sh\nprintf "unexpected child\\n" >> "$SCAP_CONTROL_MARKER"\nexit 97\n'
@@ -89,7 +89,7 @@ class CliPreflightControls(unittest.TestCase):
             if script == "build.py":
                 arguments += ["--target-dir", str(directory / "target")]
             else:
-                arguments += ["--server", str(executable_directory / "scapd"),
+                arguments += ["--server", str(executable_directory / "ahadb-server"),
                               "--weed", str(executable_directory / "weed"),
                               "--node", str(executable_directory / "node")]
                 if script == "catalogue_contract.py":
@@ -137,7 +137,7 @@ class BuildReceiptControls(unittest.TestCase):
         self.source = self.directory / "source"
         self.source.mkdir()
         self.paths = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-                      "crates/scap-service/Cargo.toml", "crates/scap-service/src/main.rs", "crates/scap-sqlite/src/lib.rs",
+                      "crates/ahadb-service/Cargo.toml", "crates/ahadb-service/src/main.rs", "crates/ahadb-sqlite/src/lib.rs",
                       "sdk/node/src/client.js", "sdk/node/src/client.d.ts", "sdk/node/package.json",
                       "sdk/node-codec/src/codec.js", "experiments/object-service/probe.mjs",
                       "experiments/object-service/run.py", "experiments/object-network/run.py")
@@ -146,7 +146,7 @@ class BuildReceiptControls(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("original source bytes\n")
         self.target = self.directory / "target"
-        self.binary = self.target / "release" / "scapd"
+        self.binary = self.target / "release" / "ahadb-server"
         self.binary.parent.mkdir(parents=True)
         self.binary.write_bytes(b"original executable bytes")
         self.native = self.target / "release" / "build" / "libsql-ffi-fixture" / "out"
@@ -158,8 +158,8 @@ class BuildReceiptControls(unittest.TestCase):
         self.addCleanup(self.root_patch.stop)
         self.value = {"schema": 1, "status": "passed", "profile": "release",
                       "inputs": BUILD.inputs(), "node": "v22.16.0",
-                      "command":["cargo","+1.90.0","build","--release","--locked","-p","scap-service",
-                                 "--bin","scapd","--message-format=json-render-diagnostics"],
+                      "command":["cargo","+1.90.0","build","--release","--locked","-p","ahadb-service",
+                                 "--bin","ahadb-server","--message-format=json-render-diagnostics"],
                       "source_commit":"f"*40,"exit_code":0,
                       "source_root":str(self.source),
                       "rustc":"rustc 1.90.0 (1159e78c4 2025-09-14)\nrelease: 1.90.0\n",
@@ -167,8 +167,8 @@ class BuildReceiptControls(unittest.TestCase):
                       "native_archives": {str(self.archive): BUILD.digest(self.archive)}}
         self.events=[{"reason":"build-script-executed","package_id":"registry+fixture#libsql-ffi@0.10.0","out_dir":str(self.native),
                       "linked_libs":["static=libsql"],"linked_paths":["native="+str(self.native)]},
-                     {"reason":"compiler-artifact","target":{"name":"scapd","kind":["bin"],"src_path":str(self.source/"crates/scap-service/src/main.rs")},
-                      "manifest_path":str(self.source/"crates/scap-service/Cargo.toml"),"executable":str(self.binary),"filenames":[str(self.binary)],
+                     {"reason":"compiler-artifact","target":{"name":"ahadb-server","kind":["bin"],"src_path":str(self.source/"crates/ahadb-service/src/main.rs")},
+                      "manifest_path":str(self.source/"crates/ahadb-service/Cargo.toml"),"executable":str(self.binary),"filenames":[str(self.binary)],
                       "profile":{"opt_level":"3","debuginfo":0,"debug_assertions":False,"overflow_checks":False,"test":False}},
                      {"reason":"build-finished","success":True}]
         (self.directory/"cargo.stdout.jsonl").write_text("".join(json.dumps(event)+"\n" for event in self.events))
@@ -205,7 +205,7 @@ class BuildReceiptControls(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "source changed"):
             BUILD.verify(self.record, self.binary)
         path.unlink()
-        (self.source / "crates/scap-service/src/main.rs").unlink()
+        (self.source / "crates/ahadb-service/src/main.rs").unlink()
         with self.assertRaisesRegex(AssertionError, "source changed"):
             BUILD.verify(self.record, self.binary)
 

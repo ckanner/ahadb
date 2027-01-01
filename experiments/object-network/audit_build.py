@@ -94,15 +94,15 @@ def receipt(directory, required=True, *, profile, require_artifacts=True, source
             "invalid frozen release build receipt")
     require(type(value.get("exit_code")) is int and value["exit_code"]==0,"original Cargo process did not exit successfully")
     if profile=="service":
-        target_name="scapd"
-        target_manifest="crates/scap-service/Cargo.toml"
-        command=["cargo","+1.90.0","build","--release","--locked","-p","scap-service",
-                 "--bin","scapd","--message-format=json-render-diagnostics"]
+        target_name="ahadb-server"
+        target_manifest="crates/ahadb-service/Cargo.toml"
+        command=["cargo","+1.90.0","build","--release","--locked","-p","ahadb-service",
+                 "--bin","ahadb-server","--message-format=json-render-diagnostics"]
         require(value.get("node")=="v22.16.0","wrong original Node runtime")
         rustc=value["rustc"]
         log_keys=("cargo.stdout.jsonl_sha256","cargo.stderr.log_sha256")
     else:
-        target_name="scap-object-network"
+        target_name="ahadb-object-network"
         target_manifest="experiments/object-network/Cargo.toml"
         command=["cargo","+1.90.0","build","--release","--locked","--manifest-path",
                  target_manifest,"--message-format=json-render-diagnostics"]
