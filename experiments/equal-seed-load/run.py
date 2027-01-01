@@ -70,15 +70,14 @@ class Backend(network.Backend):
         raise TimeoutError('backend startup deadline')
 
     def stop_owned(self, cell):
-        for process in self.processes:
-            resources.signal_owned(process, signal.SIGKILL)
+        sent = {process.pid: resources.signal_owned(process, signal.SIGKILL) for process in self.processes}
         observed = []
         for (name, _), process in zip(self.commands, self.processes):
             status, usage = cell.monitor.wait(process, 8, check=False)
             observed.append({'role': name, **self.process_metadata[process.pid],
-                             'wait_status': status, 'kernel_usage': usage})
+                             'signal_sent': sent[process.pid], 'wait_status': status, 'kernel_usage': usage})
         self.processes = []
-        if any(row['wait_status'] != -signal.SIGKILL for row in observed):
+        if any(not row['signal_sent'] or row['wait_status'] != -signal.SIGKILL for row in observed):
             raise RuntimeError({'backend_premature_exit': observed})
         return observed
 
@@ -309,7 +308,11 @@ class Cell:
         if self.backend is not None:
             try:
                 self.events.emit('backend_final_allocation', observed=observer.tree(self.private / 'backend'))
-                self.events.emit('backend_stopped', processes=self.backend.stop_owned(self))
+                if self.finished and not errors:
+                    processes = self.monitor.retire_backend(lambda: self.backend.stop_owned(self))
+                else:
+                    processes = self.backend.stop_owned(self)
+                self.events.emit('backend_stopped', processes=processes)
             except BaseException as error:
                 errors.append(repr(error))
         try:

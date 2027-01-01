@@ -467,6 +467,40 @@ def owned_inventory(events):
     return starts, ends
 
 
+def backend_shutdown(events, samples, original):
+    """Link the last live tick to four controlled SIGKILL/wait4 receipts."""
+    def event(name):
+        return one([row for row in events if row['event'] == name], 'backend-shutdown-markers')
+    begin, signals, end = (event('backend_shutdown_' + key) for key in ('started', 'signals', 'completed'))
+    stopped = event('backend_stopped')
+    reaped = [row for row in events if row['event'] == 'envelope_process_reaped' and row['role'] == 'backend']
+    need(len(original) == len(reaped) == len(stopped['processes']) == 4, 'backend-shutdown-denominator')
+    need(type(begin['version']) is int and begin['version'] == 1
+         and type(begin['budget_ns']) is int and begin['budget_ns'] == 1_000_000_000,
+         'backend-shutdown-version')
+    final = samples[-1]
+    same([begin['sample'], signals['sample'], end['sample'], final['sample']], [len(samples)] * 4,
+         'backend-shutdown-sample')
+    order = [event('proxy_stopped'), event('backend_final_allocation'), begin, signals, *reaped, end, stopped]
+    need(all(moment(left) < moment(right) and left['sequence'] < right['sequence']
+             for left, right in zip(order, order[1:]))
+         and moment(begin) < moment(final) <= final['locked_ns'] <= final['completed_ns'] < moment(signals)
+         and moment(end) - moment(begin) <= begin['budget_ns'], 'backend-shutdown-clock')
+    live = [process for process in final['processes'] if process['role'] != 'observer']
+    need(final['phase'] == 'verify' and len(live) == 4 and all(
+        p['role'] == 'backend' and p['state'] != 'Z' and 'metrics' in p for p in live), 'backend-shutdown-live')
+    same(signals['pids'], [row['pid'] for row in original], 'backend-shutdown-targets')
+    for child, sample, receipt, terminal in zip(original, live, reaped, stopped['processes']):
+        identity = {key: value for key, value in child.items() if key != 'role'}
+        same(sample['identity'], identity, 'backend-shutdown-identity')
+        same(receipt['identity'], identity, 'backend-shutdown-identity')
+        usage = receipt['usage']
+        need(receipt['status'] == -9 and usage['available'] is True and usage['source'] == 'kernel_wait4_owned_child'
+             and type(usage['maxrss_bytes']) is int and 0 < usage['maxrss_bytes'] <= spec.PROCESS_LIMITS['backend']['rss_bytes'],
+             'backend-shutdown-wait4')
+        same(terminal, {**child, 'signal_sent': True, 'wait_status': -9, 'kernel_usage': usage}, 'backend-shutdown-receipt')
+
+
 def resource_envelope(directory, events, samples, projections, inputs):
     need(not any(row['event'] in ('monitor_failed', 'owned_exit_probe_failed') for row in events),
          'resource-monitor-failure')
@@ -478,6 +512,7 @@ def resource_envelope(directory, events, samples, projections, inputs):
     original_nodes = [row for row in events if row['event'] == 'node_started']
     original_backend = one([row for row in events if row['event'] == 'backend_started'], 'owned-backend')['identities']
     need(len(original_nodes) == len(original_backend) == 4, 'resource-original-process-denominator')
+    backend_shutdown(events, samples, original_backend)
     bindings = [('service', original_service['identity']),
                 *(('node', row['identity']) for row in original_nodes),
                 *(('backend', {key: value for key, value in row.items() if key != 'role'}) for row in original_backend)]

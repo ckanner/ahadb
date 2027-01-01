@@ -20,6 +20,7 @@ resources = shared.resources
 EXIT_PROBE_READS = 8
 EXIT_PROBE_PAUSE_SECONDS = .001
 EXIT_PROBE_WINDOW_NS = 10_000_000
+BACKEND_SHUTDOWN_NS = 1_000_000_000
 
 
 def encoded(value):
@@ -344,6 +345,7 @@ class Monitor:
             self.count += 1
             self.bytes += size
             self.previous = started
+            return value
 
     def run(self):
         try:
@@ -352,17 +354,51 @@ class Monitor:
                 self.sample()
                 self.stop.wait(max(0, spec.BOUNDS['sample_interval_ms'] / 1000 - (time.monotonic() - begin)))
         except BaseException as error:
-            failure = error_evidence(error, {**self.sampling_context, 'phase': self.phase(), 'sample': self.count + 1})
-            self.errors.append(failure)
-            if isinstance(error, ExitProbeFailure):
-                try:
-                    self.events.emit('owned_exit_probe_failed', context=failure['context'], process=error.sample)
-                except BaseException as record_error:
-                    self.errors.append(error_evidence(record_error, {'operation': 'exit_probe_failure_record'}))
+            self.record_failure(error)
+
+    def record_failure(self, error):
+        failure = error_evidence(error, {**self.sampling_context, 'phase': self.phase(), 'sample': self.count + 1})
+        self.errors.append(failure)
+        if isinstance(error, ExitProbeFailure):
             try:
-                self.events.emit('monitor_failed', failure=failure)
+                self.events.emit('owned_exit_probe_failed', context=failure['context'], process=error.sample)
             except BaseException as record_error:
-                self.errors.append(error_evidence(record_error, {'operation': 'monitor_failure_record'}))
+                self.errors.append(error_evidence(record_error, {'operation': 'exit_probe_failure_record'}))
+        try:
+            self.events.emit('monitor_failed', failure=failure)
+        except BaseException as record_error:
+            self.errors.append(error_evidence(record_error, {'operation': 'monitor_failure_record'}))
+
+    def retire_backend(self, shutdown):
+        # Finish the in-flight tick *before* the synchronous one. Otherwise a
+        # queued tick could carry a start timestamp older than our final row.
+        self.stop.set()
+        self.thread.join(timeout=5)
+        with self.lock:
+            try:
+                if self.thread.is_alive():
+                    raise RuntimeError('resource monitor did not join')
+                self.check()
+                begin = self.events.emit('backend_shutdown_started', version=1, sample=self.count + 1,
+                                         budget_ns=BACKEND_SHUTDOWN_NS)
+                try:
+                    final = self.sample()
+                except BaseException as error:
+                    self.record_failure(error)
+                    raise
+                children = [row for row in final['processes'] if row['role'] != 'observer']
+                if len(children) != 4 or any(row['role'] != 'backend' or 'metrics' not in row for row in children):
+                    raise ValueError('backend not live at controlled shutdown')
+                self.events.emit('backend_shutdown_signals', sample=self.count,
+                                 pids=[row['identity']['pid'] for row in children])
+            finally:
+                # Never leave children running on a failed sample. Their wait4
+                # results cannot repair a prior monitor failure or missing Z.
+                result = shutdown()
+            end = self.events.emit('backend_shutdown_completed', sample=self.count)
+            if end['monotonic_ns'] - begin['monotonic_ns'] > BACKEND_SHUTDOWN_NS:
+                raise TimeoutError('backend shutdown evidence deadline')
+            return result
 
     def start(self):
         self.thread.start()
