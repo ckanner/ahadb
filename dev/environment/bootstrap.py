@@ -35,6 +35,12 @@ NODE_SHA256 = "f4cb75bb036f0d0eddf6b79d9596df1aaab9ddccd6a20bf489be5abe9467e84e"
 HOST = "x86_64-unknown-linux-gnu"
 SEAWEED_VERSION = "4.51"
 SEAWEED_SHA256 = "c03be37416a8ee672c77766e20b22a4e1430744c3af2668599a4b6eeaec14cee"
+# The independent native comparisons use a different compiler. In particular
+# both git sources of raft-engine have the same crate version and collide in
+# cargo vendor, even with --versioned-dirs. Keep their inputs in the inventory.
+PROBE_LOCKS = frozenset(f"experiments/{name}/Cargo.lock" for name in (
+    "raft-durability", "rocks-durability", "turso-boundary", "slate-readiness",
+))
 SKIP = {".git", "target", "vendor", "node_modules", ".venv", "__pycache__"}
 TOOLS = ("cc", "c++", "make", "cmake", "git", "curl", "python3", "tar", "xz")
 URLS = {
@@ -272,8 +278,10 @@ def prepare(repo, prefix, libclang, commands):
         state["npm_cli_sha256"] = sha(prefix / "node/bin/npm")
         vendor = ["cargo", "+" + RUST, "vendor", "--locked", "--versioned-dirs",
                   "--manifest-path", repo / "Cargo.toml"]
-        for name in before:
-            if name.endswith("/Cargo.lock"):
+        locks = [name for name in before if Path(name).name == "Cargo.lock" and name not in PROBE_LOCKS]
+        state["independent_probes"] = sorted(PROBE_LOCKS.intersection(before))
+        for name in locks:
+            if name != "Cargo.lock":
                 vendor.extend(["--sync", repo / Path(name).with_name("Cargo.toml")])
         vendor.append(prefix / "vendor")
         config = commands.run("vendor-locked-dependencies", vendor, env=env, cwd=repo)
@@ -285,7 +293,7 @@ def prepare(repo, prefix, libclang, commands):
         (prefix / "offline-cargo").mkdir()
         (prefix / "offline-cargo/config.toml").write_text(config)
         env["CARGO_HOME"] = str(prefix / "offline-cargo")
-        for index, lock in enumerate(name for name in before if name == "Cargo.lock" or name.endswith("/Cargo.lock")):
+        for index, lock in enumerate(locks):
             commands.run(f"offline-metadata-{index}", ["cargo", "+" + RUST, "metadata", "--frozen",
                          "--format-version", "1", "--manifest-path", repo / Path(lock).with_name("Cargo.toml")],
                          env=env | {"CARGO_NET_OFFLINE": "true"}, cwd=repo)

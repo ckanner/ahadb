@@ -1,0 +1,18 @@
+[package]
+name = "ahadb-raft-durability"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+# Keep the two revisions in distinct test binaries. They share process-wide
+# Prometheus metric names and must never be opened in a single process.
+sample = { package = "raft-engine", git = "https://github.com/tikv/raft-engine.git", rev = "55bccdea42718ab2b4f90cdd9068da53b6bf4c39", default-features = false }
+fixed = { package = "raft-engine", git = "https://github.com/tikv/raft-engine.git", rev = "e7a2224be8a097a28280d19fe4b2ba1f0f7193e9", default-features = false }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"

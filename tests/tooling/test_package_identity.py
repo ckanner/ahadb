@@ -34,12 +34,15 @@ class PackageIdentityTests(unittest.TestCase):
                 local = {p["name"] for p in manifest(lock)["package"] if "source" not in p}
                 self.assertIn(package, local)
                 self.assertFalse(any(p.startswith("scap-") for p in local))
-                for name, spec in crate["dependencies"].items():
-                    if isinstance(spec, dict) and "path" in spec:
-                        target = (directory / spec["path"]).resolve()
-                        self.assertIn(target, members)
-                        self.assertEqual(name, manifest(target / "Cargo.toml")["package"]["name"])
-                        self.assertIn(name, local)
+                # A test-only Cargo consumer can legitimately omit [dependencies].
+                for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    for name, spec in crate.get(section, {}).items():
+                        if isinstance(spec, dict) and "path" in spec:
+                            target = (directory / spec["path"]).resolve()
+                            self.assertIn(target, members)
+                            package = spec.get("package", name)
+                            self.assertEqual(package, manifest(target / "Cargo.toml")["package"]["name"])
+                            self.assertIn(package, local)
 
     def test_service_and_node_entry_points(self):
         service = ROOT / "crates/ahadb-service"

@@ -17,6 +17,14 @@ COPY dev/environment/validate.sh /usr/local/bin/scap-validate
 COPY Cargo.toml Cargo.lock rust-toolchain.toml /tmp/scap-source/
 COPY crates /tmp/scap-source/crates
 COPY experiments/object-network /tmp/scap-source/experiments/object-network
+COPY experiments/object-discovery /tmp/scap-source/experiments/object-discovery
+COPY experiments/object-gc-store /tmp/scap-source/experiments/object-gc-store
+COPY experiments/resource-limits /tmp/scap-source/experiments/resource-limits
+# Record every probe lock without mixing independent git revisions in vendor.
+COPY experiments/raft-durability/Cargo.toml experiments/raft-durability/Cargo.lock /tmp/scap-source/experiments/raft-durability/
+COPY experiments/rocks-durability/Cargo.toml experiments/rocks-durability/Cargo.lock /tmp/scap-source/experiments/rocks-durability/
+COPY experiments/slate-readiness/Cargo.toml experiments/slate-readiness/Cargo.lock /tmp/scap-source/experiments/slate-readiness/
+COPY experiments/turso-boundary/Cargo.toml experiments/turso-boundary/Cargo.lock /tmp/scap-source/experiments/turso-boundary/
 # prepare installs checksum-pinned Node 22.16.0 plus its bundled npm under
 # /opt/scap/node; enter.sh exposes them without relying on host Node packages.
 RUN python3 /usr/local/lib/scap-environment/bootstrap.py prepare \

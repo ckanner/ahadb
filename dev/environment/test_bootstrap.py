@@ -211,9 +211,14 @@ class CommandTests(unittest.TestCase):
 
 
 class PreparationTests(unittest.TestCase):
-    def execute(self, root, *, fail=None, bad_hash=False, drift=False, smoke_fail=False):
+    def execute(self, root, *, fail=None, bad_hash=False, drift=False, smoke_fail=False, extra=()):
         root = root.resolve()
         repo, native = checkout(root); prefix = root/'env'
+        for project in extra:
+            folder = repo/'experiments'/project
+            folder.mkdir()
+            for name in ('Cargo.toml', 'Cargo.lock'):
+                (folder/name).write_text('version=4\n')
         commands = FakeCommands(prefix, fail, bad_hash, repo/'Cargo.lock' if drift else None)
         with mock.patch.object(b.platform,'system',return_value='Linux'), \
              mock.patch.object(b.platform,'machine',return_value='x86_64'), \
@@ -249,6 +254,24 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(result['node_archive_sha256'], b.NODE_SHA256)
             vendor = next(r for r in commands.records if r['stage']=='vendor-locked-dependencies')['argv']
             self.assertIn('--locked',vendor); self.assertIn('--sync',vendor)
+    def test_isolate_only_the_four_exact_native_probe_locks_and_retain_drift_protection(self):
+        probes = ('raft-durability','rocks-durability','slate-readiness','turso-boundary')
+        with tempfile.TemporaryDirectory() as tmp:
+            repo,prefix,commands,state = self.execute(Path(tmp), extra=(*probes,'raft-durability-v2'))
+            self.assertEqual(state['independent_probes'], [f'experiments/{p}/Cargo.lock' for p in probes])
+            vendor = next(r['argv'] for r in commands.records if r['stage']=='vendor-locked-dependencies')
+            offline = [r['argv'][-1] for r in commands.records if r['stage'].startswith('offline-metadata-')]
+            root = str(repo/'Cargo.toml')
+            expected = {root, str(repo/'experiments/object-network/Cargo.toml'),
+                        str(repo/'experiments/raft-durability-v2/Cargo.toml')}
+            self.assertEqual({a for a in vendor if a.endswith('Cargo.toml')},expected)
+            self.assertCountEqual(offline,expected)
+            for project in probes:
+                for filename in ('Cargo.toml','Cargo.lock'):
+                    self.assertIn(f'experiments/{project}/{filename}', state['dependencies'])
+            (repo/'experiments/raft-durability/Cargo.lock').write_text('changed')
+            with self.assertRaisesRegex(b.Blocked, 'manifests changed'):
+                b.check_ready(repo,prefix)
     def test_every_downstream_failure_never_writes_ready(self):
         stages = ('download-rustup','download-rustup-checksum','install-rustup','install-stable','install-nightly',
                   'install-llvm-cov','create-venv','install-coverage','download-seaweed','download-node',
