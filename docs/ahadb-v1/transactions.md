@@ -14,6 +14,10 @@
 
 只要求客户端并发会漏掉真正的 DML 并行，只观察多个日志节点也无法证明 SQL 并行。两个指标分别采证。
 
+### T11 当前实现
+
+[任务执行器](../../crates/cloud/owner/README.md)限定为单库、单个待决批次、16 路不相交版本更新。准备阶段核验真实 DML、每次本地提交的边界和重开结果。只有同一实例持有私有证明时才能采用已核验结果。接管重新逐前缀核验。见[优化构建测量](../../experiments/owner-cost/README.md)。此边界尚未接上共享提交链，任意 SQL 和多节点客户端路径仍未验收。
+
 ## 1. 可复用边界
 
 用 [turso_core 0.8.4](https://github.com/tursodatabase/turso/blob/72eafab83fee6ad5876657c5861b1fc9e5a39ec1/core/Cargo.toml) 的 MVCC 和 `BEGIN CONCURRENT` 作为第一验证对象。执行器负责行版本、B-tree、SQL 求值、局部冲突与恢复。ahadb 控制事务起止、语句准入、身份、读写可见性、远端确认、结果、游标、检查点与备份。库文件、逻辑日志、必要 WAL 和配置由服务控制。首版禁止用户自行设置 journal、checkpoint 和持久化参数。

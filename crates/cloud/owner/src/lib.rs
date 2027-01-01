@@ -10,7 +10,7 @@ mod execution;
 mod record;
 mod tests;
 
-use execution::Engine;
+use execution::{Capture, Engine};
 pub use record::{
     Baseline, Candidate, Claim, Digest, Head, MAX_BASE_BYTES, MAX_BATCH_BYTES, MAX_CUT,
     MAX_MEMBERS, MAX_RETAINED_BYTES, MAX_TASKS, Member, Reply, Row,
@@ -43,10 +43,17 @@ impl From<turso_core::LimboError> for Error {
     }
 }
 
-#[derive(PartialEq, Eq)]
+// This is an owner-local capability. Never construct it from a received
+// command, a target row set, or a serialized state-machine checkpoint.
+struct Verified {
+    head: Head,
+    rows: Vec<Row>,
+    log: Vec<u8>,
+}
+
 enum Phase {
     Ready,
-    Pending(Head),
+    Pending(Verified),
     Isolated,
 }
 
@@ -122,7 +129,7 @@ impl Owner {
     }
 
     pub fn head(&self) -> Result<Head> {
-        if self.phase == Phase::Isolated {
+        if matches!(self.phase, Phase::Isolated) {
             return Err(Error::Isolated);
         }
         Ok(self.head)
@@ -137,37 +144,39 @@ impl Owner {
     /// Up to 16 independent connections execute real concurrent DML. The sole
     /// unresolved group pins this owner until an ordered decision is known.
     pub fn prepare(&mut self, claims: &[Claim]) -> Result<Candidate> {
-        let base = self.head()?;
-        if self.phase != Phase::Ready {
+        self.head()?;
+        if !matches!(self.phase, Phase::Ready) {
             return Err(Error::Pending);
         }
         record::validate_claims(self.baseline.tasks, claims)?;
-        if base.cut >= MAX_CUT || self.charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES {
+        if self.head.cut >= MAX_CUT || self.charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES {
             return Err(Error::Limit);
         }
         let private = Engine::restore(&self.runtime, &self.baseline, &self.log, &self.rows)?;
         let pending = private.stage(claims)?;
         private.verify(&self.rows, self.log.len())?;
-        let candidate = Candidate {
-            base,
-            members: private.seal(&self.log, pending)?,
-        };
-        self.finish(private, candidate)
+        let capture = private.seal(&self.log, pending)?;
+        self.finish(private, capture)
     }
 
-    fn finish(&mut self, private: Engine, candidate: Candidate) -> Result<Candidate> {
+    fn finish(&mut self, private: Engine, capture: Capture) -> Result<Candidate> {
+        let (candidate, log) = capture.checked(self.head)?;
         let head = self.runtime.call(|| candidate.commitment())?;
-        let mut rows = self.rows.clone();
-        let mut log = self.log.clone();
+        let mut expected = self.rows.clone();
+        let mut offset = self.log.len();
         for member in &candidate.members {
-            member.project(&mut rows, log.len())?;
-            log.extend_from_slice(&member.delta);
+            member.project(&mut expected, offset)?;
+            offset += member.delta.len();
         }
-        private.verify(&rows, log.len())?;
-        // A successful local COMMIT proves what the writer can see, not that
-        // the bytes read back from storage can reconstruct that state.
-        Engine::restore(&self.runtime, &self.baseline, &log, &rows)?;
-        self.phase = Phase::Pending(head);
+        private.verify(&expected, offset)?;
+        // Independently materialize the real captured bytes. Only the rows
+        // actually read back by Turso are eligible for later local adoption.
+        let replayed = Engine::restore(&self.runtime, &self.baseline, &log, &expected)?;
+        self.phase = Phase::Pending(Verified {
+            head,
+            rows: replayed.recovered,
+            log,
+        });
         Ok(candidate)
     }
 
@@ -175,7 +184,7 @@ impl Owner {
     /// the slot. A timeout or a disconnected client cannot.
     pub fn discard_rejected(&mut self, proposal: Head) -> Result<()> {
         self.head()?;
-        if self.phase != Phase::Pending(proposal) {
+        if !matches!(&self.phase,Phase::Pending(proof) if proof.head==proposal) {
             return Err(Error::Inconsistent);
         }
         self.phase = Phase::Ready;
@@ -185,17 +194,35 @@ impl Owner {
     /// Apply a *new* approved command in order. Any failed adoption blocks
     /// further reads and writes until verified recovery on a fresh owner.
     pub fn apply(&mut self, candidate: &Candidate, approved: Head) -> Result<()> {
-        self.head()?;
-        let prior = std::mem::replace(&mut self.phase, Phase::Isolated);
-        if candidate.base != self.head
-            || candidate.commitment()? != approved
-            || matches!(prior, Phase::Pending(pending) if pending != approved)
-        {
+        let pending = match std::mem::replace(&mut self.phase, Phase::Isolated) {
+            Phase::Isolated => return Err(Error::Isolated),
+            Phase::Ready => None,
+            Phase::Pending(verified) => Some(verified),
+        };
+        if candidate.base != self.head || candidate.commitment()? != approved {
             return Err(Error::Inconsistent);
         }
         let charged = charge(self.charged, candidate)?;
         let claims: Vec<_> = candidate.members.iter().map(|m| m.claim).collect();
         record::validate_claims(self.baseline.tasks, &claims)?;
+        let (rows, log) = if let Some(verified) = pending {
+            if verified.head != approved {
+                return Err(Error::Inconsistent);
+            }
+            (verified.rows, verified.log)
+        } else {
+            self.replay_prefixes(candidate)?
+        };
+        self.rows = rows;
+        self.log = log;
+        self.charged = charged;
+        self.head = approved;
+        self.phase = Phase::Ready;
+        Ok(())
+    }
+
+    /// An imported proposal carries no local commit-boundary evidence.
+    fn replay_prefixes(&self, candidate: &Candidate) -> Result<(Vec<Row>, Vec<u8>)> {
         let mut rows = self.rows.clone();
         let mut log = self.log.clone();
         // A valid last row set alone cannot prove per-member frame placement.
@@ -205,15 +232,10 @@ impl Owner {
             member.project(&mut rows, log.len())?;
             log.extend_from_slice(&member.delta);
             if !member.delta.is_empty() {
-                Engine::restore(&self.runtime, &self.baseline, &log, &rows)?;
+                rows = Engine::restore(&self.runtime, &self.baseline, &log, &rows)?.recovered;
             }
         }
-        self.rows = rows;
-        self.log = log;
-        self.charged = charged;
-        self.head = approved;
-        self.phase = Phase::Ready;
-        Ok(())
+        Ok((rows, log))
     }
 }
 
@@ -249,7 +271,7 @@ impl Runtime {
                 stamp: 0,
             })
             .collect();
-        Engine::restore(&self, &baseline, &[], &rows)?;
+        let rows = Engine::restore(&self, &baseline, &[], &rows)?.recovered;
         let mut owner = Owner {
             runtime: self,
             baseline,

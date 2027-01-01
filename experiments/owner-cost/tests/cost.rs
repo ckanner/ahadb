@@ -146,7 +146,9 @@ fn run(width: usize, changed: bool) {
         let expected = group.commitment().unwrap();
         assert_eq!(expected.cut, cut as u64);
         let ((), mut apply) = measure(|| owner.apply(&group, expected).unwrap());
-        apply.copy_bytes = prefix_copies;
+        // An exact local pending candidate adopts the verified materialization.
+        // External recovery still reopens each non-empty prefix.
+        apply.copy_bytes = 0;
         assert_eq!(owner.head().unwrap(), expected);
         assert_eq!(owner.rows().unwrap(), projection);
         raw_replies.push(original);
@@ -271,7 +273,7 @@ fn measure_owner_cost() {
         return run(width.parse().unwrap(), changed.parse().unwrap());
     }
     println!(
-        "\nOWNER_COST,version=1,cuts={CUTS},tasks={TASKS},debug_assertions={}",
+        "\nOWNER_COST,version=2,cuts={CUTS},tasks={TASKS},debug_assertions={}",
         cfg!(debug_assertions)
     );
     let widths = [1, 4, 16];

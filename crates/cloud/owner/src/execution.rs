@@ -1,6 +1,8 @@
 //! Every private generation uses fresh, process-private paths. An error
 //! drops its connections and files without modifying any published projection.
-use super::{Baseline, Claim, Error, MAX_BATCH_BYTES, Member, Reply, Result, Row, Runtime};
+use super::{
+    Baseline, Candidate, Claim, Error, Head, MAX_BATCH_BYTES, Member, Reply, Result, Row, Runtime,
+};
 use std::{fs, path::Path, sync::Arc, thread};
 use tempfile::TempDir;
 use turso_core::{Connection, Database, OpenOptions, PlatformIO, SqliteDialect};
@@ -91,15 +93,49 @@ impl Runtime {
     }
 }
 
+fn row([task, version, stamp]: [i64; 3]) -> Result<Row> {
+    Ok(Row {
+        task: task.try_into().map_err(|_| Error::Inconsistent)?,
+        version: version.try_into().map_err(|_| Error::Inconsistent)?,
+        stamp,
+    })
+}
+
 pub(super) fn parse(rows: &[[i64; 3]], nonce: &[[i64; 1]]) -> Result<Reply> {
     match (rows, nonce) {
-        ([[task, version, stamp]], []) => Ok(Reply::Updated(Row {
-            task: (*task).try_into().map_err(|_| Error::Inconsistent)?,
-            version: (*version).try_into().map_err(|_| Error::Inconsistent)?,
-            stamp: *stamp,
-        })),
+        ([changed], []) => row(*changed).map(Reply::Updated),
         ([], [[value]]) => Ok(Reply::Miss(*value)),
         _ => Err(Error::Inconsistent),
+    }
+}
+
+/// Private evidence, never reconstructed from a proposal. Keep the ranges
+/// observed across each exclusive COMMIT separate from the exported slices.
+pub(super) struct Capture {
+    pub(super) members: Box<[Member]>,
+    spans: Vec<(Claim, Reply, u64, u64)>,
+    bytes: Vec<u8>,
+}
+
+impl Capture {
+    pub(super) fn checked(self, base: Head) -> Result<(Candidate, Vec<u8>)> {
+        if self.members.len() != self.spans.len() {
+            return Err(Error::Inconsistent);
+        }
+        for (m, (claim, reply, start, end)) in self.members.iter().zip(self.spans) {
+            if (m.claim, m.reply, m.offset) != (claim, reply, start)
+                || self.bytes.get(start as usize..end as usize) != Some(m.delta.as_ref())
+            {
+                return Err(Error::Inconsistent);
+            }
+        }
+        Ok((
+            Candidate {
+                base,
+                members: self.members,
+            },
+            self.bytes,
+        ))
     }
 }
 
@@ -111,6 +147,8 @@ pub(super) struct Prepared {
 
 pub(super) struct Engine {
     db: Arc<Database>,
+    /// Exact rows read on opening this generation, before any further DML.
+    pub(super) recovered: Vec<Row>,
     pub(super) reader: Conn,
     tasks: u16,
     dir: TempDir,
@@ -130,8 +168,9 @@ impl Engine {
         runtime.call(|| fs::write(path.with_extension("db-log"), log))?;
         let db = runtime.open(&path)?;
         let reader = runtime.call(|| db.connect())?;
-        let engine = Self {
+        let mut engine = Self {
             db,
+            recovered: Vec::new(),
             reader,
             tasks: base.tasks,
             dir,
@@ -143,7 +182,7 @@ impl Engine {
             .as_ref()
             .ok_or(Error::Inconsistent)?
             .set_checkpoint_threshold(-1);
-        engine.verify(expected, log.len())?;
+        engine.recovered = engine.verify(expected, log.len())?;
         Ok(engine)
     }
 
@@ -161,19 +200,17 @@ impl Engine {
         })
     }
 
-    pub(super) fn verify(&self, rows: &[Row], end: usize) -> Result<()> {
+    pub(super) fn verify(&self, rows: &[Row], end: usize) -> Result<Vec<Row>> {
         self.runtime.anchor(&self.reader, self.tasks)?;
         let current = self.runtime.integers::<3>(
             &self.reader,
             "SELECT id,revision,stamp FROM tasks ORDER BY id",
         )?;
-        let expected = rows
-            .iter()
-            .map(|r| [i64::from(r.task), i64::from(r.version), r.stamp]);
-        if !current.into_iter().eq(expected) || self.end()? != end as u64 {
+        let actual: Vec<Row> = current.into_iter().map(row).collect::<Result<_>>()?;
+        if actual != rows || self.end()? != end as u64 {
             return Err(Error::Inconsistent);
         }
-        Ok(())
+        Ok(actual)
     }
 
     /// A worker returns its connection with the transaction still open.
@@ -199,7 +236,7 @@ impl Engine {
     /// At most one connection enters local COMMIT at a time. These are
     /// already independent live writers. A group leader cannot commit another
     /// member in this interval, so offsets bind the exact request, even at zero.
-    pub(super) fn seal(&self, previous: &[u8], prepared: Vec<Prepared>) -> Result<Box<[Member]>> {
+    pub(super) fn seal(&self, previous: &[u8], prepared: Vec<Prepared>) -> Result<Capture> {
         let mut spans = Vec::with_capacity(prepared.len());
         let mut offset = previous.len() as u64;
         for p in prepared {
@@ -223,7 +260,7 @@ impl Runtime {
         previous: &[u8],
         offset: u64,
         spans: Vec<(Claim, Reply, u64, u64)>,
-    ) -> Result<Box<[Member]>> {
+    ) -> Result<Capture> {
         if self.call(|| fs::metadata(path))?.len() > (previous.len() + MAX_BATCH_BYTES) as u64 {
             return Err(Error::Limit);
         }
@@ -232,7 +269,7 @@ impl Runtime {
             return Err(Error::Inconsistent);
         }
         let mut members = Vec::with_capacity(spans.len());
-        for (claim, reply, offset, end) in spans {
+        for &(claim, reply, offset, end) in &spans {
             let delta = bytes
                 .get(offset as usize..end as usize)
                 .ok_or(Error::Inconsistent)?;
@@ -243,6 +280,10 @@ impl Runtime {
                 delta: delta.into(),
             });
         }
-        Ok(members.into_boxed_slice())
+        Ok(Capture {
+            members: members.into_boxed_slice(),
+            spans,
+            bytes,
+        })
     }
 }

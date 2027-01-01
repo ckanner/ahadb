@@ -116,7 +116,7 @@ class ScopeTests(unittest.TestCase):
             self.assertIn(field + ": " + "$" + "{{ steps.select.outputs." + field + " }}", selector)
         for suite,expected in (("quality", ["runtime"] + ["legacy"]*6),
                                ("next-runtime", ["legacy"]), ("control-plane", ["legacy"]*3),
-                               ("cloud-native", ["native"]*3)):
+                               ("cloud-native", ["native"]*3), ("cloud-execution", ["runtime"])):
             with self.subTest(workflow=suite):
                 text = (workflows / (suite + ".yml")).read_text()
                 self.assertIn("uses: ./.github/workflows/change-scope.yml", text)

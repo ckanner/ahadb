@@ -75,7 +75,7 @@ fn independent_writers_hold_real_uncommitted_rows_before_any_local_commit() {
         assert_eq!(dirty, [[i64::from(claim.task)]]);
     }
     db.verify(owner.rows().unwrap(), 0).unwrap();
-    let members = db.seal(&[], prepared).unwrap();
+    let members = db.seal(&[], prepared).unwrap().members;
     let mut offset = 0;
     for (member, claim) in members.iter().zip(&claims) {
         assert_eq!(member.claim, *claim);
@@ -393,6 +393,10 @@ fn rejects_unexpected_engine_shapes_and_non_mvcc_files() {
         failed(runtime.integers::<3>(&db.reader, sql), Error::Inconsistent);
     }
     failed(db.verify(owner.rows().unwrap(), 1), Error::Inconsistent);
+    db.reader
+        .execute("UPDATE tasks SET revision=-1 WHERE id=1")
+        .unwrap();
+    failed(db.verify(owner.rows().unwrap(), 0), Error::Inconsistent);
     for rows in [vec![[-1, 1, 1]], vec![[1, -1, 1]], vec![[1, 1, 1]; 2]] {
         failed(execution::parse(&rows, &[]), Error::Inconsistent);
     }
@@ -447,15 +451,10 @@ fn checks_the_physical_tail_and_every_exclusive_span() {
     let prepared = db.stage(&[claim(1, 0)]).unwrap();
     prepared[0].conn.execute("ROLLBACK").unwrap();
     failed(db.seal(&[], prepared), Error::Inconsistent);
-    let invalid = Candidate {
-        base: owner.head().unwrap(),
-        members: Box::new([Member {
-            claim: claim(1, 0),
-            reply: Reply::Miss(1),
-            offset: 0,
-            delta: Box::default(),
-        }]),
-    };
+    fs::write(&path, []).unwrap();
+    let invalid = runtime
+        .read_members(&path, &[], 0, vec![(claim(1, 0), Reply::Miss(1), 0, 0)])
+        .unwrap();
     failed(owner.finish(db, invalid), Error::Inconsistent);
     let empty = Candidate {
         base: owner.head().unwrap(),
@@ -470,21 +469,163 @@ fn local_success_cannot_seal_a_corrupt_capture() {
     let head = owner.head().unwrap();
     let db = Engine::restore(&owner.runtime, owner.baseline(), &[], owner.rows().unwrap()).unwrap();
     let staged = db.stage(&[claim(1, 0)]).unwrap();
-    let mut members = db.seal(&[], staged).unwrap();
-    let last = members[0].delta.len() - 1;
-    members[0].delta[last] ^= 1;
-    assert!(
-        owner
-            .finish(
-                db,
-                Candidate {
-                    base: head,
-                    members
-                }
-            )
-            .is_err()
-    );
+    let captured = db.seal(&[], staged).unwrap();
+    let m = &captured.members[0];
+    // Corrupt the physical capture *before* the export builds its slices.
+    // The proposal and the read-back bytes agree but do not replay.
+    let mut bytes = std::fs::read(db.log_path()).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("torn.db-log");
+    std::fs::write(&path, &bytes).unwrap();
+    let end = bytes.len() as u64;
+    let bad = owner
+        .runtime
+        .read_members(&path, &[], end, vec![(m.claim, m.reply, 0, end)])
+        .unwrap();
+    assert!(owner.finish(db, bad).is_err());
     assert_eq!(owner.head().unwrap(), head);
     assert_eq!(owner.rows().unwrap()[0].version, 0);
     assert!(owner.prepare(&[claim(1, 0)]).is_ok());
+}
+
+fn move_frame_boundary(members: &mut [Member]) {
+    let original: Vec<_> = members
+        .iter()
+        .flat_map(|m| m.delta.iter().copied())
+        .collect();
+    let split = members[0].delta.len() - 1;
+    assert!(split > 0);
+    members[0].delta = original[..split].into();
+    members[1].delta = original[split..].into();
+    members[1].offset -= 1;
+    assert_eq!(
+        members
+            .iter()
+            .flat_map(|m| m.delta.iter().copied())
+            .collect::<Vec<_>>(),
+        original
+    );
+}
+
+#[test]
+fn unchanged_log_and_rows_cannot_hide_a_shifted_member_boundary() {
+    let mut owner = base();
+    let head = owner.head().unwrap();
+    let db = Engine::restore(&owner.runtime, owner.baseline(), &[], owner.rows().unwrap()).unwrap();
+    let held = db.stage(&[claim(1, 0), claim(2, 0)]).unwrap();
+    let mut capture = db.seal(&[], held).unwrap();
+    move_frame_boundary(&mut capture.members);
+    let candidate = Candidate {
+        base: head,
+        members: capture.members.clone(),
+    };
+    let fake_approval = candidate.commitment().unwrap();
+    let mut outside = follower(&owner);
+    assert!(outside.apply(&candidate, fake_approval).is_err());
+    failed(outside.rows(), Error::Isolated);
+    failed(owner.finish(db, capture), Error::Inconsistent);
+    assert_eq!(owner.head().unwrap(), head);
+}
+
+#[test]
+fn captured_ends_bind_original_tokens_results_and_lengths() {
+    let owner = base();
+    let db = Engine::restore(&owner.runtime, owner.baseline(), &[], owner.rows().unwrap()).unwrap();
+    let held = db.stage(&[claim(1, 0), claim(2, 0)]).unwrap();
+    let captured = db.seal(&[], held).unwrap();
+    let end = db.log_path().metadata().unwrap().len();
+    let spans = captured
+        .members
+        .iter()
+        .map(|m| (m.claim, m.reply, m.offset, m.offset + m.delta.len() as u64))
+        .collect::<Vec<_>>();
+    for field in 0..5 {
+        let mut copy = owner
+            .runtime
+            .read_members(&db.log_path(), &[], end, spans.clone())
+            .unwrap();
+        match field {
+            0 => copy.members = Box::default(),
+            1 => copy.members[0].claim.token = NonZeroU128::new(99).unwrap(),
+            2 => copy.members[0].reply = Reply::Miss(8),
+            3 => copy.members[0].offset += 1,
+            _ => copy.members[0].delta[0] ^= 1,
+        }
+        failed(copy.checked(owner.head().unwrap()), Error::Inconsistent);
+    }
+}
+
+#[test]
+fn only_the_exact_local_proposal_adopts_without_reading_the_engine_again() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let shared = calls.clone();
+    let runtime = Runtime::new(move || {
+        shared.fetch_add(1, Ordering::SeqCst);
+        false
+    });
+    let mut local = runtime.clone().bootstrap([7; 32], 2).unwrap();
+    let group = local.prepare(&[claim(1, 0), claim(2, 1)]).unwrap();
+    let approved = group.commitment().unwrap();
+    let before = calls.load(Ordering::SeqCst);
+    assert!(local.rows().unwrap().iter().all(|row| row.version == 0));
+    local.apply(&group, approved).unwrap();
+    assert_eq!(before, calls.load(Ordering::SeqCst));
+
+    let mut outside = follower(&local);
+    outside.runtime = Runtime::new(|| true);
+    failed(outside.apply(&group, approved), Error::Interrupted);
+    failed(outside.rows(), Error::Isolated);
+    let other = runtime
+        .recover(local.baseline().clone(), &[group], approved)
+        .unwrap();
+    assert!(calls.load(Ordering::SeqCst) > before);
+    assert_eq!(other.rows().unwrap(), local.rows().unwrap());
+    assert_eq!(other.log, local.log);
+
+    for rehash in [false, true] {
+        let mut local = base();
+        let mut pending = local.prepare(&[claim(1, 0), claim(2, 0)]).unwrap();
+        let sealed = pending.commitment().unwrap();
+        move_frame_boundary(&mut pending.members);
+        let approval = if rehash {
+            pending.commitment().unwrap()
+        } else {
+            sealed
+        };
+        failed(local.apply(&pending, approval), Error::Inconsistent);
+        failed(local.rows(), Error::Isolated);
+    }
+}
+
+#[test]
+fn portable_reader_does_not_supply_frame_ends_for_default_nonportable_logs() {
+    use std::sync::Arc;
+    use turso_core::{
+        IO, IOExt, PlatformIO, mvcc::persistent_storage::logical_log::StreamingLogicalLogReader,
+    };
+    let owner = base();
+    let db = Engine::restore(&owner.runtime, owner.baseline(), &[], owner.rows().unwrap()).unwrap();
+    let prepared = db.stage(&[claim(1, 0), claim(2, 0)]).unwrap();
+    let capture = db.seal(&[], prepared).unwrap();
+    let bytes = std::fs::read(db.log_path()).unwrap();
+    assert_eq!(bytes[..4], 0x4c4d4c32_u32.to_le_bytes());
+    let store = db.reader.mv_store();
+    let mvcc = store.as_ref().unwrap();
+    let io: Arc<dyn IO> = Arc::new(PlatformIO::new().unwrap());
+    let mut scan = StreamingLogicalLogReader::new(mvcc.get_logical_log_file(), None);
+    scan.read_header(&io).unwrap();
+    let header = scan.last_valid_offset();
+    assert!(capture.members[0].delta.len() > header);
+    assert_eq!(mvcc.logical_log_offset(), bytes.len() as u64);
+    assert!(
+        io.block(|| scan.next_portable_change_frame())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(scan.last_valid_offset(), header);
 }
