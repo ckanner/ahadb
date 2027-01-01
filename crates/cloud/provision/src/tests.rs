@@ -256,3 +256,54 @@ fn same_approved_image_opens_on_three_separate_stores_but_never_auto_recreates()
     }
     assert_eq!(voters.len(), 3);
 }
+
+#[test]
+fn corrupt_bootstrap_and_independently_malformed_bundle_stop_publication() {
+    let input = spec().to_string().into_bytes();
+    assert_eq!(
+        assemble(&input, &|e| {
+            let mut b = e.bootstrap()?;
+            b.scope = [0; 32];
+            Ok(b)
+        }),
+        Err(Error::Baseline)
+    );
+    let bytes = prepare(&input).unwrap();
+    let mut b: Bundle = parse(&bytes, MAX_BUNDLE).unwrap();
+    b.images.clear();
+    assert_eq!(b.issue(), Err(Error::Mismatch));
+    let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+    v["spec"]["format"] = json!(2);
+    assert_eq!(check(&v).err(), Some(Error::Document));
+    assert_eq!(check(&json!({})).err(), Some(Error::Document));
+    let oversized = vec![0; MAX_BUNDLE + 1];
+    assert_eq!(
+        Cluster::open(&oversized, pin(&oversized)).err(),
+        Some(Error::Document)
+    );
+}
+
+#[test]
+fn advancing_wall_time_and_monotone_time_each_independently_expire_the_same_token() {
+    let bytes = issue(&spec()).unwrap();
+    let cluster = Cluster::open(&bytes, pin(&bytes)).unwrap();
+    assert_eq!(cluster.verifier(b"{}").err(), Some(Error::Document));
+    assert_eq!(
+        cluster.verifier(&vec![0; MAX_GRANTS + 1]).err(),
+        Some(Error::Document)
+    );
+    let token = "bc".repeat(32);
+    let grants = json!([{
+        "deployment":97,"group":46,"group_incarnation":2,"subject":31,"epoch":9,
+        "token_sha256":hex::encode(pin(token.as_bytes())),"expires_unix":100
+    }]);
+    let now = tokio::time::Instant::now();
+    let clock = UNIX_EPOCH + Duration::from_secs(50);
+    let table = cluster
+        .grants(grants.to_string().as_bytes(), clock, now)
+        .unwrap();
+    let ttl = Duration::from_secs(50);
+    assert!(credentials::lookup(&table, &token, clock, now).is_some());
+    assert!(credentials::lookup(&table, &token, clock + ttl, now).is_none());
+    assert!(credentials::lookup(&table, &token, clock, now + ttl).is_none());
+}

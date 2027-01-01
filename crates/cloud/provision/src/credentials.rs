@@ -19,14 +19,19 @@ struct Grant {
     expires_unix: u64,
 }
 
-struct Record {
+pub(super) struct Record {
     credential: Credential,
     until: SystemTime,
 }
 
 type Grants = BTreeMap<Digest, Record>;
 
-fn lookup(table: &Grants, input: &str, wall: SystemTime, now: Instant) -> Option<Credential> {
+pub(super) fn lookup(
+    table: &Grants,
+    input: &str,
+    wall: SystemTime,
+    now: Instant,
+) -> Option<Credential> {
     let record = table.get(&pin(input.as_bytes()))?;
     if wall >= record.until || now >= record.credential.expires_at {
         return None;
@@ -40,8 +45,14 @@ impl Cluster {
     /// cannot grant access and do not prevent a voter from participating.
     pub fn verifier(&self, input: &[u8]) -> Result<Verify> {
         let now = Instant::now();
+        let grants = self.grants(input, SystemTime::now(), now)?;
+        Ok(Box::new(move |token| {
+            lookup(&grants, token, SystemTime::now(), Instant::now())
+        }))
+    }
+
+    pub(super) fn grants(&self, input: &[u8], wall: SystemTime, now: Instant) -> Result<Grants> {
         let mut grants = Grants::new();
-        let wall = SystemTime::now();
         for grant in parse::<Vec<Grant>>(input, MAX_GRANTS)? {
             let key = grant.key()?;
             let record = grant.bind(self, wall, now)?;
@@ -49,9 +60,7 @@ impl Cluster {
                 return Err(Error::Grant);
             }
         }
-        Ok(Box::new(move |token| {
-            lookup(&grants, token, SystemTime::now(), Instant::now())
-        }))
+        Ok(grants)
     }
 }
 
@@ -80,7 +89,7 @@ impl Grant {
             .checked_add(Duration::from_secs(self.expires_unix))
             .ok_or(Error::Grant)?;
         let ttl = until.duration_since(wall).unwrap_or_default();
-        let expires_at = now.checked_add(ttl).ok_or(Error::Grant)?;
+        let expires_at = now.checked_add(ttl).unwrap_or(now);
         let credential = Credential {
             scope: db.authority.scope,
             subject: self.subject,

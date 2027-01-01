@@ -68,22 +68,41 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T
 /// Run once on the installer. Each voter must receive the resulting bytes,
 /// not separately bootstrapped copies of the same logical schema.
 pub fn prepare(spec: &[u8]) -> Result<Vec<u8>> {
+    assemble(spec, &layout::Entry::bootstrap)
+}
+
+fn assemble(
+    spec: &[u8],
+    bootstrap: &dyn Fn(&layout::Entry) -> Result<Baseline>,
+) -> Result<Vec<u8>> {
     let spec: layout::Spec = parse(spec, MAX_SPEC)?;
     let entries = spec.layout()?;
     let mut images = Vec::new();
     for entry in entries {
-        let initial = entry.bootstrap()?;
+        let initial = bootstrap(&entry)?;
+        images.push(Image::encode(entry, initial)?);
+    }
+    Bundle { spec, images }.issue()
+}
+
+impl Image {
+    fn encode(entry: layout::Entry, initial: Baseline) -> Result<Self> {
         let (definition, expected, _) = entry.finish(initial)?;
-        images.push(Image {
+        Ok(Self {
             scope: definition.baseline.scope,
             data: hex::encode(&definition.baseline.image),
             expected,
-        });
+        })
     }
-    let bytes = serde_json::to_vec(&Bundle { spec, images }).expect("string and integer fields");
-    // Verify the exact issued representation through the normal opener.
-    Cluster::open(&bytes, pin(&bytes))?;
-    Ok(bytes)
+}
+
+impl Bundle {
+    fn issue(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(self).expect("string and integer fields");
+        // Verify the exact issued representation through the normal opener.
+        Cluster::open(&bytes, pin(&bytes))?;
+        Ok(bytes)
+    }
 }
 
 impl Cluster {
