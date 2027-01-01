@@ -14,20 +14,27 @@ from scripts import ci_scope
 
 class ScopeTests(unittest.TestCase):
     def test_unknowns_and_adversarial_names_run_runtime(self):
-        good = b"README.md\0docs/ahadb-v1/README.md\0docs/evidence/ahadb-trial-1.json\0"
+        header = b":100644 100644 " + b"a" * 40 + b" " + b"b" * 40 + b" M\0"
+        good = header + b"README.md\0" + header + b"docs/ahadb-v1/README.md\0"
         with patch.object(ci_scope.subprocess, "run") as run:
             for base in ("", "a" * 39, "0" * 40, "-C", "f" * 40 + "\n"):
                 self.assertFalse(ci_scope.docs_only(base))
             run.assert_not_called()
             base = "c" * 40
             for status, data, expected in (
-                (0, good, True), (0, b"", False), (0, good[:-1], False),
+                (0, good, True), (0, header + b"docs/evidence/ahadb-run.json\0", True),
+                (0, header + b"AGENTS.md\0", False),
+                (0, good.replace(b"100644", b"000000"), False),
+                (0, good.replace(b"100644", b"120000"), False),
+                (0, good.replace(b"100644", b"100755"), False),
+                (0, good.replace(b"100644", b"160000"), False),
+                (0, good.replace(b" M", b" X"), False), (0, b"", False), (0, good[:-1], False),
                 (0, b"\0", False), (1, good, False),
-                (0, b"docs/ahadb-v1/candidate.md\nother.md\0", False),
-                (0, b"\xff.md\0", False), (0, b"docs/upstream/scap.json\0", False),
-                (0, b"docs/ahadb-v1/examples.js\0", False),
-                (0, good * 400 + b"crates/a.rs\0", False),
-                (0, good + b".github/workflows/docs.yml\0", False),
+                (0, header + b"docs/ahadb-v1/candidate.md\nother.md\0", False),
+                (0, header + b"\xff.md\0", False), (0, header + b"docs/upstream/scap.json\0", False),
+                (0, header + b"docs/ahadb-v1/examples.js\0", False),
+                (0, good * 400 + header + b"crates/a.rs\0", False),
+                (0, good + header + b".github/workflows/docs.yml\0", False),
             ):
                 run.return_value = subprocess.CompletedProcess([], status, data)
                 self.assertIs(ci_scope.docs_only(base), expected)
@@ -52,10 +59,17 @@ class ScopeTests(unittest.TestCase):
             initial = commit()
             runtime.rename(root / "README.md")
             renamed = commit()
-            (root / "AGENTS.md").write_text("example\n")
+            (root / "CONTRIBUTING.md").write_text("example\n")
+            normal = commit()
+            (root / "SECURITY.md").symlink_to("README.md")
+            commit()
+            self.assertEqual(git("ls-files", "-s", "SECURITY.md").split()[0], "120000")
+            link = git("rev-parse", "HEAD")
+            (root / "SECURITY.md").unlink()
             commit()
             runtime.write_text("untracked\n")
-            for base, expected in ((initial, "runtime=true"), (renamed, "runtime=false")):
+            for base, expected in ((initial, "runtime=true"), (renamed, "runtime=false"),
+                                   (link, "runtime=true"), (normal, "runtime=true")):
                 output = io.StringIO()
                 with patch.dict(os.environ, BASE_SHA=base), redirect_stdout(output):
                     previous = Path.cwd()
