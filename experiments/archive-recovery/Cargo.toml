@@ -1,0 +1,17 @@
+[package]
+name = "ahadb-archive-recovery"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-archive = { path = "../../crates/cloud/archive" }
+ahadb-owner = { path = "../../crates/cloud/owner" }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
