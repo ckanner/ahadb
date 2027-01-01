@@ -1,18 +1,15 @@
 use super::*;
-use futures_util::{Stream, StreamExt};
+use futures_util::{StreamExt, stream::BoxStream};
 use std::io;
 use tokio::{net::TcpStream, task::JoinSet};
 
+type Incoming = BoxStream<'static, io::Result<TcpStream>>;
 type Api = Arc<Gateway<Router<Verify>>>;
 
 // Never queue unbounded connection futures on the storage thread. A declined
 // socket is dropped before reading any TLS bytes. Completed tasks are reaped
 // ahead of further accepts, including under a sustained listener flood.
-pub(super) async fn accept(
-    api: Api,
-    mut incoming: impl Stream<Item = io::Result<TcpStream>> + Unpin,
-    mut stop: oneshot::Receiver<()>,
-) {
+pub(super) async fn accept(api: Api, mut incoming: Incoming, mut stop: oneshot::Receiver<()>) {
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
@@ -37,7 +34,7 @@ pub(super) async fn run(
     wire: Network,
     catalog: Arc<Catalog>,
     api: Api,
-    incoming: impl Stream<Item = io::Result<TcpStream>> + Unpin + Send + 'static,
+    incoming: Incoming,
     stop: oneshot::Receiver<()>,
 ) -> Result<Activity> {
     let (drain, done) = oneshot::channel();

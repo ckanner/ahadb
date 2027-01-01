@@ -289,7 +289,15 @@ async fn invalid_network_and_broken_acceptor_stop_the_replica() {
     let api = Gateway::new(site.router, channels.tls, channels.limits);
     let (_tx, stop) = oneshot::channel();
     let end = futures_util::stream::iter([Err(std::io::ErrorKind::ConnectionAborted.into())]);
-    let result = serving::run(site.host, wire, site.catalog, api.clone(), end, stop).await;
+    let result = serving::run(
+        site.host,
+        wire,
+        site.catalog,
+        api.clone(),
+        Box::pin(end),
+        stop,
+    )
+    .await;
     assert!(matches!(result, Err(Error::Listener)));
     assert!(api.reserve().is_none());
 }
@@ -304,7 +312,7 @@ async fn overload_and_invalid_handshakes_do_not_block_teardown() {
     let addr = channels.listener.local_addr().unwrap();
     let (tx, stop) = oneshot::channel();
     let incoming = tokio_stream::wrappers::TcpListenerStream::new(channels.listener);
-    let task = tokio::spawn(serving::accept(api.clone(), incoming, stop));
+    let task = tokio::spawn(serving::accept(api.clone(), Box::pin(incoming), stop));
     timeout(Duration::from_secs(10), async {
         let mut first = TcpStream::connect(addr).await.unwrap();
         while api.reserve().is_some() {

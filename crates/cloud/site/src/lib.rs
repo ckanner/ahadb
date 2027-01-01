@@ -220,7 +220,7 @@ impl Site {
             wire,
             self.catalog,
             api,
-            tokio_stream::wrappers::TcpListenerStream::new(listener),
+            Box::pin(tokio_stream::wrappers::TcpListenerStream::new(listener)),
             stop,
         )
         .await
