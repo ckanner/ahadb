@@ -20,7 +20,7 @@ const MAX_DER: usize = 65536;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Mode {
+pub(super) enum Mode {
     Create,
     Fenced,
     Install(PathBuf),
@@ -29,7 +29,7 @@ enum Mode {
 
 // A rolling volume never has the original top-level database layout.
 // A missing witness must not silently downgrade even before the first cut.
-struct Mount {
+pub(super) struct Mount {
     data: PathBuf,
     open: Open,
     progress: Option<PathBuf>,
@@ -49,7 +49,7 @@ fn install_root(parent: &Path, rotated: &Path, progress: &Path) -> std::io::Resu
 }
 
 impl Mode {
-    fn mount(self, data: &Path) -> std::io::Result<Mount> {
+    pub(super) fn mount(self, data: &Path) -> std::io::Result<Mount> {
         let invalid = std::io::ErrorKind::InvalidInput;
         if !data.is_absolute() {
             return Err(invalid.into());

@@ -377,3 +377,39 @@ async fn unreadable_or_missing_roots_do_not_authorize_fresh_installation() {
     assert!(!missing.exists());
     assert!(me.data.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn layout_rejects_aliases_or_downgrade_before_any_database_is_consulted() {
+    use boot::Mode;
+    // Existing, otherwise valid paths ensure the check for absolute inputs
+    // cannot be credited for a later directory lookup rejecting a missing path.
+    let work = tempfile::tempdir_in(".").unwrap();
+    let data = tempdir().unwrap();
+    let relative = Path::new(".").join(work.path().file_name().unwrap());
+    assert!(relative.is_dir() && !relative.is_absolute());
+    assert!(Mode::Create.mount(&relative).is_err());
+    assert!(Mode::Install(relative).mount(data.path()).is_err());
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+
+    let other = tempdir().unwrap();
+    let witness = other.path().to_path_buf();
+    let root = data.path();
+    let child = root.join("witness");
+    fs::create_dir(&child).unwrap();
+    assert!(Mode::Create.mount(root).is_err());
+    assert!(Mode::Fenced.mount(root).is_ok());
+    let marker = root.join("rolling-v1");
+    fs::write(&marker, b"not a directory").unwrap();
+    assert!(Mode::Resume(witness.clone()).mount(root).is_err());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(Mode::Resume(witness).mount(root).is_ok());
+    assert!(Mode::Fenced.mount(root).is_err());
+    assert!(Mode::Resume(child).mount(root).is_err());
+    assert!(
+        Mode::Resume(root.parent().unwrap().to_owned())
+            .mount(root)
+            .is_err()
+    );
+    assert!(Mode::Resume(root.to_owned()).mount(root).is_err());
+}
