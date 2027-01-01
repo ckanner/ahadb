@@ -67,6 +67,33 @@ class ReceiptClockControls(unittest.TestCase):
                              [label] if label.startswith("held_") else [])
             self.assertEqual(audit.request_owners(request(5_000_000_100, 6_000_000_000), {"one": current}), [])
 
+    def test_recovery_drain_waits_only_for_the_original_remaining_interval(self):
+        import discovery_contract as driver
+        with patch.object(driver.time, "monotonic_ns", side_effect=[110, 4_000_000_100, 5_000_000_100,
+                                                                    5_000_000_101]), \
+                patch.object(driver.time, "sleep") as sleep:
+            driver.drain_held_windows(100)
+            driver.drain_held_windows(100)
+        self.assertEqual([item.args for item in sleep.call_args_list], [(4.99999999,), (1.0,)])
+
+    def test_admission_recovery_excludes_both_held_workers_and_all_retries(self):
+        for first, second in ((100, 200), (200, 100)):
+            start = 5_000_000_200
+            current = call(start, start + 500, None, {})
+            observed = {"held_client_timeout": call(first, first + 1, None, {}),
+                        "held_client_abort": call(second, second + 1, None, {}),
+                        "after_release_0": current, "after_release_resume_0": call(start + 600, start + 950, None, {})}
+            audit.released_admission(observed)
+            current["request"]["monotonic_ns"] -= 1
+            with self.assertRaisesRegex(ValueError, "overlaps"):
+                audit.released_admission(observed)
+            current["request"]["monotonic_ns"] += 1
+            current["value"]["ok"] = False
+            with self.assertRaisesRegex(ValueError, "available again"):
+                audit.released_admission(observed)
+            with self.assertRaisesRegex(ValueError, "one attempt"):
+                audit.released_admission({**observed, "after_release_1": call(start + 501, start + 555, None, {})})
+
     def test_page_index_uses_receive_order_without_changing_trace_order(self):
         first = {"request": request(150, 500)}
         second = {"request": {**request(250, 300), "request_serial": 2}}
