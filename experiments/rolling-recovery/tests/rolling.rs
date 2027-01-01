@@ -1,5 +1,6 @@
 //! Three real Hosts and separate durable roots, with deterministic delivery.
 //! The driver alone implements election, persistence, voting and application.
+use ahadb_consensus::{CHUNK_BYTES, Certificate, InstallPlan, Receipt, Request, Sender};
 use ahadb_consensus::{
     ELECTION_TICKS, Entry, Error, Event, Group, Host, Id, Identity, MAX_SLOTS, Machine, Output,
     PROPOSAL_LIMIT, Packet, Progress, Proof, Result, RollPhase,
@@ -48,6 +49,7 @@ struct Audit {
     through: u64,
     commands: u64,
     chain: [u8; 32],
+    padding: usize,
 }
 
 impl Machine for Audit {
@@ -76,14 +78,15 @@ impl Machine for Audit {
         bytes.extend_from_slice(&index.to_be_bytes());
         bytes.extend_from_slice(&self.commands.to_be_bytes());
         bytes.extend_from_slice(&self.chain);
+        bytes.resize(88 + self.padding, 0x7a);
         Ok(bytes)
     }
 
     fn restore(&mut self, group: Group, index: u64, bytes: &[u8]) -> Result<()> {
-        assert_eq!(bytes.len(), 88);
+        assert_eq!(bytes.len(), 88 + self.padding);
         self.through = index;
         self.commands = u64::from_be_bytes(bytes[48..56].try_into().unwrap());
-        self.chain.copy_from_slice(&bytes[56..]);
+        self.chain.copy_from_slice(&bytes[56..88]);
         assert_eq!(self.snapshot(group, index).unwrap(), bytes);
         Ok(())
     }
@@ -102,11 +105,24 @@ struct Net {
 
 impl Net {
     fn start(root: &Path) -> Self {
+        Self::padded(root, 0)
+    }
+
+    fn padded(root: &Path, padding: usize) -> Self {
         let nodes = VOTERS
             .into_iter()
             .map(|n| {
-                let host = Host::create(&path(root, n), identity(n), &[G], id(n), Audit::default())
-                    .unwrap();
+                let host = Host::create(
+                    &path(root, n),
+                    identity(n),
+                    &[G],
+                    id(n),
+                    Audit {
+                        padding,
+                        ..Audit::default()
+                    },
+                )
+                .unwrap();
                 (n, host)
             })
             .collect();
@@ -367,6 +383,9 @@ fn child(mode: &str) -> ! {
         root.as_os_str(),
         std::env::var_os("AHADB_ROLL_ROOT").unwrap()
     );
+    if mode.starts_with("install-") {
+        install_child(&root, mode);
+    }
     let (mut net, t) = prepare(&root, mode.starts_with("v2-"));
     net.host(1)
         .compact_with(G, &t.next, &mut |phase| {
@@ -411,7 +430,8 @@ fn interrupt(root: &Path, mode: &str) {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let lock = File::open(path(root, 1)).unwrap().try_lock();
+    let target = if mode.starts_with("install-") { 3 } else { 1 };
+    let lock = File::open(path(root, target)).unwrap().try_lock();
     process.kill().unwrap();
     assert_eq!(process.wait().unwrap().signal(), Some(9));
     assert!(matches!(lock, Err(TryLockError::WouldBlock)));
@@ -504,5 +524,291 @@ fn real_kill_at_generation_and_pointer_barriers() {
             assert_eq!(ready.prove(G).unwrap().statement().index, t.progress.commit);
             println!("ROLL,{mode}");
         }
+    }
+}
+
+const PADDING: usize = 2 * CHUNK_BYTES + 17;
+
+fn padded() -> Audit {
+    Audit {
+        padding: PADDING,
+        ..Audit::default()
+    }
+}
+
+fn behind(
+    root: &Path,
+    upgraded: bool,
+    each: u64,
+) -> (Net, Certificate, InstallPlan, Request, Sender) {
+    let mut net = Net::padded(root, PADDING);
+    net.write(1, 3, 0);
+    net.converge(1);
+    let previous = upgraded.then(|| {
+        let proofs = net.proofs();
+        net.roll_all(&proofs);
+        Certificate::unanimous(&proofs).unwrap()
+    });
+    let old = net.tip(3);
+    drop(net.nodes.remove(&3).unwrap());
+    let mut current = None;
+    for _ in 0..3 {
+        net.write(1, each, 3);
+        for _ in 0..2 {
+            net.deliver(1, Event::Tick, 3);
+        }
+        let receipts = [1, 2].map(|n| net.host(n).prove(G).unwrap());
+        let votes = Certificate::new(VOTERS.map(identity), &receipts).unwrap();
+        for n in [1, 2] {
+            let candidate = net.host(n).candidate(G).unwrap().1.to_vec();
+            let prior = net.tip(n);
+            net.host(n).compact_certified(G, &votes).unwrap();
+            assert_eq!(net.tip(n), prior);
+            assert_eq!(net.host(n).export_snapshot(G, &votes).unwrap(), candidate);
+        }
+        current = Some(votes);
+    }
+    let votes = current.unwrap();
+    net.write(1, 4, 3);
+    let db = path(root, 3);
+    let stale = match previous.as_ref() {
+        Some(cert) => Host::recover_certified(&db, identity(3), (G, old), cert, id(33), padded()),
+        None => Host::recover_exact(&db, identity(3), &[(G, old)], id(33), padded()),
+    }
+    .unwrap();
+    net.nodes.insert(3, stale);
+    for _ in 0..40 {
+        net.deliver(1, Event::Tick, 0);
+        if let Some(request) = net
+            .host(1)
+            .snapshot_requests(G)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.target == 3)
+        {
+            let sender = net.host(1).open_snapshot(request, &votes).unwrap();
+            assert_eq!(sender.ticket().index, votes.index());
+            assert_eq!(sender.fragments().len(), 3);
+            assert!(matches!(
+                net.host(1).open_snapshot(request, &votes),
+                Err(Error::Busy)
+            ));
+            let plan = InstallPlan::new(
+                identity(3),
+                (G, net.tip(3)),
+                previous.as_ref(),
+                identity(1),
+                &votes,
+                sender.ticket(),
+            )
+            .unwrap();
+            assert!(plan.begin(&db).is_err());
+            drop(net.nodes.remove(&3).unwrap());
+            return (net, votes, plan, request, sender);
+        }
+    }
+    panic!("RawNode never requested a certified snapshot");
+}
+
+#[test]
+fn catchup_two_members_continue_then_third_rejoins_via_certified_snapshot() {
+    let root = tempdir().unwrap();
+    let (mut net, votes, plan, request, sender) = behind(root.path(), true, 96);
+    assert!(net.tip(1).commit > MAX_SLOTS);
+    let db = path(root.path(), 3);
+    let mut receiver = plan.begin(&db).unwrap();
+    for chunk in sender.fragments() {
+        receiver.push(identity(1), chunk).unwrap();
+    }
+    let (restored, ack) = receiver.finish(id(35), padded()).unwrap();
+    assert_eq!(restored.floor(G).unwrap(), votes.index());
+    assert_eq!(restored.status(G).unwrap().progress, plan.progress());
+    assert_eq!(ack.statement(), (sender.ticket(), plan.progress()));
+    net.nodes.insert(3, restored);
+    net.host(1).snapshot_accepted(ack).unwrap();
+    assert!(net.host(1).snapshot_accepted(ack).is_err());
+    assert!(net.host(1).snapshot_failed(request).is_err());
+    net.converge(1);
+    assert_eq!(net.model(3).commands, 3 + 3 * 96 + 4);
+    net.write(1, 2, 0);
+    net.converge(1);
+    let tip = net.tip(3);
+    drop(net.nodes.remove(&3));
+    let cold =
+        Host::recover_certified(&db, identity(3), (G, tip), &votes, id(36), padded()).unwrap();
+    assert_eq!(cold.local().unwrap(), net.model(1));
+    println!("ROLL,third-rejoins");
+}
+
+#[test]
+fn catchup_bad_fragments_do_not_change_the_old_volume_or_allow_stale_ack() {
+    let root = tempdir().unwrap();
+    let (mut net, votes, plan, request, sender) = behind(root.path(), false, 1);
+    let db = path(root.path(), 3);
+    let before = fs::read(db.join("checkpoint")).unwrap();
+    let fragments: Vec<_> = sender.fragments().collect();
+    for malformed in [
+        "late",
+        "repeat",
+        "omitted",
+        "oversize",
+        "checksum",
+        "stale",
+        "wrong volume",
+    ] {
+        let mut reader = plan.begin(&db).unwrap();
+        assert!(plan.begin(&db).is_err());
+        let mut bad = fragments[0];
+        let overflow = vec![1u8; CHUNK_BYTES + 1];
+        let mut source = identity(1);
+        match malformed {
+            "late" => bad = fragments[2],
+            "repeat" => reader.push(source, bad).unwrap(),
+            "omitted" => {
+                reader.push(source, bad).unwrap();
+                assert!(reader.finish(id(40), padded()).is_err());
+                assert_eq!(before, fs::read(db.join("checkpoint")).unwrap());
+                continue;
+            }
+            "oversize" => bad.bytes = &overflow,
+            "checksum" => bad.checksum[0] ^= 1,
+            "stale" => bad.ticket.boot = id(43),
+            _ => source.volume_incarnation = id(888),
+        }
+        assert!(reader.push(source, bad).is_err(), "{malformed}");
+        assert!(reader.finish(id(41), padded()).is_err());
+        assert_eq!(before, fs::read(db.join("checkpoint")).unwrap());
+    }
+    net.host(1).snapshot_failed(request).unwrap();
+    let mut receiver = plan.begin(&db).unwrap();
+    for chunk in sender.fragments() {
+        receiver.push(identity(1), chunk).unwrap();
+    }
+    let (node, late) = receiver.finish(id(42), padded()).unwrap();
+    assert_eq!(node.floor(G).unwrap(), votes.index());
+    assert!(Receipt::authenticated(identity(2), sender.ticket(), plan.progress()).is_err());
+    assert!(net.host(1).snapshot_accepted(late).is_err());
+    // A later genuine append response is still required after timeout.
+    net.nodes.insert(3, node);
+    for _ in 0..10 {
+        net.deliver(1, Event::Tick, 0);
+        if let Some(retry) = net.host(1).snapshot_requests(G).unwrap().first().copied() {
+            let refreshed = net.host(1).open_snapshot(retry, &votes).unwrap();
+            assert_ne!(refreshed.ticket().sequence, sender.ticket().sequence);
+            let before = net.tip(3);
+            let receipt = net
+                .host(3)
+                .confirm_snapshot(identity(1), &votes, refreshed.ticket())
+                .unwrap();
+            assert_eq!(net.tip(3), before);
+            net.host(1).snapshot_accepted(receipt).unwrap();
+            net.converge(1);
+            println!("ROLL,reconfirm");
+            return;
+        }
+    }
+    panic!("timed-out snapshot neither retried nor reconfirmed");
+}
+
+fn install_child(root: &Path, mode: &str) -> ! {
+    let (mut net, _, plan, _, sender) = behind(root, true, 1);
+    let mut receiver = plan.begin(&path(root, 3)).unwrap();
+    for part in sender.fragments() {
+        receiver.push(identity(1), part).unwrap();
+    }
+    let (_host, ack) = receiver
+        .finish_with(id(71), padded(), &mut |phase| {
+            if (phase == RollPhase::PointerStaged && mode == "install-staged")
+                || (phase == RollPhase::PointerDurable && mode == "install-published")
+            {
+                parked(root, mode);
+            }
+        })
+        .unwrap();
+    assert_eq!(mode, "install-acked");
+    net.host(1).snapshot_accepted(ack).unwrap();
+    parked(root, mode)
+}
+
+#[test]
+fn catchup_kill_reconciles_exact_old_and_new_tips_even_if_confirmation_was_lost() {
+    let reference = tempdir().unwrap();
+    let (net, votes, plan, _, _) = behind(reference.path(), true, 1);
+    let old = fs::read(path(reference.path(), 3).join("checkpoint")).unwrap();
+    drop(net);
+    for mode in ["install-staged", "install-published", "install-acked"] {
+        let tmp = tempdir().unwrap();
+        interrupt(tmp.path(), mode);
+        let db = path(tmp.path(), 3);
+        let (node, receipt) = Host::reconcile_install(&db, &plan, id(72), padded()).unwrap();
+        assert_eq!(receipt.is_some(), mode != "install-staged");
+        if let Some(receipt) = receipt {
+            assert_eq!(receipt.statement().1, plan.progress());
+            assert_eq!(node.status(G).unwrap().progress, plan.progress());
+            assert_eq!(node.floor(G).unwrap(), votes.index());
+            assert_eq!(node.local().unwrap().commands, 6);
+        } else {
+            assert_eq!(fs::read(db.join("checkpoint")).unwrap(), old);
+            assert_eq!(node.local().unwrap().commands, 3);
+        }
+        assert_eq!(db.read_dir().unwrap().count(), 2);
+        println!("ROLL,{mode}");
+    }
+}
+
+#[test]
+fn catchup_disk_damage_around_transfer_ack_never_selects_an_older_image() {
+    for after_ack in [false, true] {
+        let tmp = tempdir().unwrap();
+        let (mut net, votes, plan, _, sender) = behind(tmp.path(), true, 1);
+        let db = path(tmp.path(), 3);
+        let img = db.join(format!("roll-{:016x}/image", votes.index()));
+        let mut reader = plan.begin(&db).unwrap();
+        for part in sender.fragments() {
+            reader.push(identity(1), part).unwrap();
+        }
+        let outcome = reader.finish_with(id(80), padded(), &mut |phase| {
+            if !after_ack && phase == RollPhase::PointerDurable {
+                fs::write(&img, b"damaged before response").unwrap();
+            }
+        });
+        if after_ack {
+            let (active, ack) = outcome.unwrap();
+            net.host(1).snapshot_accepted(ack).unwrap();
+            drop(active);
+            fs::write(&img, b"damaged after response").unwrap();
+        } else {
+            assert!(outcome.is_err());
+            assert_eq!(db.read_dir().unwrap().count(), 3);
+        }
+        assert!(Host::reconcile_install(&db, &plan, id(81), padded()).is_err());
+        assert!(
+            Host::recover_certified(
+                &db,
+                identity(3),
+                (G, plan.progress()),
+                &votes,
+                id(82),
+                padded()
+            )
+            .is_err()
+        );
+        net.write(1, 3, 3);
+        let tip = net.tip(1);
+        let mut replay = Progress {
+            term: tip.term,
+            last_index: votes.index(),
+            last_term: votes.anchor().term,
+            digest: votes.anchor().digest,
+            ..Default::default()
+        };
+        for i in votes.index() + 1..=tip.commit {
+            replay = replay
+                .extend_verified(&net.host(1).committed_entry(G, i).unwrap())
+                .unwrap();
+        }
+        assert_eq!(replay.digest, tip.digest);
+        assert_eq!(replay.commit, 0);
+        println!("ROLL,damage-{after_ack}");
     }
 }

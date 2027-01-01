@@ -1049,3 +1049,57 @@ fn certified_cut_verification_alone_cannot_advance_the_volume() {
     );
     assert!(matches!(v.progress(GROUP), Err(Error::Quarantined)));
 }
+
+#[test]
+fn detached_steps_and_empty_replacement_suffix_share_the_same_entry_chain() {
+    let (tmp, source) = path();
+    let mut v = Volume::create(&source, ID, &[GROUP]).unwrap();
+    let input: Vec<_> = (1..=8).map(|i| entry(i, i)).collect();
+    let p = v.persist(GROUP, &input, Some(&hard(8, 2, 8))).unwrap();
+    let mut detached = Progress {
+        term: p.term,
+        vote: p.vote,
+        ..Progress::default()
+    };
+    for item in &input {
+        detached = detached.extend_verified(item).unwrap();
+    }
+    assert_eq!(detached.digest, p.digest);
+    assert_eq!(detached.commit, 0);
+    assert!(detached.extend_verified(&entry(10, 8)).is_err());
+    let cut = anchor(p);
+    let installed = tmp.path().join("installed");
+    assert!(Volume::create_compacted(&installed, ID, GROUP, p, Anchor { term: 9, ..cut }).is_err());
+    assert!(
+        Volume::create_compacted(
+            &installed,
+            ID,
+            GROUP,
+            p,
+            Anchor {
+                digest: [0; 32],
+                ..cut
+            }
+        )
+        .is_err()
+    );
+    assert!(!installed.exists());
+    let mut v = Volume::create_compacted(&installed, ID, GROUP, p, cut).unwrap();
+    assert!(v.entry(GROUP, p.commit).unwrap().is_none());
+    let after = v
+        .persist(GROUP, &[entry(9, 9)], Some(&hard(9, 1, 9)))
+        .unwrap();
+    drop(v);
+    let mut v = Volume::recover_compacted(&installed, ID, GROUP, after, cut).unwrap();
+    assert_eq!(v.entry(GROUP, 9).unwrap(), Some(entry(9, 9)));
+}
+
+#[test]
+fn active_generation_reverification_rejects_missing_live_file_names() {
+    let (_tmp, path) = path();
+    let mut v = Volume::create(&path, ID, &[GROUP]).unwrap();
+    v.verify_live().unwrap();
+    fs::remove_file(path.join("LOCK")).unwrap();
+    assert!(v.verify_live().is_err());
+    assert!(matches!(v.verify_live(), Err(Error::Quarantined)));
+}

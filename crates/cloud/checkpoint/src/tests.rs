@@ -1062,3 +1062,191 @@ fn interruption_while_retiring_old_generation_requires_another_verified_open() {
     assert_eq!(v.progress(A).unwrap(), p);
     assert_eq!(image.unwrap().bytes, b"x");
 }
+
+fn replacement(prior: Progress, previous: Option<Anchor>) -> Replacement {
+    let mut tail = prior;
+    for index in prior.last_index + 1..=7 {
+        tail = tail.extend_verified(&entry(index, 3)).unwrap();
+    }
+    Replacement {
+        prior,
+        previous,
+        next: cut(tail, b"replacement"),
+        leader_term: 4,
+    }
+}
+
+fn install_fixture(root: &Path, rolled: bool) -> (Volume, Replacement) {
+    let mut v = Volume::create(root, ID, &[A]).unwrap();
+    let hard = HardState {
+        term: 4,
+        vote: 2,
+        commit: 1,
+        ..Default::default()
+    };
+    let prefix = v.persist(A, &[entry(1, 1)], Some(&hard)).unwrap();
+    let prev = rolled.then(|| {
+        let c = cut(prefix, b"first");
+        v.compact(A, c, b"first", &mut |_| {}).unwrap();
+        c
+    });
+    let prior = v.persist(A, &[entry(2, 2)], None).unwrap();
+    let change = replacement(prior, prev);
+    (v, change)
+}
+
+#[test]
+fn remote_replacement_cannot_skip_an_old_vote_or_an_ambiguous_tail() {
+    let (_tmp, root) = path();
+    let (mut v, p) = install_fixture(&root, true);
+    let old = p.prior;
+    let c = p.next;
+    let prev = p.previous.unwrap();
+    let expected = p.progress().unwrap();
+    assert_eq!((expected.term, expected.vote, expected.commit), (4, 2, 7));
+    let raised = Replacement {
+        leader_term: 5,
+        ..p
+    }
+    .progress()
+    .unwrap();
+    assert_eq!((raised.term, raised.vote), (5, 0));
+    for wrong in [
+        Replacement {
+            prior: Progress { commit: 3, ..old },
+            ..p
+        },
+        Replacement {
+            prior: Progress { vote: 4, ..old },
+            ..p
+        },
+        Replacement {
+            prior: Progress {
+                last_term: 5,
+                ..old
+            },
+            ..p
+        },
+        Replacement {
+            leader_term: 3,
+            ..p
+        },
+        Replacement {
+            next: Anchor { term: 5, ..c },
+            ..p
+        },
+        Replacement {
+            next: Anchor { index: 2, ..c },
+            ..p
+        },
+        Replacement {
+            next: Anchor {
+                index: u64::MAX,
+                ..c
+            },
+            ..p
+        },
+        Replacement {
+            next: Anchor { term: 0, ..c },
+            ..p
+        },
+        Replacement {
+            next: Anchor { term: 1, ..c },
+            ..p
+        },
+        Replacement {
+            previous: Some(Anchor { index: 2, ..prev }),
+            ..p
+        },
+        Replacement {
+            previous: Some(Anchor {
+                voters: [ID.deployment; 3],
+                ..prev
+            }),
+            ..p
+        },
+    ] {
+        assert!(wrong.progress().is_err(), "{wrong:?}");
+        assert!(v.replace(A, wrong, b"replacement", &mut |_| {}).is_err());
+        assert!(Volume::recover_replacement(&root, ID, A, wrong).is_err());
+        assert_eq!(v.progress(A).unwrap(), old);
+    }
+    assert!(v.export(B, prev).is_err());
+    assert!(v.export(A, c).is_err());
+    assert_eq!(v.export(A, prev).unwrap().bytes, b"first");
+    assert!(v.replace(B, p, b"replacement", &mut |_| {}).is_err());
+    assert!(v.replace(A, p, b"short", &mut |_| {}).is_err());
+    assert!(
+        v.replace(
+            A,
+            Replacement {
+                previous: None,
+                ..p
+            },
+            b"replacement",
+            &mut |_| {}
+        )
+        .is_err()
+    );
+    v.replace(A, p, b"replacement", &mut |_| {}).unwrap();
+    assert_eq!(v.progress(A).unwrap(), expected);
+    assert_eq!(v.entry(A, 2).unwrap(), None);
+    assert_eq!(v.export(A, c).unwrap().bytes, b"replacement");
+    fs::write(root.join("roll-0000000000000007/image"), b"torn").unwrap();
+    assert!(v.export(A, c).is_err());
+    frozen(&mut v);
+    let (_tmp, root) = path();
+    let mut multi = Volume::create(&root, ID, &[A, B]).unwrap();
+    assert!(
+        multi
+            .replace(
+                A,
+                Replacement {
+                    prior: Progress::default(),
+                    previous: None,
+                    ..p
+                },
+                b"replacement",
+                &mut |_| {}
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn replacement_recovery_matches_both_different_progress_records() {
+    for rolled in [false, true] {
+        for phase in [
+            RollPhase::GenerationDurable,
+            RollPhase::PointerStaged,
+            RollPhase::PointerDurable,
+        ] {
+            let (_tmp, root) = path();
+            let (mut v, p) = install_fixture(&root, rolled);
+            let fail = catch_unwind(AssertUnwindSafe(|| {
+                v.replace(A, p, b"replacement", &mut |s| assert_ne!(s, phase))
+            }));
+            assert!(fail.is_err());
+            frozen(&mut v);
+            drop(v);
+            let (mut v, image) = Volume::recover_replacement(&root, ID, A, p).unwrap();
+            if phase == RollPhase::PointerDurable {
+                assert_eq!(image.unwrap().anchor, p.next);
+                assert_eq!(v.progress(A).unwrap(), p.progress().unwrap());
+            } else {
+                assert_eq!(image.map(|i| i.anchor), p.previous);
+                assert_eq!(v.progress(A).unwrap(), p.prior);
+                assert_eq!(v.entry(A, 2).unwrap(), Some(entry(2, 2)));
+            }
+        }
+    }
+}
+
+#[test]
+fn active_snapshot_export_rechecks_the_matching_log() {
+    let (_tmp, root) = path();
+    let (mut v, p) = install_fixture(&root, true);
+    fs::remove_file(root.join("roll-0000000000000001/log/LOCK")).unwrap();
+    assert!(v.export(A, p.previous.unwrap()).is_err());
+    frozen(&mut v);
+}

@@ -19,6 +19,64 @@ pub struct Image {
     pub bytes: Vec<u8>,
 }
 
+/// A fenced replica may receive a certified cut beyond its entire old
+/// log. No local vote is copied from the sending leader. Transitions with
+/// an ambiguous suffix, a lower term or a changed roster are unsupported.
+#[derive(Clone, Copy, Debug)]
+pub struct Replacement {
+    pub previous: Option<Anchor>,
+    pub prior: Progress,
+    pub next: Anchor,
+    pub leader_term: u64,
+}
+
+impl Replacement {
+    pub fn progress(self) -> Result<Progress> {
+        let old = self.prior;
+        let cut = self.next;
+        if old.commit > old.last_index
+            || old.vote > 3
+            || old.last_term > old.term
+            || self.leader_term < old.term
+            || self.leader_term < cut.term
+        {
+            return Err(Error::HardState);
+        }
+        if cut.index <= old.last_index
+            || cut.index == u64::MAX
+            || cut.term == 0
+            || cut.term < old.last_term
+        {
+            return Err(Error::Conflict);
+        }
+        if let Some(prev) = self.previous
+            && (prev.index > old.commit || prev.voters != cut.voters)
+        {
+            return Err(Error::Mismatch);
+        }
+        Ok(Progress {
+            term: self.leader_term,
+            vote: if self.leader_term == old.term {
+                old.vote
+            } else {
+                0
+            },
+            commit: cut.index,
+            last_index: cut.index,
+            last_term: cut.term,
+            digest: cut.digest,
+        })
+    }
+}
+
+struct Generation<'a> {
+    group: Group,
+    anchor: Anchor,
+    progress: Progress,
+    bytes: &'a [u8],
+    replacement: bool,
+}
+
 pub fn image_digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
@@ -268,6 +326,46 @@ impl Volume {
         Ok(image)
     }
 
+    pub fn export(&mut self, group: Group, expected: Anchor) -> Result<Image> {
+        self.progress(group)?;
+        self.quarantined = true;
+        let image = self.installed()?;
+        self.log.verify_live()?;
+        self.quarantined = false;
+        image
+            .filter(|i| i.anchor == expected)
+            .ok_or(Error::Mismatch)
+    }
+
+    /// Install a strictly higher certified prefix on a fenced node. The
+    /// externally recorded plan contains both exact progress expectations.
+    pub fn replace(
+        &mut self,
+        group: Group,
+        plan: Replacement,
+        bytes: &[u8],
+        observe: &mut dyn FnMut(RollPhase),
+    ) -> Result<()> {
+        if self.progress(group)? != plan.prior
+            || self.anchor() != plan.previous
+            || self.witness.slots.len() != 1
+        {
+            return Err(Error::Mismatch);
+        }
+        let progress = plan.progress()?;
+        self.publish_generation(
+            Generation {
+                group,
+                progress,
+                anchor: plan.next,
+                bytes,
+                replacement: true,
+            },
+            observe,
+            &mut File::sync_all,
+        )
+    }
+
     /// Rewrite a single certified group without changing its absolute tip
     /// or hard state. After an uncertain I/O result this handle stays frozen.
     pub fn compact(
@@ -293,6 +391,32 @@ impl Volume {
             return Err(Error::Roster);
         }
         increasing(self.anchor(), anchor, progress)?;
+        self.publish_generation(
+            Generation {
+                group,
+                anchor,
+                progress,
+                bytes,
+                replacement: false,
+            },
+            observe,
+            sync,
+        )
+    }
+
+    fn publish_generation(
+        &mut self,
+        generation: Generation<'_>,
+        observe: &mut dyn FnMut(RollPhase),
+        sync: Barrier<'_>,
+    ) -> Result<()> {
+        let Generation {
+            group,
+            anchor,
+            progress,
+            bytes,
+            replacement,
+        } = generation;
         verify_image(anchor, bytes)?;
         self.quarantined = true;
         self.installed()?;
@@ -302,10 +426,15 @@ impl Volume {
         let base = d.base(next);
         stage(&base, bytes, sync)?;
         let log_path = base.join(LOG);
-        drop(self.log.roll(&log_path, group, anchor)?);
+        let id = self.witness.identity;
+        let created = if replacement {
+            Log::create_compacted(&log_path, id, group, progress, anchor)
+        } else {
+            self.log.roll(&log_path, group, anchor)
+        };
+        drop(created?);
         File::open(&base).and_then(|dir| sync(&dir))?;
         sync(&d.lock)?;
-        let id = self.witness.identity;
         drop(open_generation(&base, id, group, progress, anchor)?);
         observe(RollPhase::GenerationDurable);
 
@@ -350,19 +479,53 @@ impl Volume {
         mode: Recovery,
         sync: Barrier<'_>,
     ) -> Result<(Self, Option<Image>)> {
+        let before = match mode {
+            Recovery::Strict => None,
+            Recovery::Transition { previous } => {
+                increasing(previous, next, expected.1)?;
+                Some((expected.1, previous))
+            }
+        };
+        Self::resolve(root, id, expected, next, before, sync)
+    }
+
+    pub fn recover_replacement(
+        root: &Path,
+        id: Identity,
+        group: Group,
+        plan: Replacement,
+    ) -> Result<(Self, Option<Image>)> {
+        let progress = plan.progress()?;
+        Self::resolve(
+            root,
+            id,
+            (group, progress),
+            plan.next,
+            Some((plan.prior, plan.previous)),
+            &mut File::sync_all,
+        )
+    }
+
+    fn resolve(
+        root: &Path,
+        id: Identity,
+        expected: (Group, Progress),
+        next: Anchor,
+        before: Option<(Progress, Option<Anchor>)>,
+        sync: Barrier<'_>,
+    ) -> Result<(Self, Option<Image>)> {
         let mut d = Directory::acquire(root, false)?;
         let after = point(id, expected, Some(next));
         let head = d.root.join(HEAD);
         let raw = bounded_read(&head, after.size())?;
-        let (witness, cleanup) = match mode {
-            Recovery::Strict => (after, None),
-            Recovery::Transition { previous } => {
-                increasing(previous, next, expected.1)?;
+        let (witness, cleanup) = match before {
+            None => (after, None),
+            Some((prior, previous)) => {
                 if raw == after.encode() {
                     (after, Some((previous.map(|a| a.index), None)))
                 } else {
                     (
-                        point(id, expected, previous),
+                        point(id, (expected.0, prior), previous),
                         Some((Some(next.index), Some(after.size()))),
                     )
                 }
@@ -377,7 +540,8 @@ impl Volume {
                 None
             }
         };
-        let (group, progress) = expected;
+        let group = expected.0;
+        let progress = witness.slots[&group];
         let (log, image) = match witness.anchor {
             Some(anchor) => {
                 let image = load(&d.base(d.active), anchor)?;
@@ -386,7 +550,7 @@ impl Volume {
                     Some(image),
                 )
             }
-            None => (Log::recover(&d.log(), id, &[expected])?, None),
+            None => (Log::recover(&d.log(), id, &[(group, progress)])?, None),
         };
         d.seal(sync)?;
         if let Some(plan) = retire {

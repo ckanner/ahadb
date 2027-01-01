@@ -74,6 +74,13 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Recompute one authenticated chain step for a detached replay. Start
+    /// at a trusted prefix, with term set to the final trusted upper bound.
+    /// This only advances last_index/last_term/digest, never commit or vote.
+    pub fn extend_verified(mut self, entry: &Entry) -> Result<Self> {
+        self.extend(entry).map(|_| self)
+    }
+
     pub fn hard_state(self) -> HardState {
         HardState {
             term: self.term,

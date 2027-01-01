@@ -41,36 +41,6 @@ impl Proof {
     }
 }
 
-fn certified(identity: Identity, group: Group, proofs: &[Proof; 3]) -> Result<Anchor> {
-    policy::host(identity, 1)?;
-    let mut ordered = *proofs;
-    ordered.sort_by_key(|p| p.0.identity.node);
-    let cut = ordered[identity.node.get() as usize - 1].0;
-    if cut.identity != identity || cut.group != group {
-        return Err(Error::Identity);
-    }
-    for (n, proof) in ordered.iter().enumerate() {
-        let voter = proof.0.identity;
-        if voter.node.get() != n as u128 + 1 || voter.deployment != identity.deployment {
-            return Err(Error::Identity);
-        }
-        let expected = Statement {
-            identity: voter,
-            ..cut
-        };
-        if expected != proof.0 {
-            return Err(Error::Inconsistent);
-        }
-    }
-    Ok(Anchor {
-        index: cut.index,
-        term: cut.term,
-        digest: cut.digest,
-        state: cut.state,
-        voters: ordered.map(|p| p.0.identity.volume_incarnation),
-    })
-}
-
 fn same_roster(previous: Option<Anchor>, next: Anchor) -> Result<()> {
     if previous.is_some_and(|p| p.voters != next.voters) {
         return Err(Error::Identity);
@@ -78,7 +48,11 @@ fn same_roster(previous: Option<Anchor>, next: Anchor) -> Result<()> {
     Ok(())
 }
 
-fn restore(machine: &mut dyn Machine, group: Group, image: Option<Image>) -> Result<()> {
+pub(super) fn restore(
+    machine: &mut dyn Machine,
+    group: Group,
+    image: Option<&Image>,
+) -> Result<()> {
     if let Some(image) = image {
         let index = image.anchor.index;
         machine.restore(group, index, &image.bytes)?;
@@ -116,7 +90,7 @@ pub(super) fn rebuild(
 }
 
 impl<M: Machine> Host<M> {
-    fn peer(&self, group: Group) -> Result<&Peer> {
+    pub(super) fn peer(&self, group: Group) -> Result<&Peer> {
         self.local()?;
         self.peers.get(&group).ok_or(Error::Identity)
     }
@@ -129,6 +103,46 @@ impl<M: Machine> Host<M> {
 
     pub fn floor(&self, group: Group) -> Result<u64> {
         Ok(self.peer(group)?.floor)
+    }
+
+    /// Borrow the currently attested image without disk I/O. Publication
+    /// requires an independently verified certificate and a matching cut.
+    pub fn candidate(&self, group: Group) -> Result<(Proof, &[u8])> {
+        self.peer(group)?;
+        self.candidate
+            .as_ref()
+            .map(|(p, bytes)| (*p, bytes.as_slice()))
+            .ok_or(Error::Unavailable)
+    }
+
+    /// Read the durable image only if it matches the requested certificate.
+    pub fn export_snapshot(&mut self, group: Group, votes: &Certificate) -> Result<Vec<u8>> {
+        let cut = votes.check(self.peer(group)?.identity, group)?;
+        if self.volume.anchor() != Some(cut) {
+            return Err(Error::Unavailable);
+        }
+        self.isolated = true;
+        let image = self.volume.export(group, cut)?;
+        self.isolated = false;
+        Ok(image.bytes)
+    }
+
+    /// A local archival view only. Never expose a pending command or a
+    /// compacted index; this interface is not a client read barrier.
+    pub fn committed_entry(&mut self, group: Group, index: u64) -> Result<Entry> {
+        let peer = self.peer(group)?;
+        let status = peer.status();
+        if index <= peer.floor || index > status.applied.min(status.progress.commit) {
+            return Err(Error::Unavailable);
+        }
+        self.isolated = true;
+        let entry = self
+            .volume
+            .entry(group, index)
+            .map_err(Error::Storage)
+            .and_then(|entry| entry.ok_or(Error::Inconsistent))?;
+        self.isolated = false;
+        Ok(entry)
     }
 
     fn quiet(&self, group: Group) -> Result<&Peer> {
@@ -171,15 +185,18 @@ impl<M: Machine> Host<M> {
     /// Rebuild a previously certified candidate after process loss, even
     /// with an outstanding uncommitted suffix. Use a fresh, independent
     /// scratch projection; never change the live machine or issue a new vote.
-    pub fn rebuild_candidate(
+    pub fn rebuild_candidate(&mut self, group: Group, proofs: &[Proof; 3], fresh: M) -> Result<()> {
+        self.rebuild_certified(group, &Certificate::unanimous(proofs)?, fresh)
+    }
+
+    pub fn rebuild_certified(
         &mut self,
         group: Group,
-        proofs: &[Proof; 3],
+        votes: &Certificate,
         mut fresh: M,
     ) -> Result<()> {
         let peer = self.quiet(group)?;
-        let id = peer.identity;
-        let cut = certified(id, group, proofs)?;
+        let (cut, local) = votes.signer(peer.identity, group)?;
         same_roster(self.volume.anchor(), cut)?;
         let floor = peer.floor;
         if cut.index <= floor || cut.index > peer.status().applied {
@@ -187,15 +204,11 @@ impl<M: Machine> Host<M> {
         }
         self.isolated = true;
         let image = self.volume.basis(group, cut)?;
-        restore(&mut fresh, group, image)?;
+        restore(&mut fresh, group, image.as_ref())?;
         let bytes = rebuild(&mut fresh, group, floor, cut, &mut |index| {
             self.volume.entry(group, index)
         })?;
-        let local = proofs
-            .iter()
-            .find(|p| p.0.identity == id)
-            .expect("certified local voter");
-        self.candidate = Some((*local, bytes));
+        self.candidate = Some((local, bytes));
         self.isolated = false;
         Ok(())
     }
@@ -214,11 +227,26 @@ impl<M: Machine> Host<M> {
         proofs: &[Proof; 3],
         observe: &mut dyn FnMut(RollPhase),
     ) -> Result<()> {
+        self.compact_certified_with(group, &Certificate::unanimous(proofs)?, observe)
+    }
+
+    /// The local node must be one of the signers. Absent members rejoin
+    /// using a separate authenticated replacement operation.
+    pub fn compact_certified(&mut self, group: Group, votes: &Certificate) -> Result<()> {
+        self.compact_certified_with(group, votes, &mut |_| {})
+    }
+
+    pub fn compact_certified_with(
+        &mut self,
+        group: Group,
+        votes: &Certificate,
+        observe: &mut dyn FnMut(RollPhase),
+    ) -> Result<()> {
         let peer = self.quiet(group)?;
-        let cut = certified(peer.identity, group, proofs)?;
+        let (cut, signed) = votes.signer(peer.identity, group)?;
         same_roster(self.volume.anchor(), cut)?;
         let (local, bytes) = self.candidate.as_ref().ok_or(Error::Unavailable)?;
-        if !proofs.contains(local) {
+        if *local != signed {
             return Err(Error::Inconsistent);
         }
         self.isolated = true;
@@ -241,7 +269,25 @@ impl<M: Machine> Host<M> {
         boot: Id,
         machine: M,
     ) -> Result<Self> {
-        let cut = certified(identity, expected.0, proofs)?;
+        Self::recover_certified(
+            root,
+            identity,
+            expected,
+            &Certificate::unanimous(proofs)?,
+            boot,
+            machine,
+        )
+    }
+
+    pub fn recover_certified(
+        root: &Path,
+        identity: Identity,
+        expected: (Group, Progress),
+        votes: &Certificate,
+        boot: Id,
+        machine: M,
+    ) -> Result<Self> {
+        let cut = votes.check(identity, expected.0)?;
         Self::resume(
             root,
             identity,
@@ -264,9 +310,30 @@ impl<M: Machine> Host<M> {
         boot: Id,
         machine: M,
     ) -> Result<Self> {
-        let cut = certified(identity, expected.0, next)?;
+        let previous = previous.map(Certificate::unanimous).transpose()?;
+        Self::reconcile_certified(
+            root,
+            identity,
+            expected,
+            previous.as_ref(),
+            &Certificate::unanimous(next)?,
+            boot,
+            machine,
+        )
+    }
+
+    pub fn reconcile_certified(
+        root: &Path,
+        identity: Identity,
+        expected: (Group, Progress),
+        previous: Option<&Certificate>,
+        next: &Certificate,
+        boot: Id,
+        machine: M,
+    ) -> Result<Self> {
+        let cut = next.check(identity, expected.0)?;
         let previous = previous
-            .map(|p| certified(identity, expected.0, p))
+            .map(|p| p.check(identity, expected.0))
             .transpose()?;
         same_roster(previous, cut)?;
         Self::resume(
@@ -291,7 +358,7 @@ impl<M: Machine> Host<M> {
     ) -> Result<Self> {
         let (volume, image) = Volume::recover_roll(root, identity, expected, cut, mode)?;
         let group = expected.0;
-        restore(&mut machine, group, image)?;
+        restore(&mut machine, group, image.as_ref())?;
         Self::start(volume, identity, &[group], boot, machine)
     }
 }
