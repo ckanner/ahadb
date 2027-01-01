@@ -245,11 +245,16 @@ fn cpu_bandwidth_requires_ordinary_policy_and_no_extended_scheduler() {
     fake.mounts.get_mut(&directory).unwrap().kind = TMPFS;
     assert!(fake.admit().is_err());
     // Exercise the actual per-thread proc ABI without mutating scheduling.
-    let actual = Native
-        .read(Path::new("/proc/thread-self/stat"), 8192)
-        .unwrap();
-    let fields = actual.rsplit_once(") ").unwrap().1;
-    assert_eq!(fields.split_ascii_whitespace().nth(38).unwrap(), "0");
+    let actual = Native.read(Path::new("/proc/thread-self/stat"), 8192);
+    if cfg!(target_os = "linux") {
+        let actual = actual.unwrap();
+        let fields = actual.rsplit_once(") ").unwrap().1;
+        assert_eq!(fields.split_ascii_whitespace().nth(38).unwrap(), "0");
+    } else {
+        // No Linux scheduler evidence is available on other hosts.
+        assert!(actual.is_err());
+        assert!(admit(Some(&profile()), Path::new(".")).is_err());
+    }
 }
 
 #[test]
@@ -362,7 +367,7 @@ fn every_native_temporary_fallback_is_bounded_and_mounts_are_deduplicated() {
         let mut fake = Fake::new();
         for (index, path) in ["/cache", "/tmp", "/var/tmp", "."].iter().enumerate() {
             let mount = fake.mounts.get_mut(Path::new(path)).unwrap();
-            mount.device = index as u64 + 10;
+            mount.device = rustix::fs::Dev::try_from(index).unwrap() + 10;
             if inode_overflow {
                 mount.inodes = u64::MAX;
             } else {
@@ -414,7 +419,9 @@ fn descriptor_stat_failures_and_unrepresentable_capacity_are_rejected() {
         rustix::io::Errno::IO
     ))
     .is_err());
-    for block_size in [-1, 4096] {
+    // All bits set is -1 on Linux and the largest unsigned block
+    // size on Darwin. Neither may yield a capacity with u64::MAX blocks.
+    for block_size in [!0, 4096] {
         let mount = inspect_mount(
             &fd,
             &|fd| {
