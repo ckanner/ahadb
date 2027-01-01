@@ -19,7 +19,9 @@ pub(super) fn digest(parts: &[&[u8]]) -> Digest {
 }
 
 impl Stream {
-    pub(super) fn digest(self) -> Digest {
+    /// Stable archive v1 namespace for a stream selected by a trusted catalog.
+    /// Calling this method does not authenticate or authorize the stream.
+    pub fn digest(self) -> Digest {
         digest(&[
             b"ahadb/stream/1",
             &self.scope,
