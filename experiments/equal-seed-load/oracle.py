@@ -467,6 +467,55 @@ def owned_inventory(events):
     return starts, ends
 
 
+def node_shutdown(directory, events, samples, sdk, phases):
+    for event in ('node_shutdown_stopped', 'node_shutdown_continue'):
+        same(Counter(row['phase'] for row in events if row['event'] == event),
+             Counter(phases), 'node-shutdown-denominator')
+    for phase in phases:
+        def at(name):
+            return one([row for row in events if row['event'] == name and row['phase'] == phase],
+                       'node-shutdown-event')
+        start, stop, resume, end = (at(name) for name in ('node_started', 'node_shutdown_stopped',
+                                                         'node_shutdown_continue', 'node_stopped'))
+        identity = start['identity']
+        pid = identity['pid']
+        receipt = one([r for r in events if r['event'] == 'envelope_process_reaped'
+                       and r['role'] == 'node' and r['identity']['pid'] == pid], 'node-shutdown-receipt')
+        need(all(row['identity'] == identity for row in (stop, resume, receipt, end)),
+             'node-shutdown-identity')
+        need(stop['version'] == 1 and stop['signal'] == signal.SIGSTOP and resume['signal'] == signal.SIGCONT
+             and stop['budget_ns'] == 1_000_000_000, 'node-shutdown-policy')
+        data = directory / (phase + '.stdout')
+        need(data.stat().st_size <= spec.BOUNDS['child_log_bytes'], 'node-shutdown-output')
+        prefix = b'AHADB_NODE_STOP '
+        marker = one([json.loads(line[len(prefix):]) for line in data.read_bytes().splitlines()
+                      if line.startswith(prefix)], 'node-shutdown-marker')
+        same(marker, resume['marker'], 'node-shutdown-marker-binding')
+        finished = one([row for row in sdk if row['event'] == 'phase_finished' and row['phase'] == phase],
+                       'node-shutdown-sdk')
+        need(marker['phase'] == phase and marker['pid'] == pid == finished['pid'] and marker['code'] == 0
+             and moment(start) < moment(finished) <= moment(marker) <= moment(stop), 'node-shutdown-origin')
+        number = stop['sample']
+        need(type(number) is int and 1 <= number <= len(samples) and number == resume['sample'],
+             'node-shutdown-sample')
+        final = samples[number - 1]
+        node = one([r for r in final['processes'] if r['role'] == 'node'], 'node-shutdown-node')
+        need(final['phase'] == phase and final['sample'] == number and node['identity'] == identity
+             and node['state'] == 'T' and 'metrics' in node and node['fd_names'] and node['task_names'],
+             'node-shutdown-stopped')
+        order = [start, stop, resume, receipt, end]
+        need(all(moment(a) < moment(b) and a['sequence'] < b['sequence'] for a, b in zip(order, order[1:]))
+             and moment(stop) < moment(final) <= final['locked_ns'] <= final['completed_ns'] < moment(resume)
+             and moment(receipt) - moment(stop) <= stop['budget_ns'], 'node-shutdown-clock')
+        need(not any(moment(final) < moment(other) < moment(receipt) for other in samples),
+             'node-shutdown-interleaving')
+        usage = receipt['usage']
+        need(receipt['status'] == end['status'] == 0 and usage == end['usage'] and usage['available'] is True
+             and usage['source'] == 'kernel_wait4_owned_child'
+             and type(usage['maxrss_bytes']) is int and 0 < usage['maxrss_bytes'] <= spec.PROCESS_LIMITS['node']['rss_bytes'],
+             'node-shutdown-wait4')
+
+
 def backend_shutdown(events, samples, original):
     """Link the last live tick to four controlled SIGKILL/wait4 receipts."""
     def event(name):
@@ -684,6 +733,7 @@ def audit_cell(directory, enabled, contract, projections=None):
          <= spec.BOUNDS['sample_bytes'], 'resource-aggregate-byte-budget')
     need(samples and all(row['identity'] == started['identity'] and moment(started) < moment(row) < moment(stopped)
                         for row in samples), 'resource-identity')
+    node_shutdown(directory, events, envelope, sdk, ('seed', *contract.phases, 'verify'))
     monitored = resource_envelope(directory, events, envelope, samples, inputs)
     s3 = load('s3.jsonl', spec.BOUNDS['trace_rows'], spec.BOUNDS['trace_bytes'])
     need(sum(row['event'] == 'request' for row in s3) <= spec.BOUNDS['s3_requests'], 's3-attempt-budget')

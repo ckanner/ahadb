@@ -20,6 +20,12 @@ seed 2048 INSERT；最大每库 1280 行、1281 execute 身份。random witness 
 唯一处理变量是 group 开关。两边均启用同版 lifecycle profile 和独立随机诊断凭证。
 每身份最多一次 original SQL POST；核验仅 lookup/UNKNOWN cancel/lookup，绝不重放 SQL。
 
+两套矩阵共用[到达时钟](../object-overload/arrival_clock.mjs)。每个绝对目标到达后
+无条件让出一次事件循环，包括已经过期的目标。旧循环在目标过期时只延续 Promise
+微任务，连续追赶会延后就绪的 I/O 和计时器。新时钟不查容量、不等回复、不移动
+后续目标，也不能保证清空 I/O。实际迟到仍全量计时，超过 1000 ms 仍失败。
+原始反例和验证边界见[同库组宽试验](../group-width-load/README.md#连续逾期到达与未决分母)。
+
 ## 有界观察
 
 全部数字由 `spec.py` 固定：每 cell raw 2 GiB、S3 60000 attempts/240000 rows/384 MiB、
@@ -41,6 +47,32 @@ process sample开始后10 ms内观察到同pid/start_ticks的真实Z；调度或
 解析status缺项/零值并核对数量、时序与终态。成功样本计入原采样总预算；失败探针写入
 `owned_exit_probe_failed`事件，受原event总预算约束，普通异常堆栈仍维持16 KiB内。
 
+### 原始 POST 的失败取证
+
+[传输观察器](transport.mjs)在每个 Node 阶段订阅 [Undici 6.21.2 的诊断事件](https://github.com/nodejs/undici/blob/v6.21.2/docs/docs/api/DiagnosticsChannel.md)。
+只在原有 `http_error` 行中补充字段。它不发第二次请求，不调用 socket 操作，不把
+凭据、业务内容、错误文本或堆栈写入诊断。异常名、错误码和直接原因码复用
+[固定允许清单](../object-service/client_transport.mjs)。字段仍计入每格 SDK 行数和字节总额。
+
+- `transport.version=1` 的 `stage` 区分 `fetch`、`body`、`record` 和 `rebuild`，
+  分别对应等待回复头、读取正文、保存原证据、重建 SDK 消费的 Response。
+- `ordinal` 是本阶段从 1 开始的原 POST 次序。先用异步上下文关联创建事件，再按
+  request 对象核对后续事件。按实际 socket 对象取上一次发送的序号 `previous`。
+  `send_ns`、`previous_end_ns` 和 `end_ns` 是本进程观察发送头及正文结束的单调时间。
+  未观察到就留空。连接关联或事件处理异常时记录 `incomplete`。
+- `created`、`sent`、`headers`、`body_complete` 均只表示看见对应客户端事件。
+  尚未观察到某个事件不能说明网络端没有发生相应操作。`request_code` 仅记录诊断
+  通道允许的错误码。任何字段都不能证明服务端已获取 intake 配额、拒绝或提交。
+
+缺原始回复仍保留 SDK 的实际终态。包含此类请求的 load 继续由
+[`expected_cohort`](oracle.py) 以 `cohort-acquire-unresolved` 拒绝，即使随后查到
+终态也不能反推原 acquire。新旧两版失败证据分别按各自冻结源码复核。
+
+[受控测试](test_transport.mjs)在回环连接上分别让旧连接在复用时断开、让服务端
+完整读入请求后断开、在收到回复头后截断正文。前两种断链在客户端都能观察到
+`TypeError` 和 SDK `UNKNOWN`。另有专用连接对照、并发关联、写证据失败和异常脱敏测试。
+测试监听器不执行 SQL。可运行 `node --test experiments/equal-seed-load/test_transport.mjs`。
+
 ### 四个后端进程的受控停止
 
 [原始失败](https://github.com/ckanner/ahadb/actions/runs/53122363436/job/164500465480)出现在
@@ -59,7 +91,7 @@ process sample开始后10 ms内观察到同pid/start_ticks的真实Z；调度或
 3. [独立审计](oracle.py)用原始身份、采样序号、信号边界和全部终态记录复核顺序。
    从开始标记到结束标记新增 1 秒验收上限，包含最后一次完整采样。超过即失败。
    每个后端原有 8 秒回收时限和整格时限不变。1 秒是接受证据的上限，系统调用阻塞时
-   仍要完成清理。Node、服务和其他非受控退出沿用原来的 8 次和 10 ms 确认规则。
+   仍要完成清理。服务和其他非受控退出沿用原来的 8 次和 10 ms 确认规则。
 
 上限参考[此前通过的八格](https://github.com/ckanner/ahadb/actions/runs/53121248140/job/164496783506)
 与失败作业已执行的三格。原 `backend_final_allocation` 到 `backend_stopped` 用时
@@ -129,3 +161,25 @@ body bytes、CPU/资源、全部不可变对象、最终live closure及orphan；
 128pages/4chunks是更严格的本机接受额度，超出失败；不是所有SQLite输入的数学上界。
 本轮是相同起点的有限增长对照，不是steady state、AWS Standard、跨AZ或生产SLO证明。
 原字节capture/fsync、proxy、诊断和采样会增加观察开销；两边采用相同规则不等于零开销。
+
+## SDK 退出与最后一次观察
+
+[分组宽度复测](https://github.com/ckanner/ahadb/actions/runs/53126860559/job/164514987517)
+在 `rate-32-cap4-1` 的 seed 阶段，第 189 个采样读取 Node 的 stat、status 后打开 fd
+目录收到 EACCES。此轮保持失败。进程退出期间有这种可能，Linux 在
+[释放地址空间](https://github.com/torvalds/linux/blob/v6.8/kernel/exit.c#L806-L837)
+与发布退出通知之间会经历多步收尾，[proc 目录的所有者](https://github.com/torvalds/linux/blob/v6.8/fs/proc/base.c#L1707-L1756)
+也可能变化。该机制解释一个可能的竞争窗口。没有使用事后的正常退出推断当时错误可忽略。
+
+1. 仅运行器显式启用 `--owned-exit`。所有 SDK 调用、HTTP 排空和 `phase_finished` 完成后，
+   [探针](probe.mjs)注册一次 [beforeExit](https://nodejs.org/docs/latest-v22.x/api/process.html#event-beforeexit)。
+   写一条受原 stdout 字节预算约束的同步标记，包含阶段、PID、退出码及单调时钟，再自行 SIGSTOP。
+2. 父进程用 [waitid](https://docs.python.org/3/library/os.html#os.waitid) 的 WNOWAIT 查看已拥有的子进程，
+   只接受指定 PID 和 SIGSTOP。原锁内再次核验标记、阶段和身份，执行完整采样，要求 Node 为 T
+   且资源指标、fd、线程齐备。该采样同样计入原总条数、字节及资源上限。周期采样在获得同一把锁后记开始时间。
+3. 在锁内记录放行、向原 PID 发送 SIGCONT、用原 wait4 收齐自然退出。自记录停止到回收不超过
+   1 秒，同时不得超过阶段或单格期限。提前退出、缺标记、错身份、任意权限失败、信号发送失败、
+   等待超时或观察不全都失败。旧的异常终止清理路径仍负责回收在途进程。
+4. [独立核验](oracle.py)重新读取原 stdout、SDK 记录、事件、完整资源采样和内核终态，
+   核对 PID、阶段、次序、预算、唯一回收和真实峰值，拒绝插入或替换观察。
+   [合同测试](test_contract.py)包含真实 Linux 子进程和时序、权限、缺失及替换反例。
