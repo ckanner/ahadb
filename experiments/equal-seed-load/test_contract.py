@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import signal
+import sys
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -825,6 +827,169 @@ class ControlledShutdownTests(unittest.TestCase):
             self.complete()
         self.assertFalse(self.monitor.owned)
         self.assertFalse((self.monitor.directory / 'envelope.jsonl').exists())
+
+
+class NodeShutdownTests(unittest.TestCase):
+    """Exercise the actual wait/observer/oracle contract with bounded fixtures."""
+
+    def setUp(self):
+        import run
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        m = self.m = observer.Monitor.__new__(observer.Monitor)
+        m.directory = m.evidence = m.private = Path(folder.name)
+        m.sealed, m.sealed_digest = {}, 'sealed'
+        m.phase = lambda: 'seed'
+        m.count = m.bytes = 0
+        m.errors, m.owned, m.previous = [], {}, None
+        m.lock = threading.RLock()
+        m.events = run.EventTrace(m.directory / 'events.jsonl')
+        m.observer = {'role': 'observer', 'identity': {}, 'proc': None}
+        self.process = SimpleNamespace(pid=135, returncode=None)
+        self.identity = {'pid': 135, 'proc_pid': 135}
+        self.enterContext(mock.patch.object(observer, 'check_filesystem', return_value={}))
+        self.addCleanup(lambda: [os.close(item['proc']) for item in m.owned.values()])
+        self.logs = m.directory / 'seed.stdout'
+
+    def setup_synthetic(self):
+        self.clock = ProbeClock()
+        self.enterContext(mock.patch.object(observer.time, 'monotonic_ns', self.clock.read))
+        self.enterContext(mock.patch.object(observer.time, 'monotonic', lambda: self.clock.read() / 1e9))
+        self.report = SimpleNamespace(si_pid=135, si_status=signal.SIGSTOP, si_code=os.CLD_STOPPED)
+        self.waitid = self.enterContext(mock.patch.object(os, 'waitid', return_value=self.report))
+        self.proc = self.enterContext(mock.patch.object(observer, 'process_sample',
+            side_effect=lambda fd, ident: dict(identity=ident, state='T' if ident else 'R',
+                metrics={'VmRSS': 1024}, fd_names=['1'], task_names=['1'])))
+        self.resume = self.enterContext(mock.patch.object(observer.resources, 'signal_owned', return_value=True))
+        usage = SimpleNamespace(ru_maxrss=42, ru_utime=.01, ru_stime=.01)
+        self.wait4 = self.enterContext(mock.patch.object(os, 'wait4', return_value=(135, 0, usage)))
+        self.m.owned[135] = dict(identity=self.identity, role='node', process=self.process,
+                                 proc=os.open(os.devnull, os.O_RDONLY))
+        self.m.events.emit('node_started', phase='seed', identity=self.identity)
+        self.sdk = [dict(event='phase_finished', phase='seed', pid=135, monotonic_ns=self.clock.read())]
+        self.marker = dict(phase='seed', pid=135, code=0, monotonic_ns=str(self.clock.read()))
+        self.logs.write_bytes(b'AHADB_NODE_STOP ' + observer.encoded(self.marker))
+
+    def complete(self):
+        status, usage = self.m.wait_node(self.process, 'seed', observer.time.monotonic() + 10)
+        self.m.events.emit('node_stopped', phase='seed', identity=self.identity, status=status, usage=usage)
+        events, samples = [oracle.base.rows(self.m.directory / name)
+                           for name in ('events.jsonl', 'envelope.jsonl')]
+        oracle.node_shutdown(self.m.directory, events, samples, self.sdk, ['seed'])
+        return events, samples
+
+    def test_observe_stopped_node_and_check_each_binding(self):
+        self.setup_synthetic()
+        self.waitid.side_effect = [None, self.report]
+        events, samples = self.complete()
+        self.assertEqual(self.m.owned, {})
+        self.assertEqual(len(samples), 1)
+        self.wait4.assert_called_once_with(135, os.WNOHANG)
+        self.resume.assert_called_once_with(self.process, signal.SIGCONT)
+        for i, patch, reason in [
+            (1, {'phase': 'load'}, 'denominator'), (1, {'version': 2}, 'policy'),
+            (1, {'identity': {}}, 'identity'), (1, {'signal': signal.SIGINT}, 'policy'),
+            (1, {'sample': 2}, 'sample'), (1, {'budget_ns': 2_000_000_000}, 'policy'),
+            (2, {'marker': {}}, 'marker-binding'), (2, {'signal': signal.SIGSTOP}, 'policy'),
+            (2, {'sequence': 0}, 'clock'), (3, {'status': 1}, 'wait4'),
+            (4, {'usage': {}}, 'wait4'), (4, {'monotonic_ns': 1}, 'clock'),
+        ]:
+            changed = copy.deepcopy(events)
+            changed[i].update(patch)
+            with self.subTest(i=i, patch=patch), self.assertRaisesRegex(oracle.Rejected, reason):
+                oracle.node_shutdown(self.m.directory, changed, samples, self.sdk, ['seed'])
+        for field, value in [('state', 'R'), ('fd_names', []), ('identity', {}), ('task_names', [])]:
+            altered = copy.deepcopy(samples)
+            altered[0]['processes'][1][field] = value
+            with self.assertRaisesRegex(oracle.Rejected, 'node-shutdown-stopped'):
+                oracle.node_shutdown(self.m.directory, events, altered, self.sdk, ['seed'])
+        other = dict(samples[0], monotonic_ns=events[2]['monotonic_ns'])
+        with self.assertRaisesRegex(oracle.Rejected, 'node-shutdown-interleaving'):
+            oracle.node_shutdown(self.m.directory, events, samples + [other], self.sdk, ['seed'])
+        self.sdk[0]['pid'] += 1
+        with self.assertRaisesRegex(oracle.Rejected, 'node-shutdown-origin'):
+            oracle.node_shutdown(self.m.directory, events, samples, self.sdk, ['seed'])
+        self.logs.write_bytes(b'')
+        with self.assertRaisesRegex(oracle.Rejected, 'node-shutdown-marker'):
+            oracle.node_shutdown(self.m.directory, events, samples, self.sdk, ['seed'])
+
+    def test_missing_or_unrelated_stop_does_not_release_or_reap(self):
+        self.setup_synthetic()
+        for attr, value in [('si_pid', 1), ('si_code', os.CLD_EXITED), ('si_status', signal.SIGINT)]:
+            with mock.patch.object(self.report, attr, value), self.assertRaisesRegex(RuntimeError, 'did not stop'):
+                self.complete()
+        with self.assertRaisesRegex(TimeoutError, 'node stop deadline'):
+            self.m.wait_node(self.process, 'seed', 0)
+        with self.assertRaisesRegex(ValueError, 'phase or identity'):
+            self.m.wait_node(self.process, 'verify', 2)
+        original = self.logs.read_bytes()
+        for data in [b'', original * 2, b'a' * (spec.BOUNDS['child_log_bytes'] + 1)]:
+            self.logs.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, 'bounded node'):
+                self.complete()
+        for item in [dict(self.marker, code=1), dict(self.marker, phase='load'),
+                     dict(self.marker, pid=136), dict(self.marker, monotonic_ns=str(10**18))]:
+            self.logs.write_bytes(b'AHADB_NODE_STOP ' + observer.encoded(item))
+            with self.assertRaisesRegex(ValueError, 'unexpected node stop'):
+                self.complete()
+        self.logs.write_bytes(original)
+        self.proc.side_effect = PermissionError(errno.EACCES, 'access', 'fd')
+        with self.assertRaises(PermissionError):
+            self.complete()
+        self.assertEqual(self.m.errors[0]['errno'], errno.EACCES)
+        self.resume.assert_not_called()
+        self.wait4.assert_not_called()
+
+    def test_zero_exit_never_repairs_a_late_reap(self):
+        self.setup_synthetic()
+        def late(*_):
+            self.clock.now += 1_000_000_001
+            return self.wait4.return_value
+        self.wait4.side_effect = late
+        with self.assertRaisesRegex(TimeoutError, 'shutdown evidence'):
+            self.complete()
+
+    def test_stage_deadline_and_resume_failure_hold_the_child(self):
+        self.setup_synthetic()
+        with self.assertRaisesRegex(TimeoutError, 'release deadline'):
+            self.m.wait_node(self.process, 'seed', (self.clock.now + 4000)/1e9)
+        self.resume.return_value = False
+        with self.assertRaisesRegex(RuntimeError, 'node resume'):
+            self.complete()
+        self.wait4.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux procfs and kernel wait4 KiB')
+    def test_real_node_reports_its_original_proc_identity_until_wait4(self):
+        import shutil
+        import time
+        node = shutil.which('node')
+        self.assertIsNotNone(node)
+        m = self.m
+        here = Path(__file__).resolve().parent
+        fd = os.open('/proc/self', os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        m.observer = {'role':'observer','identity':observer.resources.stat_identity(
+            observer.resources.read_at(fd, 'stat')), 'proc':fd}
+        cmd = [node, '--input-type=module', '-e', "import {stopBeforeExit} from './record.mjs'; "
+               "setTimeout(()=>stopBeforeExit('seed'), 100)"]
+        request = time.monotonic_ns()
+        child, proc, identity, proof = observer.resources.spawn_owned(
+            cmd, dict(os.environ), here, self.logs, m.events.emit)
+        self.process, self.identity = child, identity
+        try:
+            m.add('node', child, proc, identity, proof, node, request)
+            m.events.emit('node_started', phase='seed', identity=identity)
+            self.sdk = [dict(event='phase_finished', phase='seed', pid=child.pid, monotonic_ns=time.monotonic_ns())]
+            _, samples = self.complete()
+            self.assertEqual(child.returncode, 0)
+            self.assertEqual(samples[-1]['processes'][1]['state'], 'T')
+            self.assertEqual(m.owned, {})
+            with self.assertRaises(ChildProcessError):
+                os.wait4(child.pid, os.WNOHANG)
+        finally:
+            if child.returncode is None:
+                observer.resources.signal_owned(child,signal.SIGKILL)
+                m.wait(child,10,check=False)
 
 
 if __name__ == '__main__':

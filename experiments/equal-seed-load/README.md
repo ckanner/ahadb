@@ -59,7 +59,7 @@ process sample开始后10 ms内观察到同pid/start_ticks的真实Z；调度或
 3. [独立审计](oracle.py)用原始身份、采样序号、信号边界和全部终态记录复核顺序。
    从开始标记到结束标记新增 1 秒验收上限，包含最后一次完整采样。超过即失败。
    每个后端原有 8 秒回收时限和整格时限不变。1 秒是接受证据的上限，系统调用阻塞时
-   仍要完成清理。Node、服务和其他非受控退出沿用原来的 8 次和 10 ms 确认规则。
+   仍要完成清理。服务和其他非受控退出沿用原来的 8 次和 10 ms 确认规则。
 
 上限参考[此前通过的八格](https://github.com/ckanner/ahadb/actions/runs/53121248140/job/164496783506)
 与失败作业已执行的三格。原 `backend_final_allocation` 到 `backend_stopped` 用时
@@ -129,3 +129,25 @@ body bytes、CPU/资源、全部不可变对象、最终live closure及orphan；
 128pages/4chunks是更严格的本机接受额度，超出失败；不是所有SQLite输入的数学上界。
 本轮是相同起点的有限增长对照，不是steady state、AWS Standard、跨AZ或生产SLO证明。
 原字节capture/fsync、proxy、诊断和采样会增加观察开销；两边采用相同规则不等于零开销。
+
+## SDK 退出与最后一次观察
+
+[分组宽度复测](https://github.com/ckanner/ahadb/actions/runs/53126860559/job/164514987517)
+在 `rate-32-cap4-1` 的 seed 阶段，第 189 个采样读取 Node 的 stat、status 后打开 fd
+目录收到 EACCES。此轮保持失败。进程退出期间有这种可能，Linux 在
+[释放地址空间](https://github.com/torvalds/linux/blob/v6.8/kernel/exit.c#L806-L837)
+与发布退出通知之间会经历多步收尾，[proc 目录的所有者](https://github.com/torvalds/linux/blob/v6.8/fs/proc/base.c#L1707-L1756)
+也可能变化。该机制解释一个可能的竞争窗口。没有使用事后的正常退出推断当时错误可忽略。
+
+1. 仅运行器显式启用 `--owned-exit`。所有 SDK 调用、HTTP 排空和 `phase_finished` 完成后，
+   [探针](probe.mjs)注册一次 [beforeExit](https://nodejs.org/docs/latest-v22.x/api/process.html#event-beforeexit)。
+   写一条受原 stdout 字节预算约束的同步标记，包含阶段、PID、退出码及单调时钟，再自行 SIGSTOP。
+2. 父进程用 [waitid](https://docs.python.org/3/library/os.html#os.waitid) 的 WNOWAIT 查看已拥有的子进程，
+   只接受指定 PID 和 SIGSTOP。原锁内再次核验标记、阶段和身份，执行完整采样，要求 Node 为 T
+   且资源指标、fd、线程齐备。该采样同样计入原总条数、字节及资源上限。周期采样在获得同一把锁后记开始时间。
+3. 在锁内记录放行、向原 PID 发送 SIGCONT、用原 wait4 收齐自然退出。自记录停止到回收不超过
+   1 秒，同时不得超过阶段或单格期限。提前退出、缺标记、错身份、任意权限失败、信号发送失败、
+   等待超时或观察不全都失败。旧的异常终止清理路径仍负责回收在途进程。
+4. [独立核验](oracle.py)重新读取原 stdout、SDK 记录、事件、完整资源采样和内核终态，
+   核对 PID、阶段、次序、预算、唯一回收和真实峰值，拒绝插入或替换观察。
+   [合同测试](test_contract.py)包含真实 Linux 子进程和时序、权限、缺失及替换反例。
