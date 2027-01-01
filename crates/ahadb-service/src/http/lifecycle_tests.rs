@@ -276,3 +276,74 @@ fn exported_body_frame_clone_and_nonempty_slice_hold_the_only_response_credit() 
         .is_ok());
     });
 }
+
+#[test]
+fn stale_status_bytes_keep_the_only_tenant_slot_until_release_is_observed() {
+    let mut state = observed_state();
+    let inner = Arc::get_mut(&mut state).unwrap();
+    let diagnostics = inner.lifecycle_diagnostics.as_ref().unwrap();
+    inner.control_intake = Arc::new(
+        Intake::new(Class::Control, 2, 4096, None)
+            .unwrap()
+            .with_lifecycle(
+                diagnostics.registry.clone(),
+                crate::lifecycle::Lane::Control,
+            )
+            .unwrap(),
+    );
+    inner.resource_diagnostics = true;
+    let app = router(state.clone()).unwrap();
+    let status = |expected: &str| {
+        let mut req = request("status", 3);
+        *req.body_mut()=Body::from(serde_json::json!({
+            "version":1,"scope":{"deployment":"1","tenant":"2","database":"3","incarnation":"1","generation":"1"},
+            "operation":"status","expected_worker_instance":expected,
+        }).to_string());
+        req
+    };
+    runtime().block_on(async {
+        let response = app.clone().oneshot(status("101")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let mut body = response.into_body();
+        let bytes = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"]["code"], "TARGET_MISMATCH");
+        drop(body);
+        let blocked = app.clone().oneshot(status("103")).await.unwrap();
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            blocked.headers()[rejection::HEADER],
+            "v=1;reason=intake_control_requests_tenant;used=1;limit=1;requested=1"
+        );
+        assert_eq!(decoded(blocked).await["error"]["code"], "BACKPRESSURE");
+        let held = snapshot(&state);
+        let lane = &held["lanes"][1];
+        assert_eq!(lane["lane"], "control");
+        assert_eq!(lane["active"], "1");
+        assert_eq!(lane["released"], "0");
+        drop(bytes);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let report = snapshot(&state);
+                assert_eq!(report["valid"], true);
+                let lane = &report["lanes"][1];
+                assert_eq!(lane["acquired"], "1");
+                if lane["active"] == "0" {
+                    assert_eq!(lane["released"], "1");
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let accepted = app.oneshot(status("103")).await.unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(decoded(accepted).await["value"]["served"], "control");
+    });
+}
