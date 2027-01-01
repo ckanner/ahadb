@@ -1,0 +1,20 @@
+[package]
+name = "ahadb-raft-io"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+protobuf = "=2.28.0"
+raft-engine = { git = "https://github.com/tikv/raft-engine.git", rev = "e7a2224be8a097a28280d19fe4b2ba1f0f7193e9", default-features = false, features = ["std_fs"] }
+raft-proto = { git = "https://github.com/tikv/raft-rs", rev = "975ce718a4116b43a9491d90292bb4183f1c65d4", default-features = false, features = ["protobuf-codec"] }
+sha2.workspace = true
+thiserror = "=2.0.30"
+
+[dev-dependencies]
+raft = { git = "https://github.com/tikv/raft-rs", rev = "975ce718a4116b43a9491d90292bb4183f1c65d4", default-features = false, features = ["protobuf-codec"] }
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

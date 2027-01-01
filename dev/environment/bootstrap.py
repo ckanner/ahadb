@@ -44,6 +44,8 @@ SEAWEED_SHA256 = "c03be37416a8ee672c77766e20b22a4e1430744c3af2668599a4b6eeaec14c
 # cargo vendor, even with --versioned-dirs. Keep their inputs in the inventory.
 PROBE_LOCKS = frozenset(f"experiments/{name}/Cargo.lock" for name in (
     "log-comparison", "owner-cost", "owner-restart",
+    "raft-io-restart",
+    "checkpoint-restart",
     "raft-durability", "rocks-durability", "turso-boundary", "slate-readiness",
 ))
 SKIP = {".git", "target", "vendor", "node_modules", ".venv", "__pycache__"}

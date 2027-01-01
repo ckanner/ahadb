@@ -1,0 +1,15 @@
+[package]
+name = "ahadb-raft-io-restart"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-raft-io = { path = "../../crates/cloud/raft-io" }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
