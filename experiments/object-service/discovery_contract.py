@@ -101,6 +101,14 @@ class Service(fixture.Service):
             raise
 
 
+def drain_held_windows(ended_ns):
+    # Both client processes have exited, so this is an upper bound on the
+    # two original HTTP issue clocks. Never reset a server or page deadline.
+    end = ended_ns + 5_000_000_000
+    while (remaining := end - time.monotonic_ns()) > 0:
+        time.sleep(remaining / 1_000_000_000)
+
+
 class Suite:
     def __init__(self, args, evidence, private, node):
         self.args, self.evidence, self.private, self.node = args, evidence, private, node
@@ -190,11 +198,13 @@ class Suite:
         self.begin("hold_abort")
         assert abort.arrived.wait(3), "abort request did not reach the second held LIST"
         self.finish("hold_abort")
+        clients_ended = time.monotonic_ns()
         self.phase("held_probes")
         assert not timeout.release.is_set() and not abort.release.is_set()
         self.proxy.release(timeout)
         self.proxy.release(abort)
         assert timeout.finished.wait(5) and abort.finished.wait(5), "held backend requests failed to finish"
+        drain_held_windows(clients_ended)
         self.phase("release_recovered")
         self.phase("cursor_before_loss")
 
