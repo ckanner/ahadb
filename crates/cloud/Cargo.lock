@@ -120,6 +120,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-peer"
+version = "0.1.0"
+dependencies = [
+ "ahadb-consensus",
+ "ahadb-streams",
+ "ahadb-transaction",
+ "futures-util",
+ "protobuf",
+ "raft-proto",
+ "rcgen",
+ "thiserror 2.0.30",
+ "tokio",
+ "tokio-stream",
+]
+
+[[package]]
 name = "ahadb-raft-io"
 version = "0.1.0"
 dependencies = [

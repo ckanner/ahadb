@@ -10,6 +10,7 @@ mod policy;
 use ahadb_checkpoint::Volume;
 pub use ahadb_checkpoint::{Entry, Group, Id, Identity, Progress};
 use driver::Peer;
+pub use policy::envelope as verify_packet;
 pub use raft::eraftpb::Message;
 use std::{collections::BTreeMap, path::Path};
 
