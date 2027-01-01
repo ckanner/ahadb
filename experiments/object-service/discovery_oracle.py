@@ -1504,6 +1504,18 @@ def slow_progress(observed, objects, history, ordered):
             "classified_preexisting_names": len(covered), "completed": True}
 
 
+def released_admission(observed):
+    # A held worker can be the source of exact reads even after its client
+    # disconnected. Do not assign them to a second page, or subtract them.
+    deadline = max(stamp(observed[name]["request"]) for name in
+                   ("held_client_timeout", "held_client_abort")) + HTTP_NANOSECONDS
+    attempts = [label for label in observed if re.fullmatch(r"after_release_[0-9]+", label)]
+    require(attempts == ["after_release_0"], "admission recovery must succeed in one attempt")
+    current = observed["after_release_0"]
+    require(stamp(current["request"]) >= deadline, "admission recovery overlaps a held worker window")
+    require(current.get("value", {}).get("ok") is True, "released workers never made admission available again")
+
+
 def cases(observed, objects, history):
     setup = {f"prepare_{index}" for index in range(129)} | {f"ready_{index}" for index in range(129)} | {
         "prepare_other", "ready_other", "prepare_foreign", "ready_foreign", "prepare_dormant", "control_dormant",
@@ -1605,8 +1617,7 @@ def cases(observed, objects, history):
             require(not within(objects, call), "capacity rejection dispatched new object work")
         else:
             value_of(call)
-    require(any(name.startswith("after_release_") and call.get("value", {}).get("ok") is True for name, call in observed.items()),
-            "released workers never made admission available again")
+    released_admission(observed)
     return {"seed_ready_names": 131, "observed_response_faults": 6, "invalid_cursor_bindings": len(cursors),
             "held_running_workers": 2, "hot_and_control_successes_while_blocked": 3,
             "resident_hot_query_head_only": True, "steady_latency_progress": progress,
