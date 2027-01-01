@@ -2,9 +2,13 @@
 
 **面向 Agent 协作的 SQLite 兼容云数据库。** 一个工作区可以有许多独立的 Agent。它们通过各自的身份访问共享数据，提交任务、事件和原始结果。客户端断线后用同一个请求身份查证。空闲库可以释放计算资源，恢复时校验完整的已提交状态。
 
-[技术方案](docs/ahadb-v1/README.md) · [提交协议比较](docs/ahadb-v1/commit-protocol.md) · [本地测量](docs/ahadb-v1/performance.md) · [验证记录](docs/ahadb-v1/verification.md) · [文档索引](docs/README.md)
+[完整方案](docs/ahadb-v1/README.md) · [设计评审与验收](docs/ahadb-v1/review.md) · [组件与 Raft 考证](docs/ahadb-v1/components.md) · [本地测量](docs/ahadb-v1/performance.md) · [验证记录](docs/ahadb-v1/verification.md) · [文档索引](docs/README.md)
 
-**正在讨论的选择**　已实现的对象协议可从桶内恢复已确认事务。面向高频热库，建议对照验证共享的跨可用区多数派日志和异步归档。后者让普通小写入可以不等桶，但最新事务的恢复需要保住日志副本。两条路径的故障边界和冻结标准见[方案](docs/ahadb-v1/README.md)。
+[执行路线图](docs/ahadb-v1/roadmap.md) · [阶段状态](docs/ahadb-v1/progress.md) · [版本锁定依据](docs/ahadb-v1/versions.md) · [网络与 I/O](docs/ahadb-v1/network-io.md) · [Kubernetes 双云部署](docs/ahadb-v1/kubernetes.md)
+
+**产品路线 A，提交协议 B。** 优先保证热库低延迟与可用性。多个工作区共享跨可用区的多数派日志，后台将连续日志和检查点归档到 S3 或 TOS。对象存储短时不可用时，[已就绪热库必须在安全容量内继续写](docs/ahadb-v1/hot-writes.md)。目前代码仍在每笔提交时等待对象存储，暂不具备这项能力。
+
+**执行与复制分工。** 先用 [Turso Database 验证同库并行事务](docs/ahadb-v1/transactions.md)，用 [TiKV raft-rs 驱动共享日志](docs/ahadb-v1/quorum.md)，首选 Raft Engine 做持久化验证。每个活跃库由一台执行节点并行处理多个事务，另一可用区预热接管。当前 [双版本实验](docs/ahadb-v1/snapshot-probe.md) 已发现快照时机差异。新内核和日志路径尚未接入服务。
 
 ## 当前能运行什么
 
@@ -12,13 +16,13 @@
 |---|---|---|
 | 接入 | Rust HTTP 服务，Node 客户端，独立请求身份和结果查证 | Python、批量事务、权限化的工作区接口 |
 | 并发 | 支持多进程客户端并发请求。单库 writer 顺序执行 SQL，可选独立事务组提交，默认关闭 | 首个产品版本必须证明不同行的写事务真正在提交前并行执行 |
-| 存储 | 原生 SQLite 使用 Linux 私有执行目录。不可变对象经校验后条件更新单库 HEAD，再完成本地发布 | 对照对象存储同步提交与跨可用区共享日志，按恢复与延迟合同选型 |
+| 存储 | 原生 SQLite 使用 Linux 私有执行目录。不可变对象经校验后条件更新单库 HEAD，再完成本地发布 | 三个可用区的共享 Raft 日志，持久多数派确认并应用后返回，异步归档。原型只用于对照和迁移 |
 | 恢复 | 显式接管、已保留结果、快照与恢复到新数据库 | 自动故障接管、休眠唤醒、受保护分支、时间点恢复 |
 | 云 | 本地 S3 兼容端点用于开发和故障验证 | AWS S3 Standard 和火山引擎 TOS 多 AZ 分别验收 |
 
 这是研发原型。使用受测 SQL、参数和事务接口。不要让多个服务进程共享可写数据库文件，也不要在没有查证原请求的情况下重发结果未知的事务。尚无真实云 SLO、生产可用性或 Mesh 切换结论。
 
-## 本地构建
+## 本地构建已有对象服务
 
 使用 Linux 私有文件系统、Rust 1.90.0、Clang / libclang、C/C++ 工具链和 Node 22.16.0。工具链准备见[开发环境](dev/environment/README.md)。固定的整套离线环境面向 Linux x86_64。Rust 工作区和 SDK 可以分别测试。
 

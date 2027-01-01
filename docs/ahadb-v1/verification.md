@@ -40,6 +40,10 @@
 
 “测试通过”表示实验正确记录、核对并拒绝了不满足协议的历史。它不意味着所有到达都被接受，也不意味着性能达到生产 SLO。上表第一个合同仍是组内 SQL 串行。
 
+## 从新仓库取回后的验证
+
+从 GitHub 全新克隆 [10d7650](https://github.com/ckanner/ahadb/tree/10d765015d3f7d49b2e1a1a0c300c049d792c8f7)，检查 80 个标签及全部导入提交，重跑仓库工具检查。从两次实际负载的原始证据重新生成统计文件，两份都与仓库内样本逐字节相同。另建干净的 Release，完成真实 HTTP、断网、旧实例失权、删除计算缓存后的恢复及组提交检查。[双向接管与诊断复现](compatibility.md)给出完整的版本边界、构建身份和两种交叉验证。
+
 ## 首次异常与处理
 
 1. 工作区改名增加了标识符长度，第一次格式检查报告需要换行和调整 import 顺序。用固定版本 rustfmt 格式化，重新检查工作区及各独立实验清单。
@@ -47,6 +51,7 @@
 3. macOS 上 11 处覆盖率夹具断言失败，同样会在原始 SCAP 检出中出现。临时根路径经符号链接解析后与未规范化的根不相等。环境测试在相同条件下另有 5 处失败。先用解析后的临时目录作对照，再让测试按真实入口规范化路径。默认环境复测 79 + 32 项通过。未调整覆盖率、资源或真实服务断言。
 4. 归档的 `experiments/service-profile/instrumentation.patch` 绑定历史代码，在原始主线就不能原样应用。保留旧提交语境，未把它当成当前有效测量。当前短测无法分离所有服务端排队时间。`equal-seed-load` 本地需先预留 26 GiB，当前本地虚拟机未达到，未下调限额。
 5. 首次手工计时投影使用 SDK 内部完成时间，独立对比与原始观察器分位数不一致。已用 `call_finished.monotonic_ns` 统一口径，见[提取程序](projection.md)。测试原始数据未改动。
+6. 首次推送 `10d7650` 的 [group-width-load](https://github.com/ckanner/ahadb/actions/runs/53082228235/job/164374444074) 与 [equal-seed-load](https://github.com/ckanner/ahadb/actions/runs/53082228235/job/164374444678) 均在执行第一格负载前报 `frozen startup disk/inode reserve`。[原检查](../../experiments/equal-seed-load/run.py)要求证据目录所在卷至少有 26 GiB 和 220,000 个空闲 inode。首轮没有分别打印两项，不能仅凭错误区分是哪项不足。[GitHub 标准运行机规格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)列出的 14 GB 无法保证该余量。后续[工作流](../../.github/workflows/next-runtime.yml)只在这两项使用的 GitHub 托管临时虚拟机上记录实际余量，按需释放未用的预装 SDK。保留运行时独立检查、全部八格负载、观察器和阈值。自托管机与本地环境不执行清理。以相应提交的 Actions 结果为准。
 
 ## 复现入口
 
