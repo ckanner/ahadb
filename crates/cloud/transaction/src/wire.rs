@@ -97,10 +97,10 @@ fn key(out: &mut Vec<u8>, k: Key) {
     out.extend(k.request.get().to_be_bytes());
 }
 
-fn write<'a>(
+fn write(
     out: &mut Vec<u8>,
     c: &sql::Candidate,
-    keys: &mut dyn Iterator<Item = (Key, Option<&'a [u8]>)>,
+    keys: &mut dyn Iterator<Item = (Key, Option<&[u8]>)>,
 ) {
     out.push(1);
     out.extend(c.base.cut.to_be_bytes());
