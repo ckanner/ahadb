@@ -29,3 +29,15 @@ export function recorder(directory, phase, bounds) {
   }
   return { append, save: original.save, read: original.read };
 }
+
+// Arm only after the SDK ledger is complete. Exiting early (including an
+// explicit process.exit) must never be mistaken for a successful handshake.
+export function stopBeforeExit(phase) {
+  process.once('beforeExit', (code) => {
+    const bytes = Buffer.from('AHADB_NODE_STOP ' + JSON.stringify({
+      phase, pid: process.pid, code, monotonic_ns: now().toString(),
+    }) + '\n');
+    if (writeSync(1, bytes) !== bytes.length) throw new Error('incomplete node stop marker');
+    process.kill(process.pid, 'SIGSTOP');
+  });
+}

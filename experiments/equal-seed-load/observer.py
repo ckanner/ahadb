@@ -7,6 +7,7 @@ Samples can miss an overshoot between observations; timestamps expose lag.
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import stat
 import threading
@@ -21,6 +22,7 @@ EXIT_PROBE_READS = 8
 EXIT_PROBE_PAUSE_SECONDS = .001
 EXIT_PROBE_WINDOW_NS = 10_000_000
 BACKEND_SHUTDOWN_NS = 1_000_000_000
+NODE_SHUTDOWN_NS = 1_000_000_000
 
 
 def encoded(value):
@@ -277,8 +279,10 @@ class Monitor:
             raise RuntimeError({'monitor_errors': list(self.errors)})
 
     def sample(self):
-        started = time.monotonic_ns()
         with self.lock:
+            # A periodic tick may wait behind a synchronous final sample.
+            # Sequence numbers, start times and the live set share one lock.
+            started = time.monotonic_ns()
             locked = time.monotonic_ns()
             processes = []
             service = None
@@ -402,6 +406,60 @@ class Monitor:
 
     def start(self):
         self.thread.start()
+
+    def wait_node(self, process, phase, until):
+        """An owned SDK process stops itself before it tears down procfs."""
+        while time.monotonic() < until:
+            self.check()
+            report = os.waitid(os.P_PID, process.pid,
+                               os.WSTOPPED | os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if report is None:
+                time.sleep(.01)
+                continue
+            if (report.si_pid, report.si_code, report.si_status) != (
+                    process.pid, os.CLD_STOPPED, signal.SIGSTOP):
+                raise RuntimeError('node did not stop before exit')
+            with self.lock:
+                self.check()
+                child = self.owned[process.pid]
+                if child['role'] != 'node' or child['process'] is not process or self.phase() != phase:
+                    raise ValueError('unexpected node phase or identity')
+                identity = child['identity']
+                begin = self.events.emit('node_shutdown_stopped', version=1, phase=phase,
+                                         identity=identity, sample=self.count + 1,
+                                         signal=report.si_status, budget_ns=NODE_SHUTDOWN_NS)
+                path = self.directory / (phase + '.stdout')
+                with path.open('rb') as stream:
+                    data = stream.read(spec.BOUNDS['child_log_bytes'] + 1)
+                prefix = b'AHADB_NODE_STOP '
+                markers = [line[len(prefix):] for line in data.splitlines() if line.startswith(prefix)]
+                if len(data) > spec.BOUNDS['child_log_bytes'] or len(markers) != 1:
+                    raise ValueError('expected one bounded node stop marker')
+                marker = json.loads(markers[0])
+                if (marker['pid'] != process.pid or marker['phase'] != phase or marker['code'] != 0
+                        or not 0 < int(marker['monotonic_ns']) <= begin['monotonic_ns']):
+                    raise ValueError('unexpected node stop marker')
+                try:
+                    final = self.sample()
+                except BaseException as error:
+                    self.record_failure(error)
+                    raise
+                rows = [row for row in final['processes'] if row['role'] == 'node']
+                if (len(rows) != 1 or rows[0]['identity'] != identity or rows[0]['state'] != 'T'
+                        or 'metrics' not in rows[0] or not rows[0]['fd_names'] or not rows[0]['task_names']):
+                    raise ValueError('expected a complete stopped node observation')
+                self.events.emit('node_shutdown_continue', phase=phase, identity=identity, sample=self.count,
+                                 marker=marker, signal=signal.SIGCONT)
+                deadline = min(int(until * 1e9), begin['monotonic_ns'] + NODE_SHUTDOWN_NS)
+                if time.monotonic_ns() >= deadline:
+                    raise TimeoutError('node release deadline')
+                if not resources.signal_owned(process, signal.SIGCONT):
+                    raise RuntimeError('node resume failed')
+                result = self.wait(process, (deadline - time.monotonic_ns()) / 1e9)
+                if time.monotonic_ns() > deadline:
+                    raise TimeoutError('node shutdown evidence deadline')
+                return result
+        raise TimeoutError('node stop deadline')
 
     def wait(self, process, timeout, check=True):
         until = time.monotonic() + timeout
