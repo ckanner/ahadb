@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -655,6 +657,174 @@ class ExitProbeTests(unittest.TestCase):
         self.assertLess(len(observer.encoded(monitor.errors[0])), 16384)
         with self.assertRaisesRegex(RuntimeError, 'monitor_errors'):
             monitor.check()
+
+
+class ControlledShutdownTests(unittest.TestCase):
+    """Real sample ledger/locks/cleanup code with synthetic child descriptors."""
+
+    def setUp(self):
+        import run
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        m = self.monitor = observer.Monitor.__new__(observer.Monitor)
+        m.directory = m.evidence = m.private = Path(folder.name)
+        m.sealed, m.sealed_digest = {}, 'fixture'
+        m.phase = lambda: 'verify'
+        m.count = m.bytes = 0
+        m.errors, m.owned, m.previous = [], {}, None
+        m.lock, m.stop = threading.RLock(), threading.Event()
+        m.thread = threading.Thread(target=m.stop.wait, args=(5,))
+        m.start()
+        self.addCleanup(m.thread.join, 5)
+        self.addCleanup(m.stop.set)
+        self.clock = ProbeClock()
+        self.enterContext(mock.patch.object(observer.time, 'monotonic_ns', self.clock.read))
+        m.events = run.EventTrace(m.directory / 'events.jsonl')
+        m.events.emit('proxy_stopped')
+        m.events.emit('backend_final_allocation')
+        m.observer = {'role': 'observer', 'identity': {}, 'proc': None}
+        b = self.backend = run.Backend.__new__(run.Backend)
+        b.commands = [(role, []) for role in ('master', 'volume', 'filer', 's3')]
+        b.processes = [SimpleNamespace(pid=i, returncode=None) for i in range(101, 105)]
+        b.process_metadata = {p.pid: {'pid': p.pid, 'proc_pid': p.pid} for p in b.processes}
+        self.original = b.identities()
+        for process in b.processes:
+            m.owned[process.pid] = dict(identity=b.process_metadata[process.pid], role='backend',
+                                        proc=os.open(os.devnull, os.O_RDONLY))
+        self.addCleanup(lambda: [os.close(item['proc']) for item in m.owned.values()])
+        self.enterContext(mock.patch.object(observer, 'check_filesystem', return_value={}))
+        self.sample = self.enterContext(mock.patch.object(observer, 'process_sample', side_effect=self.live))
+        self.signal = self.enterContext(mock.patch.object(run.resources, 'signal_owned', return_value=True))
+        usage = SimpleNamespace(ru_maxrss=42, ru_utime=.01, ru_stime=.01)
+        self.enterContext(mock.patch.object(os, 'wait4', side_effect=lambda pid, _: (pid, 9, usage)))
+
+    def live(self, _, identity):
+        return dict(identity=identity, state='R', metrics={'VmRSS': 1024}, fd_names=['1'], task_names=['1'])
+
+    def stop(self):
+        m = self.monitor
+        self.assertTrue(m.stop.is_set())
+        self.assertFalse(m.thread.is_alive())
+        # A different thread must not be able to enter the lock during the batch.
+        acquired = []
+        def check_lock():
+            acquired.append(m.lock.acquire(blocking=False))
+            if acquired[-1]:
+                m.lock.release()
+        other = threading.Thread(target=check_lock)
+        other.start()
+        other.join(timeout=1)
+        self.assertEqual(acquired, [False])
+        return self.backend.stop_owned(SimpleNamespace(monitor=m))
+
+    def complete(self):
+        m = self.monitor
+        result = m.retire_backend(self.stop)
+        m.events.emit('backend_stopped', processes=result)
+        self.assertEqual(self.signal.call_count, 4)
+        self.assertEqual(m.owned, {})
+        events, samples = [oracle.base.rows(m.directory / name) for name in ('events.jsonl', 'envelope.jsonl')]
+        return events, samples
+
+    def test_last_live_tick_and_all_wait4_receipts_are_required(self):
+        events, samples = self.complete()
+        oracle.backend_shutdown(events, samples, self.original)
+        self.assertEqual(self.sample.call_count, 5)
+        self.assertEqual(self.monitor.bytes, (self.monitor.directory / 'envelope.jsonl').stat().st_size)
+        for index, changes, rule in [
+            (2, {'version': 0}, 'version'), (2, {'budget_ns': 1_000_000_001}, 'version'),
+            (3, {'sample': 2}, 'sample'), (3, {'pids': [101] * 4}, 'targets'),
+            (3, {'monotonic_ns': samples[0]['completed_ns']}, 'clock'),
+            (4, {'identity': events[5]['identity']}, 'identity'), (4, {'status': 0}, 'wait4'),
+            (4, {'usage': {**events[4]['usage'], 'maxrss_bytes': 0}}, 'wait4'),
+        ]:
+            changed = copy.deepcopy(events)
+            changed[index].update(changes)
+            with self.assertRaisesRegex(oracle.Rejected, 'backend-shutdown-' + rule):
+                oracle.backend_shutdown(changed, samples, self.original)
+        with self.assertRaisesRegex(oracle.Rejected, 'backend-shutdown-markers'):
+            oracle.backend_shutdown(events[:2] + events[3:], samples, self.original)
+        changed = copy.deepcopy(events)
+        changed[-2]['monotonic_ns'] = events[2]['monotonic_ns'] + 1_000_000_001
+        changed[-1]['monotonic_ns'] = changed[-2]['monotonic_ns'] + 1
+        with self.assertRaisesRegex(oracle.Rejected, 'backend-shutdown-clock'):
+            oracle.backend_shutdown(changed, samples, self.original)
+        events[-1]['processes'][0]['signal_sent'] = False
+        with self.assertRaisesRegex(oracle.Rejected, 'backend-shutdown-receipt'):
+            oracle.backend_shutdown(events, samples, self.original)
+        samples[-1]['processes'][1].pop('metrics')
+        with self.assertRaisesRegex(oracle.Rejected, 'backend-shutdown-live'):
+            oracle.backend_shutdown(events, samples, self.original)
+
+    def test_in_flight_tick_precedes_the_final_live_sample(self):
+        m = self.monitor
+        m.stop.set()
+        m.thread.join(timeout=1)
+        m.stop.clear()
+        started = threading.Event()
+        def pending(proc, identity):
+            if threading.current_thread() is m.thread:
+                started.set()
+                if not m.stop.wait(timeout=2):
+                    raise RuntimeError('shutdown did not reach the in-flight tick')
+            return self.live(proc, identity)
+        self.sample.side_effect = pending
+        m.thread = threading.Thread(target=m.run)
+        m.start()
+        self.assertTrue(started.wait(timeout=1))
+        events, samples = self.complete()
+        oracle.backend_shutdown(events, samples, self.original)
+        first, final = samples
+        self.assertLess(first['completed_ns'], events[2]['monotonic_ns'])
+        self.assertEqual(final['interval_ns'], final['monotonic_ns'] - first['monotonic_ns'])
+        self.assertGreater(final['interval_ns'], 0)
+
+    def test_already_exited_backend_cannot_prove_live_shutdown(self):
+        def exited(proc, identity):
+            if identity.get('pid') == 103:
+                return dict(identity=identity, state='Z')
+            return self.live(proc, identity)
+        self.sample.side_effect = exited
+        with self.assertRaisesRegex(ValueError, 'backend not live'):
+            self.complete()
+        self.assertFalse(self.monitor.owned)
+
+    def test_failed_signal_is_not_a_controlled_exit(self):
+        self.signal.side_effect = [True, False, True, True]
+        with self.assertRaisesRegex(RuntimeError, 'backend_premature_exit'):
+            self.complete()
+        self.assertFalse(self.monitor.owned)
+
+    def test_late_retirement_fails_after_reaping(self):
+        def delayed():
+            self.clock.sleep(1)
+            return self.stop()
+        with self.assertRaisesRegex(TimeoutError, 'backend shutdown evidence deadline'):
+            self.monitor.retire_backend(delayed)
+        self.assertFalse(self.monitor.owned)
+
+    def test_original_failure_is_not_repaired_by_reaping(self):
+        self.monitor.errors.append('existing failure')
+        with self.assertRaisesRegex(RuntimeError, 'existing failure'):
+            self.complete()
+        self.sample.assert_not_called()
+        self.assertFalse(self.monitor.owned)
+
+    def test_exit_probe_failure_retained_before_cleanup(self):
+        self.sample.side_effect = observer.ExitProbeFailure('owned exit confirmation deadline', {'state': 'R'})
+        with self.assertRaises(observer.ExitProbeFailure):
+            self.complete()
+        self.assertFalse(self.monitor.owned)
+        rows = oracle.base.rows(self.monitor.events.path)
+        self.assertEqual([r['event'] for r in rows[3:5]], ['owned_exit_probe_failed', 'monitor_failed'])
+        self.assertEqual(rows[3]['process'], {'state': 'R'})
+
+    def test_terminal_sample_uses_the_same_byte_ceiling(self):
+        self.monitor.bytes = spec.BOUNDS['sample_bytes']
+        with self.assertRaisesRegex(ValueError, 'aggregate resource sample budget'):
+            self.complete()
+        self.assertFalse(self.monitor.owned)
+        self.assertFalse((self.monitor.directory / 'envelope.jsonl').exists())
 
 
 if __name__ == '__main__':
