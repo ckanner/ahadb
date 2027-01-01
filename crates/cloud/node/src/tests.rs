@@ -273,3 +273,77 @@ async fn occupied_addresses_and_partial_or_wrong_state_cannot_authorize_recreati
     fs::write(me.cfg.join("authority.der"), b"corrupt").unwrap();
     assert_eq!(me.outcome().await, Err(Error::Runtime));
 }
+
+#[tokio::test]
+async fn rolling_volume_never_reopens_without_approved_external_progress() {
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let path = witness.path();
+    let set = |mode: Value, generation: u64| {
+        let mut b = me.boot.clone();
+        b["mode"] = mode;
+        b["boot"] = json!(200 + generation);
+        b["launches"] = json!([1, generation, 1]);
+        me.write(&b);
+    };
+    set(json!({"resume":path}), 4);
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    set(json!({"install":path}), 5);
+    me.outcome().await.unwrap();
+    let active = me.data.join("rolling-v1");
+    assert!(active.join("45-2").is_dir());
+    assert_eq!(
+        active.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let seal = path.join("45-2/progress");
+    assert!(seal.is_file());
+    let original = fs::read(&seal).unwrap();
+    for (i, mode) in [json!("fenced"), json!("create"), json!({"install":path})]
+        .into_iter()
+        .enumerate()
+    {
+        set(mode, i as u64 + 6);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+    }
+    set(json!({"resume":path}), 9);
+    me.outcome().await.unwrap();
+    set(json!({"resume":path}), 10);
+    fs::write(&seal, &original[..10]).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    fs::remove_file(&seal).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    assert!(!seal.exists());
+}
+
+#[tokio::test]
+async fn progress_must_be_absolute_disjoint_and_empty_at_install() {
+    let me = Setup::new();
+    let store = tempdir().unwrap();
+    let data = &me.data;
+    let absent = tempdir().unwrap();
+    let root = data.parent().unwrap();
+    let alias = root.join("link");
+    std::os::unix::fs::symlink(data, &alias).unwrap();
+    assert!(matches!(
+        boot::open(&me.cfg, Path::new(".")).await,
+        Err(Error::Startup)
+    ));
+    fs::write(store.path().join("old"), b"not empty").unwrap();
+    for p in [Path::new("relative"), data, root, &alias, store.path()] {
+        let mut b = me.boot.clone();
+        b["mode"] = json!({"install":p});
+        me.write(&b);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+    }
+    let marker = data.join("rolling-v1");
+    assert!(!marker.exists());
+    let mut b = me.boot.clone();
+    b["mode"] = json!({"resume":absent.path()});
+    me.write(&b);
+    fs::write(&marker, b"x").unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    fs::remove_file(&marker).unwrap();
+    std::os::unix::fs::symlink(store.path(), &marker).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+}

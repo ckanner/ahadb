@@ -10,7 +10,7 @@ use ahadb_dispatch::Router;
 use ahadb_gateway::Gateway;
 use ahadb_host::Host;
 use ahadb_peer::{Binding, Network, Remote};
-use ahadb_replica::{Installation, Ownership, Replica};
+use ahadb_replica::{Installation, Ownership, Replica, Workspace};
 use ahadb_transaction::{Authority, Baseline, Digest, Id, Identity, Limits, Open, Seed};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -138,6 +138,28 @@ impl Site {
     /// replica. Creation can still fail after a prior directory is durable.
     /// Do not turn such a failure into an automatic re-create.
     pub fn open(settings: Settings, databases: Vec<Database>, verify: Verify) -> Result<Self> {
+        Self::install(settings, databases, verify, None)
+    }
+
+    /// Each database requires a separate monotonic witness. The installer
+    /// supplies a private parent independent of all database volumes, and
+    /// exactly the same approved membership used by Network::start_rolling.
+    pub fn open_rotating(
+        settings: Settings,
+        databases: Vec<Database>,
+        verify: Verify,
+        progress: &std::path::Path,
+        members: [Identity; 3],
+    ) -> Result<Self> {
+        Self::install(settings, databases, verify, Some((progress, members)))
+    }
+
+    fn install(
+        settings: Settings,
+        databases: Vec<Database>,
+        verify: Verify,
+        rotation: Option<(&std::path::Path, [Identity; 3])>,
+    ) -> Result<Self> {
         if !(1..=ahadb_consensus::GROUP_LIMIT).contains(&databases.len()) {
             return Err(Error::Configuration);
         }
@@ -191,7 +213,21 @@ impl Site {
                 ownership: db.definition.ownership,
                 width: db.width,
             };
-            replicas.push(Replica::open(&db.path, install, inbox)?);
+            let replica = match rotation {
+                None => Replica::open(&db.path, install, inbox)?,
+                Some((progress, members)) => {
+                    let a = db.definition.authority;
+                    let root = progress.join(format!("{}-{}", a.group, a.group_incarnation));
+                    Replica::open_rotating(
+                        &db.path,
+                        install,
+                        inbox,
+                        Workspace::local(root, members),
+                    )
+                    .map_err(|_| Error::Configuration)?
+                }
+            };
+            replicas.push(replica);
         }
         Ok(Self {
             identity,

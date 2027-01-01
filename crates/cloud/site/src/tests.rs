@@ -428,3 +428,36 @@ async fn three_live_voters_publish_only_after_the_local_barrier_and_revoke_on_st
     assert!(total > 0);
     assert!(!catalogs.iter().any(|c| active(c, scope)));
 }
+
+#[test]
+fn rotating_installation_binds_the_entire_roster_and_reopens_only_with_the_witness() {
+    let tmp = tempdir().unwrap();
+    let progress = tempdir().unwrap();
+    let def = definition();
+    let members = [1, 2, 3].map(|i| settings(i).identity);
+    let install = |open, roster, boot| {
+        let mut db = database(&def, tmp.path(), 1);
+        db.open = open;
+        let mut cfg = settings(1);
+        cfg.boot = id(boot);
+        Site::open_rotating(cfg, vec![db], Box::new(|_| None), progress.path(), roster)
+    };
+    let mut wrong = members;
+    wrong.swap(1, 2);
+    assert!(matches!(
+        install(Open::Create, wrong, 701),
+        Err(Error::Configuration)
+    ));
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
+    let held = install(Open::Create, members, 702).unwrap();
+    let seal = progress.path().join("7-8/progress");
+    assert!(seal.is_file());
+    assert!(install(Open::Fenced, members, 703).is_err());
+    drop(held);
+    let mut changed = members;
+    changed[1].volume_incarnation = id(305);
+    assert!(install(Open::Fenced, changed, 704).is_err());
+    drop(install(Open::Fenced, members, 705).unwrap());
+    std::fs::remove_file(seal).unwrap();
+    assert!(install(Open::Fenced, members, 706).is_err());
+}

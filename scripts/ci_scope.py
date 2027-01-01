@@ -15,7 +15,7 @@ DOCS = re.compile(
 # Do not include the legacy V8 checker shared with sdk/node.
 SDK = re.compile(
     rb"clients/(?:README\.md|vectors\.json"
-    rb"|interop/(?:cluster(?:_fixture)?\.py|cluster\.mjs|observe\.mjs|run\.py|worker\.(?:py|mjs))"
+    rb"|interop/(?:cluster(?:_fixture)?\.py|cluster\.mjs|rolling\.py|observe\.mjs|run\.py|worker\.(?:py|mjs))"
     rb"|node/(?:README\.md|package\.json|src/(?:client|wire)\.js|test/(?:coverage|unit\.test)\.js)"
     rb"|python/(?:README\.md|pyproject\.toml|requirements-(?:test|ci)\.txt"
     rb"|src/ahadb_cloud\.py|tests/(?:check|test_client)\.py))"
