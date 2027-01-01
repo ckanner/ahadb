@@ -1,6 +1,8 @@
 import http2 from 'node:http2';
-import { decode, identity, integer, LIMIT, requireValid, responseHeaders, restore, unknown } from './wire.js';
+import { decode, identity, integer, LIMIT, requireValid, responseHeaders, unknown } from './wire.js';
+import { decodeRead, readRequest, READ_LIMIT, restoreWrite } from './events.js';
 
+export { prepareEvent, put, remove, decodeChange, row, search, watch } from './events.js';
 export { prepare } from './wire.js';
 
 // Wait for authenticated TLS and peer settings before accepting any command.
@@ -47,11 +49,12 @@ export async function connect({ host, port, principal, target, ca, capacity = 32
 
   let active = 0;
   const limit = () => Math.min(capacity, session.remoteSettings?.maxConcurrentStreams ?? 0);
-  async function call(action, record, token, timeout, persist) {
+  async function call(action, record, token, timeout, persist, evidence = false, request) {
     integer(timeout, 1, 0x7fffffff);
     const deadline = performance.now() + timeout;
     requireValid(typeof token === 'string' && /^[!-+\--~]{1,4096}$/.test(token));
-    const original = restore(record, principal, target);
+    requireValid(typeof evidence === 'boolean');
+    const original = action === 'query' ? readRequest(request, record) : restoreWrite(record, principal, target);
     if (closed || active >= limit()) {
       throw new Error('ahadb session unavailable or full');
     }
@@ -67,12 +70,12 @@ export async function connect({ host, port, principal, target, ca, capacity = 32
     async function run() {
       active++;
       try {
-        let body = Buffer.alloc(0);
+        const body = action === 'transaction' || original.event || original.read || evidence
+          ? original.body : Buffer.alloc(0);
         if (action === 'transaction') {
           const journal = Buffer.from(original.snapshot);
           requireValid(typeof persist === 'function' && await persist(journal) === true &&
             journal.equals(original.snapshot));
-          body = original.body;
         }
         const remaining = Math.floor(deadline - performance.now());
         if (closed || controller.signal.aborted || remaining <= 0 || active > limit()) return unknown();
@@ -98,8 +101,10 @@ export async function connect({ host, port, principal, target, ca, capacity = 32
 
   return Object.freeze({
     transaction: (record, token, persist, timeout = 5000) => call('transaction', record, token, timeout, persist),
-    lookup: (record, token, timeout = 5000) => call('lookup', record, token, timeout),
-    cancel: (record, token, timeout = 5000) => call('cancel', record, token, timeout),
+    lookup: (record, token, timeout = 5000, evidence) => call('lookup', record, token, timeout, undefined, evidence),
+    cancel: (record, token, timeout = 5000, evidence) => call('cancel', record, token, timeout, undefined, evidence),
+    query: (request, query, token, timeout = 5000) =>
+      call('query', query, token, timeout, undefined, false, request),
     close() {
       closed = true;
       session.close();
@@ -109,6 +114,7 @@ export async function connect({ host, port, principal, target, ca, capacity = 32
 
 function exchange(session, headers, body, original, signal, deadline, parts) {
   return new Promise((resolve) => {
+    const bodyLimit = original.read ? READ_LIMIT : LIMIT;
     let stream, head, size = 0, done = false;
     const fail = () => {
       if (done) return;
@@ -122,21 +128,22 @@ function exchange(session, headers, body, original, signal, deadline, parts) {
       stream.on('response', (_headers, _flags, pairs) => {
         try {
           requireValid(!head);
-          head = responseHeaders(pairs);
+          head = responseHeaders(pairs, bodyLimit);
         } catch {
           fail();
         }
       });
       stream.on('data', (chunk) => {
         size += chunk.length;
-        if (size > LIMIT || parts.length >= 1024) return fail();
+        if (size > bodyLimit || parts.length >= 1024) return fail();
         parts.push(chunk);
       });
       stream.on('end', () => {
         if (done || !head || stream.rstCode !== 0 || performance.now() >= deadline ||
             (head.length !== undefined && String(size) !== head.length)) return fail();
         done = true;
-        resolve(decode(head.status, Buffer.concat(parts), original));
+        const raw = Buffer.concat(parts);
+        resolve(original.read ? decodeRead(head.status, raw, original.read) : decode(head.status, raw, original));
       });
       stream.end(body);
     } catch {

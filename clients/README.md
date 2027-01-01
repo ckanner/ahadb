@@ -1,6 +1,6 @@
-# 云协议任务认领客户端
+# 云协议任务与事件客户端
 
-[Python](python/README.md) 和 [Node.js](node/README.md) 共用同一套[字节向量](vectors.json)。它们面向 T32 的受控任务认领入口，沿用[服务身份和原结果合同](../docs/ahadb-v1/service.md)及[网络约束](../docs/ahadb-v1/network-io.md)。现有 [对象协议 A SDK](../sdk/node/README.md) 继续独立维护。两个新包均不发布，运行时只依赖标准库。暂不支持通用 SQL、查询、订阅或自动选路。
+[Python](python/README.md) 和 [Node.js](node/README.md) 共用同一套[字节向量](vectors.json)。它们面向 T32 的受控任务认领入口，沿用[服务身份和原结果合同](../docs/ahadb-v1/service.md)及[网络约束](../docs/ahadb-v1/network-io.md)。现有 [对象协议 A SDK](../sdk/node/README.md) 继续独立维护。两个新包均不发布，运行时只依赖标准库。已支持项目行、精确向量检索和 outbox 续页。暂不支持通用 SQL、服务器推送或自动选路。
 
 ## 一次写入与恢复
 
@@ -9,14 +9,14 @@
 3. 每次调用最多发起一个 POST。入口超时参数使用剩余毫秒。客户端不自动重试、重定向、换身份、切协议或发起取消。客户端无名额或本地格式错误会在命令发出前拒绝。服务端状态只能从经过校验的响应确认。连接中断、超时、取消等待或无法证明终态时按未知处理。
 4. 新进程按原始键取回同一记录并复核其中的业务身份。显式 `lookup` 使用原目标、请求和指纹。若仍未知且确需阻止迟到的写入，显式 `cancel`。收到取消确认前不能假定已取消。后续按[有序取消与退休语义](../docs/ahadb-v1/service.md)处置。既有记录绝不作为重新调用 `transaction` 的理由。
 
-## 精确格式
+## v1 认领格式
 
 客户端仅使用小写 ASCII DNS 名和独立端口号，要求 TLS 1.3、证书链、主机名和预期 ALPN。令牌为不含空格、逗号的可见 ASCII，最多 4,096 字节。单次超时为 1 到 2,147,483,647 毫秒。所有身份分量均为十进制正整数文本，无正号或前导零。
 
 | 用途 | 线协议 |
 |---|---|
 | 认领 | `POST /v1/transaction`，精确 UTF-8 正文形如 `{"claim":{"task":1,"expected":0,"operation":"123"}}`。顺序固定，无空格或换行。`task` 为 1 至 256，`expected` 为 u32，`operation` 为正 u128 的字符串 |
-| 查询原结果及取消 | `POST /v1/lookup`、`POST /v1/cancel`，正文为空。三种请求均设置 `Content-Length`、`Content-Type: application/json`、`Authorization: Bearer …` 及下列四个头 |
+| 查询原结果及取消 | `POST /v1/lookup`、`POST /v1/cancel`，默认正文为空。三种请求均设置 `Content-Length`、`Content-Type: application/json`、`Authorization: Bearer …` 及下列四个头 |
 | `ahadb-target` | `database/branch/incarnation/generation`，均为正 u128 |
 | `ahadb-request` | `request_epoch/request_id`，正 u64 和正 u128 |
 | `ahadb-fingerprint` | 计算 SHA-256，依次输入 ASCII `ahadb/claim/1`、单个零字节、精确认领正文。发送 64 位小写十六进制 |
@@ -24,11 +24,16 @@
 
 本地记录上限 1,024 字节，按固定次序编码 `journal=1`、`data`、`checksum` 三个 JSON 字段。`data` 包含 `principal`、`target`、`request`、对象形态的 `body` 和 `fingerprint`。整体校验依次输入 ASCII `ahadb/journal/1`、单个零字节和 `data` 的精确 JSON，输出小写 SHA-256。它能发现请求号单独损坏，无法替代认证和可信存储。记录不含令牌、地址或期限。读取时重建整个记录并逐字节比较，拒绝错主体、错目标、重复键及格式变化。
 
+## v2 事件与读取
+
+- `prepareEvent` 与 `prepare_event` 在 v1 的任务条件后附加规范事件二进制。凭据上限 17 KiB，整体校验域为 `ahadb/journal/2` 加单个零字节。指纹采用 `ahadb/claim/2` 加单个零字节和原始二进制。将同一 `event_claim` 包装保留给提交、查证和取消。凭据含业务数据，按数据库相同的权限和持久性保护。
+- `POST /v1/query` 每次使用新的请求号。规范 `event_query` 字节的指纹、字段和游标契约见[服务端协议](../crates/cloud/dispatch/README.md)。成功为 `READ`，切点允许为零。只读错误另有 409 `CURSOR_INVALID` 和 422 `QUERY_INVALID`，不接受写专有的取消或退休结果。未知结果必须由调用方决定后续动作。
+
 ## 返回值
 
-收到的有界正文保留为 `raw` 字节。头部无效、连接中断或超限时可能只保留空串或已接收的部分，严禁把片段当成结果。只接受无压缩、无尾字段的 `application/json`、`Cache-Control: no-store` 响应。头部和正文分别限制为 16 KiB，正文最多收取 1,024 块。
+收到的有界正文保留为 `raw` 字节。头部无效、连接中断或超限时可能只保留空串或已接收的部分，严禁把片段当成结果。只接受无压缩、无尾字段的 `application/json`、`Cache-Control: no-store` 响应。头部和写响应正文分别限制为 16 KiB，读响应正文上限为 17 KiB，正文最多收取 1,024 块。
 
-- HTTP 200 要求精确的 `{"cut":"1","ordinal":0,"result":"010001000000018000000000000000"}` 结构。`cut` 为正 u64 文本，`ordinal` 为 0 至 15。`result` 必须是[原始 Reply](../crates/cloud/owner/src/record.rs)的小写十六进制。首字节 1 后跟大端 u16 任务号、大端 u32 新版本、大端 i64 戳记，任务和版本必须匹配本次认领。首字节 0 后跟原始大端 i64 随机数，代表条件未命中。两种决定均返回 `COMMITTED` 和原始二进制结果，调用方须区分更新与未命中。
+- 写入及查证的 HTTP 200 要求精确的 `{"cut":"1","ordinal":0,"result":"010001000000018000000000000000"}` 结构。`cut` 为正 u64 文本，`ordinal` 为 0 至 15。`result` 必须是[原始 Reply](../crates/cloud/owner/src/record.rs)的小写十六进制。首字节 1 后跟大端 u16 任务号、大端 u32 新版本、大端 i64 戳记，任务和版本必须匹配本次认领。首字节 0 后跟原始大端 i64 随机数，代表条件未命中。两种决定均返回 `COMMITTED` 和原始二进制结果，调用方须区分更新与未命中。
 - 错误体只接受 `{"code":"…"}`。400、404、405、408、413、429、431 对应 `NOT_ADMITTED`，只描述本次入口拒绝。403 对应 `DENIED`。409 对应 `CANCELLED` 或 `IDENTITY_MISMATCH`。410 对应 `RETIRED`。504 对应 `UNKNOWN`。其他组合、歧义或损坏的结果均为 `UNKNOWN`。
 
 ## 验证
