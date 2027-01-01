@@ -1,0 +1,12 @@
+{
+  "name": "@ahadb/mesh-acceptance",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 --test-timeout=30000 contract.test.mjs"
+  },
+  "dependencies": {
+    "@tursodatabase/database": "0.8.4"
+  }
+}

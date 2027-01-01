@@ -1,0 +1,16 @@
+[package]
+name = "ahadb-turso-boundary"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+turso_core = { version = "=0.8.4", features = ["conn_raw_api"] }
+
+[lints.rust]
+unsafe_code = "forbid"

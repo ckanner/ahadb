@@ -2,11 +2,13 @@
 
 本目录是独立开发工具，不改变 S3 权威协议、生产 Rust、容量或依赖锁。**工具控制逻辑、真实 shell 边界与固定 Node/npm 私有安装已测试；完整 Docker 构建、完整 bootstrap prepare 与本入口的全项目验收仍为 NOT_RUN。** 合入本目录不是其它数据库 PR 已通过验收的证明。
 
+四个 M1 原生比较使用 Rust 1.101.0，分别有自己的 Cargo.lock。它们的清单与锁仍参与 READY 前后及离线重用时的摘要校验，路径由 `independent_probes` 明示。两个 Raft Engine Git 来源同名同版本，`cargo vendor --versioned-dirs` 无法把二者放在同一个目录，因而不纳入对象协议 A 的离线编译范围。请使用[独立 CI](../../.github/workflows/cloud-native.yml)，分别执行 `cargo +1.101.0 fetch --locked` 再 `test --frozen`。Node 对照也单独使用 npm 锁。READY 不证明这些项目已编译或可离线运行。
+
 ## 固定组件
 
 Linux x86_64、Rustup 1.28.2、Rust 1.90.0（rustfmt/clippy）、nightly-2025-09-18（llvm-tools-preview）、cargo-llvm-cov 0.6.21、coverage.py 7.10.6、libclang 18、SeaweedFS 4.51、Node 22.16.0 与随包 npm 10.9.2。S3 后端沿用仓库发布包 SHA-256；安装器从官方 HTTPS 下载并校验官方同源 SHA-256。Node 使用官方 Linux x64 `.tar.xz` 发布包，固定 SHA-256 为 `f4cb75bb036f0d0eddf6b79d9596df1aaab9ddccd6a20bf489be5abe9467e84e`。只写私有新前缀，不改系统 Node、用户 shell 或既有 Rust。
 
-`prepare` 仅在固定版本、校验和、两个 workspace 的完整 vendor、空 Cargo 缓存中的 frozen 依赖解析、原生 SQLite 测试二进制编译链接及 Rust/LLVM、Node/npm 精确版本 smoke 都完成后，才写入 READY。编译测试二进制不等于执行测试，smoke 不等于完整项目验收。
+`prepare` 仅在固定版本、校验和、主工作区及四个原生对象实验工作区的完整 vendor、空 Cargo 缓存中的 frozen 依赖解析、原生 SQLite 测试二进制编译链接及 Rust/LLVM、Node/npm 精确版本 smoke 都完成后，才写入 READY。编译测试二进制不等于执行测试，smoke 不等于完整项目验收。
 
 每次使用独占新前缀和证据目录。失败写 BLOCKED，返回非零，不覆盖旧结果。env.sh 必须先写成功才发布 READY；同时存在 BLOCKED 的目录永远拒绝复用。依赖清单、配置或安装路径变化会阻止旧环境继续使用。Node 包先核对固定摘要，再用 Python 3.12 的 tar data filter 在临时目录展开，保留 npm 的目录内 symlink；校验布局后才安装到 `prefix/node`。READY 记录 Node pin、包摘要、实际 node/npm 命令摘要；旧 READY 缺 Node、命令丢失或内容漂移都会拒绝复用。
 

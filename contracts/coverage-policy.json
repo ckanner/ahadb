@@ -131,7 +131,11 @@
     "experiments/head-fingerprint",
     "experiments/service-profile",
     "experiments/worker-instance",
-    "experiments/group-commit"
+    "experiments/group-commit",
+    "experiments/raft-durability/tests",
+    "experiments/rocks-durability/tests",
+    "experiments/slate-readiness/tests",
+    "experiments/turso-boundary/tests"
   ],
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",
   "tooling_sources": [

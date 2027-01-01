@@ -1,0 +1,116 @@
+name: Native storage and Mesh acceptance
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  select:
+    uses: ./.github/workflows/change-scope.yml
+
+  native:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    name: Native ${{ matrix.probe }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - probe: turso-boundary
+            cases: 6
+            suites: 1
+          - probe: raft-durability
+            cases: 6
+            suites: 2
+          - probe: rocks-durability
+            cases: 9
+            suites: 1
+          - probe: slate-readiness
+            cases: 7
+            suites: 1
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CXXFLAGS: -g0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Clang for the bundled C++ library
+        if: matrix.probe == 'rocks-durability'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libclang-18-dev
+          echo 'LIBCLANG_PATH=/usr/lib/llvm-18/lib' >> "$GITHUB_ENV"
+          c++ --version
+      - name: Compile the exact native sources and check test counts
+        working-directory: experiments/${{ matrix.probe }}
+        env:
+          CASES: ${{ matrix.cases }}
+          SUITES: ${{ matrix.suites }}
+        shell: bash
+        run: |
+          unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/probe-target"
+          rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+          rustc +1.101.0 -Vv
+          sha256sum Cargo.lock
+          cargo +1.101.0 fmt --all -- --check
+          cargo +1.101.0 fetch --locked
+          cargo +1.101.0 clippy --frozen --all-targets -- -D warnings
+          cargo +1.101.0 test --frozen --tests --no-run
+          timeout 10m cargo +1.101.0 test --frozen --tests --no-fail-fast -- \
+            --test-threads=1 --show-output | tee "$RUNNER_TEMP/probe.txt"
+          test "$(grep -c '^test result:' "$RUNNER_TEMP/probe.txt")" = "$SUITES"
+          test "$(grep -c "^test result: ok\. $CASES passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;" "$RUNNER_TEMP/probe.txt")" = "$SUITES"
+          git diff --exit-code -- .
+      - name: Preserve native observations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.probe }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  mesh:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    name: Mesh SQLite / Turso on Node ${{ matrix.node }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.22.1', '26.15.1']
+    defaults:
+      run:
+        working-directory: experiments/mesh-acceptance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Compare real independent database connections
+        shell: bash
+        run: |
+          node -p 'JSON.stringify(process.versions)'
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test --test-timeout=30000 --test-concurrency=1 --test-reporter=tap contract.test.mjs | tee "$RUNNER_TEMP/mesh.tap"
+          grep -Fx '# tests 15' "$RUNNER_TEMP/mesh.tap"
+          grep -Fx '# pass 15' "$RUNNER_TEMP/mesh.tap"
+          git diff --exit-code -- .
