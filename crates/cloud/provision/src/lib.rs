@@ -1,0 +1,168 @@
+//! Trusted installation files. Nothing in this crate is a client protocol.
+//! The digest is issued independently and checked before parsing any images.
+mod credentials;
+mod layout;
+mod tests;
+
+use ahadb_catalog::{Budget, Capacity, Catalog, Limits as AccessLimits, Mount, Plan, Rights};
+use ahadb_replica::Ownership;
+use ahadb_site::{Database, Definition};
+use ahadb_transaction::{Authority, Baseline, Digest, Id, Limits, Open, Scope, Seed};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64},
+    path::Path,
+};
+
+pub const MAX_SPEC: usize = 1024 * 1024;
+pub const MAX_BUNDLE: usize = 8 * 1024 * 1024;
+pub const MAX_GRANTS: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("invalid installation document")]
+    Document,
+    #[error("installation does not match the approved digest")]
+    Mismatch,
+    #[error("invalid database identity or policy")]
+    Definition,
+    #[error("failed to generate or verify a physical baseline")]
+    Baseline,
+    #[error("invalid credential mapping")]
+    Grant,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    spec: layout::Spec,
+    images: Vec<Image>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Image {
+    scope: Digest,
+    data: String,
+    expected: Digest,
+}
+
+pub struct Cluster {
+    deployment: Id,
+    entries: Vec<(Definition, Digest, NonZeroU8)>,
+}
+
+pub fn pin(input: &[u8]) -> Digest {
+    Sha256::digest(input).into()
+}
+
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T> {
+    if bytes.len() > limit {
+        return Err(Error::Document);
+    }
+    serde_json::from_slice(bytes).map_err(|_| Error::Document)
+}
+
+/// Run once on the installer. Each voter must receive the resulting bytes,
+/// not separately bootstrapped copies of the same logical schema.
+pub fn prepare(spec: &[u8]) -> Result<Vec<u8>> {
+    let spec: layout::Spec = parse(spec, MAX_SPEC)?;
+    let entries = spec.layout()?;
+    let mut images = Vec::new();
+    for entry in entries {
+        let initial = entry.bootstrap()?;
+        let (definition, expected, _) = entry.finish(initial)?;
+        images.push(Image {
+            scope: definition.baseline.scope,
+            data: hex::encode(&definition.baseline.image),
+            expected,
+        });
+    }
+    let bytes = serde_json::to_vec(&Bundle { spec, images }).expect("string and integer fields");
+    // Verify the exact issued representation through the normal opener.
+    Cluster::open(&bytes, pin(&bytes))?;
+    Ok(bytes)
+}
+
+impl Cluster {
+    pub fn open(bytes: &[u8], expected: Digest) -> Result<Self> {
+        if pin(bytes) != expected {
+            return Err(Error::Mismatch);
+        }
+        let Bundle { spec, images } = parse(bytes, MAX_BUNDLE)?;
+        let layout = spec.layout()?;
+        if images.len() != layout.len() {
+            return Err(Error::Mismatch);
+        }
+        let mut entries = Vec::new();
+        for (entry, image) in layout.into_iter().zip(images) {
+            let base = Baseline {
+                scope: image.scope,
+                tasks: entry.tasks,
+                image: hex::decode(image.data)
+                    .map_err(|_| Error::Baseline)?
+                    .into_boxed_slice(),
+            };
+            let ready = entry.finish(base)?;
+            if ready.1 != image.expected {
+                return Err(Error::Mismatch);
+            }
+            entries.push(ready);
+        }
+        Ok(Self {
+            deployment: spec.deployment,
+            entries,
+        })
+    }
+    pub fn deployment(&self) -> Id {
+        self.deployment
+    }
+    /// All paths are derived from validated numeric identities. No paths
+    /// or arbitrary SQL are accepted from the installation document.
+    pub fn into_databases(self, root: &Path, mode: Open) -> Vec<Database> {
+        self.entries
+            .into_iter()
+            .map(|(definition, expected, width)| {
+                let a = definition.authority;
+                let path = root.join(format!("{}-{}", a.group, a.group_incarnation));
+                Database {
+                    definition,
+                    expected,
+                    width,
+                    open: mode,
+                    path,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Bounded process admission for this fixed pilot. Resolution has a separate
+/// capacity pool so a saturated write lane cannot take all its slots.
+pub fn access_limits() -> AccessLimits {
+    let n = |v: u16| NonZeroU16::new(v).expect("nonzero constant");
+    let budget = |node, tenant, database| {
+        let running = Capacity {
+            node: n(node),
+            tenant: n(tenant),
+            database: n(database),
+        };
+        let outstanding = Capacity {
+            node: n(node * 2),
+            tenant: n(tenant * 2),
+            database: n(database * 2),
+        };
+        Budget {
+            running,
+            outstanding,
+        }
+    };
+    AccessLimits {
+        tenants: n(8),
+        write: budget(256, 128, 64),
+        query: budget(128, 64, 32),
+        resolution: budget(128, 64, 32),
+    }
+}

@@ -1,0 +1,258 @@
+#![cfg(test)]
+use super::*;
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn spec() -> Value {
+    json!({"format":1,"deployment":97,"databases":[
+        {"group":46,"group_incarnation":2,"tenant":15,"database":5,"branch":1,"incarnation":10,"generation":11,
+        "creation":61,"owner":2,"election":true,"tasks":16,"width":8,"weight":2,"max_entries":57600,"max_cancellations":128,"max_retained_bytes":5242880,
+        "subjects":[{"subject":31,"epoch":9,"write":true,"query":false,"lookup":true,"cancel":true}]}
+    ]})
+}
+fn issue(spec: &Value) -> Result<Vec<u8>> {
+    prepare(spec.to_string().as_bytes())
+}
+fn check(v: &Value) -> Result<Cluster> {
+    let bytes = v.to_string().into_bytes();
+    Cluster::open(&bytes, pin(&bytes))
+}
+fn unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn two_tenants_multi_scope_installed_in_stable_order() {
+    let mut input = spec();
+    let mut second = input["databases"][0].clone();
+    second["group"] = json!(10);
+    second["tenant"] = json!(42);
+    second["election"] = json!(false);
+    input["databases"].as_array_mut().unwrap().push(second);
+    let bytes = issue(&input).unwrap();
+    let cluster = Cluster::open(&bytes, pin(&bytes)).unwrap();
+    assert_eq!(cluster.deployment().get(), 97);
+    let root = tempfile::tempdir().unwrap();
+    let dbs = cluster.into_databases(root.path(), Open::Create);
+    assert_eq!(dbs.len(), 2);
+    assert_eq!(dbs[0].path, root.path().join("10-2"));
+    assert_eq!(dbs[0].definition.authority.scope.tenant.get(), 42);
+    assert_eq!(dbs[0].definition.ownership, Ownership::Pinned);
+    assert_eq!(dbs[1].path, root.path().join("46-2"));
+    let d = &dbs[1];
+    assert!(matches!(d.open, Open::Create));
+    let a = d.definition.authority;
+    let s = a.scope;
+    assert_eq!(
+        [
+            s.deployment.get(),
+            s.tenant.get(),
+            s.database.get(),
+            s.branch.get(),
+            s.incarnation.get(),
+            s.generation.get()
+        ],
+        [97, 15, 5, 1, 10, 11]
+    );
+    assert_eq!(a.owner.get(), 2);
+    assert_eq!(a.group.get(), 46);
+    assert_eq!(d.definition.baseline.tasks, 16);
+    assert_eq!(d.definition.creation.get(), 61);
+    assert_eq!(d.definition.ownership, Ownership::Election);
+    let limits = d.definition.limits;
+    assert_eq!(d.width.get(), 8);
+    assert_eq!(limits.max_members.get(), 8);
+    assert_eq!(limits.max_entries.get(), 57600);
+    assert_eq!(limits.max_cancellations.get(), 128);
+    assert_eq!(limits.max_retained_bytes, 5242880);
+    assert_eq!(d.definition.plan.weight.get(), 2);
+    let (epoch, rights) = d.definition.subjects[&Id::new(31).unwrap()];
+    assert_eq!(epoch.get(), 9);
+    assert_eq!(
+        rights,
+        Rights {
+            write: true,
+            query: false,
+            lookup: true,
+            cancel: true
+        }
+    );
+    assert_ne!(d.expected, dbs[0].expected);
+    assert_eq!(d.expected, d.definition.digest().unwrap());
+    assert_eq!(
+        dbs[0].expected,
+        Cluster::open(&bytes, pin(&bytes)).unwrap().entries[0].1
+    );
+    let limits = access_limits();
+    assert_eq!(limits.tenants.get(), 8);
+    assert_eq!(limits.write.outstanding.node.get(), 512);
+    assert_eq!(limits.resolution.running.database.get(), 32);
+    assert_eq!(limits.query.running.tenant.get(), 64);
+}
+
+#[test]
+fn malformed_installations_never_issue_a_bundle() {
+    for invalid in [
+        b"null" as &[u8],
+        br#"{"format":1,"format":1,"deployment":1,"databases":[]}"#,
+        &vec![0; MAX_SPEC + 1],
+    ] {
+        assert_eq!(prepare(invalid), Err(Error::Document));
+    }
+    let mut v = spec();
+    v["extra"] = json!(true);
+    assert_eq!(issue(&v), Err(Error::Document));
+    let mut v = spec();
+    v["format"] = json!(2);
+    assert_eq!(issue(&v), Err(Error::Document));
+    let mut v = spec();
+    let row = v["databases"][0].clone();
+    v["databases"] = json!([]);
+    assert_eq!(issue(&v), Err(Error::Document));
+    v["databases"] = Value::Array(vec![row.clone(); 9]);
+    assert_eq!(issue(&v), Err(Error::Document));
+    v["databases"] = Value::Array(vec![row.clone(); 2]);
+    assert_eq!(issue(&v), Err(Error::Definition));
+    let m = row["subjects"][0].clone();
+    for (field, value, error) in [
+        ("owner", json!(4), Error::Definition),
+        ("tasks", json!(257), Error::Baseline),
+        ("width", json!(17), Error::Definition),
+        ("width", json!(0), Error::Document),
+        ("subjects", json!([]), Error::Definition),
+        (
+            "subjects",
+            Value::Array(vec![m.clone(); 2]),
+            Error::Definition,
+        ),
+        ("subjects", Value::Array(vec![m; 1025]), Error::Definition),
+    ] {
+        let mut v = spec();
+        v["databases"][0][field] = value;
+        assert_eq!(issue(&v), Err(error));
+    }
+    let wide = spec().to_string().replace(
+        "\"deployment\":97",
+        &format!("\"deployment\":{}", u128::MAX),
+    );
+    let bytes = prepare(wide.as_bytes()).unwrap();
+    assert_eq!(
+        Cluster::open(&bytes, pin(&bytes)).unwrap().deployment(),
+        Id::MAX
+    );
+}
+
+#[test]
+fn exact_bytes_and_every_database_witness_are_mandatory() {
+    let bytes = issue(&spec()).unwrap();
+    let mut altered = bytes.clone();
+    altered.push(b' ');
+    assert_eq!(
+        Cluster::open(&altered, pin(&bytes)).err(),
+        Some(Error::Mismatch)
+    );
+    let original: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut v = original.clone();
+    v["images"] = json!([]);
+    assert_eq!(check(&v).err(), Some(Error::Mismatch));
+    let mut v = original.clone();
+    let more = v["images"][0].clone();
+    v["images"].as_array_mut().unwrap().push(more);
+    assert_eq!(check(&v).err(), Some(Error::Mismatch));
+    for (field, value, error) in [
+        ("expected", json!(vec![0; 32]), Error::Mismatch),
+        ("scope", json!(vec![0; 32]), Error::Baseline),
+        ("data", json!("n"), Error::Baseline),
+        ("data", json!("00"), Error::Mismatch),
+    ] {
+        let mut v = original.clone();
+        v["images"][0][field] = value;
+        assert_eq!(check(&v).err(), Some(error));
+    }
+    let mut v = original;
+    v["spec"]["databases"][0]["subjects"][0]["cancel"] = json!(false);
+    assert_eq!(check(&v).err(), Some(Error::Mismatch));
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_subject_does_not_survive_expiration_or_other_epochs() {
+    let bytes = issue(&spec()).unwrap();
+    let cluster = Cluster::open(&bytes, pin(&bytes)).unwrap();
+    let token = "aa".repeat(32);
+    let grant = json!({
+        "deployment":97,"group":46,"group_incarnation":2,"subject":31,"epoch":9,
+        "token_sha256":hex::encode(pin(token.as_bytes())),"expires_unix":unix()+200
+    });
+    let mapping = |v: &Value| cluster.verifier(v.to_string().as_bytes());
+    let verify = mapping(&json!([grant])).unwrap();
+    let credential = verify(&token).unwrap();
+    assert_eq!(credential.scope, cluster.entries[0].0.authority.scope);
+    assert_eq!(credential.subject.get(), 31);
+    assert_eq!(credential.request_epoch.get(), 9);
+    assert_eq!(credential.policy_epoch, 1);
+    assert_eq!(credential.acl_version, 1);
+    assert!(verify("b").is_none());
+    assert!(mapping(&json!([])).unwrap()(&token).is_none());
+    let mut expired = grant.clone();
+    expired["expires_unix"] = json!(0);
+    assert!(mapping(&json!([expired])).unwrap()(&token).is_none());
+    assert_eq!(mapping(&json!([grant, grant])).err(), Some(Error::Grant));
+    for (name, value) in [
+        ("deployment", json!(98)),
+        ("group", json!(42)),
+        ("group_incarnation", json!(1)),
+        ("subject", json!(30)),
+        ("epoch", json!(1)),
+        ("token_sha256", json!("bad")),
+        ("expires_unix", json!(u64::MAX)),
+    ] {
+        let mut v = grant.clone();
+        v[name] = value;
+        assert_eq!(mapping(&json!([v])).err(), Some(Error::Grant));
+    }
+    tokio::time::advance(Duration::from_secs(201)).await;
+    assert!(verify(&token).is_none());
+}
+
+#[test]
+fn same_approved_image_opens_on_three_separate_stores_but_never_auto_recreates() {
+    use ahadb_site::{Settings, Site};
+    use ahadb_transaction::Identity;
+    let bytes = issue(&spec()).unwrap();
+    let witness = pin(&bytes);
+    let root = tempfile::tempdir().unwrap();
+    let mut voters = Vec::new();
+    for node in 1..=3 {
+        let cluster = Cluster::open(&bytes, witness).unwrap();
+        let deployment = cluster.deployment();
+        let parent = root.path().join(node.to_string());
+        std::fs::create_dir(&parent).unwrap();
+        let config = || Settings {
+            identity: Identity {
+                deployment,
+                node: Id::new(node).unwrap(),
+                volume_incarnation: Id::new(100 + node).unwrap(),
+            },
+            boot: Id::new(200 + node).unwrap(),
+            tick_ms: 20.try_into().unwrap(),
+            limits: access_limits(),
+        };
+        let open = |mode| {
+            let c = Cluster::open(&bytes, witness).unwrap();
+            let credentials = c.verifier(b"[]").unwrap();
+            Site::open(config(), c.into_databases(&parent, mode), credentials)
+        };
+        assert!(open(Open::Fenced).is_err());
+        let fresh = open(Open::Create).unwrap();
+        assert!(open(Open::Create).is_err());
+        drop(fresh);
+        let dbs = cluster.into_databases(&parent, Open::Fenced);
+        let mut restart = config();
+        restart.boot = Id::new(300 + node).unwrap();
+        voters.push(Site::open(restart, dbs, Box::new(|_| None)).unwrap());
+    }
+    assert_eq!(voters.len(), 3);
+}

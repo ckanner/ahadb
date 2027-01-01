@@ -1,0 +1,27 @@
+[package]
+name = "ahadb-provision"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-catalog = { path = "../catalog" }
+ahadb-consensus = { path = "../consensus" }
+ahadb-owner = { path = "../owner" }
+ahadb-replica = { path = "../replica" }
+ahadb-site = { path = "../site" }
+ahadb-transaction = { path = "../transaction" }
+hex = "=0.4.3"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
+sha2.workspace = true
+thiserror = "=2.0.30"
+tokio = { version = "=1.55.1", features = ["time"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.1", features = ["rt","macros","test-util"] }
+
+[lints]
+workspace = true
