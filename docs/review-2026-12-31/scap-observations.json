@@ -1,0 +1,834 @@
+{
+  "source_commit": "ed4e40e961b4365eb92355ec2053c6402cc537f1",
+  "release_sha256": "da0981d1e47cb5b8ef101668229d57c58fcc4bd8f02985e8d5c3d048453a4001",
+  "libsql_archive_sha256": "9e6a2bb827f0c9cd22d69eb594c4ef29849ada2cc89ca142ca91bb713dd9b6f4",
+  "probe_sha256": {
+    "clients.mjs": "62eaa262400f7f4fb51ee0674ab2ab3d81b1089362c4ca1b1186fabf7bc94783",
+    "probe.py": "f21630e8e6cd9a54d0e7f560dba7c5984d31cec54010276fa8609f69888b4e46",
+    "mesh-fixture.json": "a4e35c684b5be480df44a597038dd07fb24847ce69dba95d39db8fbb854abcd2",
+    "cost.mjs": "f9331104d6728d05b07a6289dc06e93acd9223c7d59fcc8dd6b72f43a97faeba",
+    "cost.py": "8e64294b957d84ab70cbc68dacb68c5bd36904db01928a73dfd6d782226b56e4",
+    "tu/turso-probe.mjs": "db40d7e1785c0efe62f227d26c7c41bd5b0dd27b5bf6b81ad51fff0a6b81d546",
+    "vec.c": "dc9f0f2f1dfd04a4d27c20f2b2b5d68f3028868237f23b5b34ba73c84b1530f1"
+  },
+  "rust_tests": [
+    503,
+    102,
+    46,
+    331,
+    1,
+    37
+  ],
+  "node_tests": {
+    "node.unittest": 192,
+    "node-codec.unittest": 13,
+    "http.log": 7,
+    "controller.log": 14
+  },
+  "group_contract": {
+    "accepted_heads": 20,
+    "aws": "NOT_RUN",
+    "committed_independent_requests": 28,
+    "cold_original_lookups": 28,
+    "group_sizes": {
+      "cancel_race": [],
+      "duplicate": [
+        3
+      ],
+      "first_failure": [
+        3
+      ],
+      "last_failure": [
+        3
+      ],
+      "middle_failure": [
+        1,
+        2
+      ],
+      "response_loss": [
+        4
+      ],
+      "success": [
+        4
+      ]
+    },
+    "production_slo": "NOT_RUN",
+    "controls": 40
+  },
+  "restore": {
+    "scenarios": [
+      "native_source_snapshot_keeps_exact_random_and_blob_values",
+      "empty_create_and_restore_share_the_first_winner_slot",
+      "cancel_while_payload_get_is_held_permanently_fences_late_copy",
+      "fresh_source_revocation_wins_over_a_completed_payload_prefix",
+      "lost_http_response_and_sigkill_resume_original_operation_without_recopy",
+      "completed_restore_missing_target_head_fails_closed_without_recreation",
+      "source_payload_deleted_then_all_cache_lost_target_still_recovers"
+    ],
+    "controls": 126
+  },
+  "comparison": {
+    "order": [
+      "head_put_subset",
+      "total_get",
+      "total_put"
+    ],
+    "runs": {
+      "off1": {
+        "shared_overlap_ms": 314.37,
+        "shared": [
+          16,
+          193,
+          96
+        ],
+        "distinct_overlap_ms": 323.03,
+        "distinct": [
+          16,
+          193,
+          96
+        ],
+        "old_head_put_status": 412,
+        "verified_originals": 33
+      },
+      "on1": {
+        "shared_overlap_ms": 361.32,
+        "shared": [
+          4,
+          169,
+          84
+        ],
+        "distinct_overlap_ms": 306.05,
+        "distinct": [
+          16,
+          193,
+          96
+        ],
+        "old_head_put_status": 412,
+        "verified_originals": 33
+      },
+      "off2": {
+        "shared_overlap_ms": 442.72,
+        "shared": [
+          16,
+          193,
+          96
+        ],
+        "distinct_overlap_ms": 313.6,
+        "distinct": [
+          16,
+          193,
+          96
+        ],
+        "old_head_put_status": 412,
+        "verified_originals": 33
+      },
+      "on2": {
+        "shared_overlap_ms": 317.89,
+        "shared": [
+          5,
+          171,
+          85
+        ],
+        "distinct_overlap_ms": 328.5,
+        "distinct": [
+          16,
+          193,
+          96
+        ],
+        "old_head_put_status": 412,
+        "verified_originals": 33
+      },
+      "off3": {
+        "shared_overlap_ms": 314.79,
+        "shared": [
+          16,
+          193,
+          96
+        ],
+        "distinct_overlap_ms": 305.72,
+        "distinct": [
+          16,
+          193,
+          96
+        ],
+        "old_head_put_status": 412,
+        "verified_originals": 33
+      },
+      "on3": {
+        "shared_overlap_ms": 337.0,
+        "shared": [
+          4,
+          169,
+          84
+        ],
+        "distinct_overlap_ms": 290.33,
+        "distinct": [
+          16,
+          193,
+          96
+        ],
+        "old_head_put_status": 412,
+        "verified_originals": 33
+      },
+      "b1": {
+        "batch16": [
+          1,
+          13,
+          6
+        ]
+      },
+      "b2": {
+        "batch16": [
+          1,
+          13,
+          6
+        ]
+      },
+      "b3": {
+        "batch16": [
+          1,
+          13,
+          6
+        ]
+      }
+    }
+  },
+  "latency_samples_ms": [
+    {
+      "index": 0,
+      "delay": 0,
+      "kind": "warm",
+      "n": 16,
+      "median": 2.3049999999999997,
+      "elapsed": 44.8,
+      "get": 16,
+      "put": 0,
+      "head": 0,
+      "times": [
+        11.12,
+        3.2,
+        2.45,
+        2.03,
+        4.26,
+        2.58,
+        1.79,
+        1.63,
+        2.54,
+        1.49,
+        1.34,
+        1.51,
+        2.28,
+        2.37,
+        2.33,
+        1.89
+      ]
+    },
+    {
+      "index": 0,
+      "delay": 0,
+      "kind": "serial",
+      "n": 16,
+      "median": 29.535,
+      "elapsed": 494.2,
+      "get": 192,
+      "put": 96,
+      "head": 16,
+      "times": [
+        33.37,
+        26.8,
+        26.61,
+        31.31,
+        32.32,
+        40.46,
+        53.02,
+        21.3,
+        28.89,
+        39.89,
+        39.75,
+        24.42,
+        30.18,
+        27.41,
+        18.54,
+        19.94
+      ]
+    },
+    {
+      "index": 0,
+      "delay": 0,
+      "kind": "batch",
+      "n": 1,
+      "median": 36.03,
+      "elapsed": 36.0,
+      "get": 12,
+      "put": 6,
+      "head": 1,
+      "times": [
+        36.03
+      ]
+    },
+    {
+      "index": 1,
+      "delay": 5,
+      "kind": "warm",
+      "n": 16,
+      "median": 8.385000000000002,
+      "elapsed": 139.9,
+      "get": 16,
+      "put": 0,
+      "head": 0,
+      "times": [
+        15.67,
+        9.65,
+        8.27,
+        8.62,
+        8.96,
+        8.47,
+        8.75,
+        7.92,
+        8.8,
+        8.07,
+        7.82,
+        6.88,
+        7.42,
+        8.3,
+        8.66,
+        7.63
+      ]
+    },
+    {
+      "index": 1,
+      "delay": 5,
+      "kind": "serial",
+      "n": 16,
+      "median": 176.885,
+      "elapsed": 2742.0,
+      "get": 192,
+      "put": 96,
+      "head": 16,
+      "times": [
+        133.79,
+        130.71,
+        165.12,
+        141.17,
+        148.94,
+        180.04,
+        177.97,
+        170.72,
+        193.95,
+        175.8,
+        188.5,
+        188.34,
+        192.56,
+        186.31,
+        175.26,
+        192.86
+      ]
+    },
+    {
+      "index": 1,
+      "delay": 5,
+      "kind": "batch",
+      "n": 1,
+      "median": 153.44,
+      "elapsed": 153.4,
+      "get": 12,
+      "put": 6,
+      "head": 1,
+      "times": [
+        153.44
+      ]
+    },
+    {
+      "index": 2,
+      "delay": 5,
+      "kind": "warm",
+      "n": 16,
+      "median": 8.125,
+      "elapsed": 142.6,
+      "get": 16,
+      "put": 0,
+      "head": 0,
+      "times": [
+        19.56,
+        8.9,
+        8.68,
+        8.26,
+        9.93,
+        8.12,
+        8.1,
+        7.69,
+        8.51,
+        7.05,
+        7.67,
+        7.97,
+        8.51,
+        7.89,
+        7.65,
+        8.13
+      ]
+    },
+    {
+      "index": 2,
+      "delay": 5,
+      "kind": "serial",
+      "n": 16,
+      "median": 179.77499999999998,
+      "elapsed": 2844.8,
+      "get": 192,
+      "put": 96,
+      "head": 16,
+      "times": [
+        145.54,
+        139.08,
+        172.43,
+        147.33,
+        166.32,
+        178.7,
+        200.49,
+        205.6,
+        190.5,
+        165.54,
+        193.43,
+        186.42,
+        197.14,
+        203.48,
+        171.99,
+        180.85
+      ]
+    },
+    {
+      "index": 2,
+      "delay": 5,
+      "kind": "batch",
+      "n": 1,
+      "median": 151.13,
+      "elapsed": 151.1,
+      "get": 12,
+      "put": 6,
+      "head": 1,
+      "times": [
+        151.13
+      ]
+    },
+    {
+      "index": 3,
+      "delay": 0,
+      "kind": "warm",
+      "n": 16,
+      "median": 2.165,
+      "elapsed": 46.4,
+      "get": 16,
+      "put": 0,
+      "head": 0,
+      "times": [
+        12.13,
+        3.67,
+        2.19,
+        2.14,
+        3.45,
+        3.68,
+        2.2,
+        2.07,
+        2.73,
+        1.56,
+        1.39,
+        2.46,
+        2.14,
+        1.57,
+        1.33,
+        1.72
+      ]
+    },
+    {
+      "index": 3,
+      "delay": 0,
+      "kind": "serial",
+      "n": 16,
+      "median": 20.1,
+      "elapsed": 339.6,
+      "get": 192,
+      "put": 96,
+      "head": 16,
+      "times": [
+        34.45,
+        26.02,
+        20.17,
+        20.45,
+        23.23,
+        17.32,
+        17.17,
+        18.79,
+        19.02,
+        20.45,
+        22.76,
+        20.03,
+        18.1,
+        16.58,
+        25.27,
+        19.82
+      ]
+    },
+    {
+      "index": 3,
+      "delay": 0,
+      "kind": "batch",
+      "n": 1,
+      "median": 31.09,
+      "elapsed": 31.1,
+      "get": 12,
+      "put": 6,
+      "head": 1,
+      "times": [
+        31.09
+      ]
+    },
+    {
+      "index": 4,
+      "delay": 0,
+      "kind": "warm",
+      "n": 16,
+      "median": 2.24,
+      "elapsed": 42.9,
+      "get": 16,
+      "put": 0,
+      "head": 0,
+      "times": [
+        10.31,
+        2.88,
+        2.86,
+        2.14,
+        2.74,
+        2.27,
+        1.71,
+        1.53,
+        2.45,
+        2.04,
+        2.57,
+        2.42,
+        2.21,
+        1.67,
+        1.78,
+        1.28
+      ]
+    },
+    {
+      "index": 4,
+      "delay": 0,
+      "kind": "serial",
+      "n": 16,
+      "median": 17.99,
+      "elapsed": 302.2,
+      "get": 192,
+      "put": 96,
+      "head": 16,
+      "times": [
+        30.57,
+        22.98,
+        18.4,
+        18.88,
+        17.58,
+        17.32,
+        15.57,
+        15.65,
+        16.86,
+        16.19,
+        16.12,
+        16.8,
+        18.59,
+        20.59,
+        21.65,
+        18.46
+      ]
+    },
+    {
+      "index": 4,
+      "delay": 0,
+      "kind": "batch",
+      "n": 1,
+      "median": 30.18,
+      "elapsed": 30.2,
+      "get": 12,
+      "put": 6,
+      "head": 1,
+      "times": [
+        30.18
+      ]
+    },
+    {
+      "index": 5,
+      "delay": 5,
+      "kind": "warm",
+      "n": 16,
+      "median": 7.875,
+      "elapsed": 135.3,
+      "get": 16,
+      "put": 0,
+      "head": 0,
+      "times": [
+        16.62,
+        9.03,
+        7.85,
+        7.9,
+        8.12,
+        8.15,
+        7.46,
+        7.53,
+        10.32,
+        7.9,
+        6.75,
+        7.61,
+        7.32,
+        7.92,
+        7.32,
+        7.55
+      ]
+    },
+    {
+      "index": 5,
+      "delay": 5,
+      "kind": "serial",
+      "n": 16,
+      "median": 162.64499999999998,
+      "elapsed": 2613.2,
+      "get": 192,
+      "put": 96,
+      "head": 16,
+      "times": [
+        145.1,
+        147.46,
+        171.54,
+        159.31,
+        163.94,
+        176.95,
+        183.14,
+        190.33,
+        196.66,
+        161.35,
+        137.12,
+        133.89,
+        131.11,
+        157.2,
+        179.75,
+        178.38
+      ]
+    },
+    {
+      "index": 5,
+      "delay": 5,
+      "kind": "batch",
+      "n": 1,
+      "median": 148.59,
+      "elapsed": 148.6,
+      "get": 12,
+      "put": 6,
+      "head": 1,
+      "times": [
+        148.59
+      ]
+    }
+  ],
+  "turso": {
+    "1": "two connection writes OK, same row conflict, second process open rejected",
+    "2": "two connection writes OK, same row conflict, second process open rejected",
+    "3": "two connection writes OK, same row conflict, second process open rejected"
+  },
+  "separate_github_actions_pr77": {
+    "status": "PASSED",
+    "runtime_commit": "8727463f7f7c479a8ebba3c9f81c6c06ae7573cb",
+    "profile": "invocation-object-read-reuse-v1",
+    "aws_standard": "NOT_RUN",
+    "production_slo": "NOT_RUN",
+    "default_enabled": false,
+    "finite_growth_not_steady_state": true,
+    "measured_inserts": 5632,
+    "job": "https://github.com/ckanner/scap/actions/runs/46503276609/job/142146707624",
+    "artifact_id": "15424270557",
+    "artifact_sha256": "39d5d1224a239f71a340eb21be5c9ff022799780c417e8234044a483f6659b0d",
+    "negative_controls": 54,
+    "cells": {
+      "rate-12-off-1": {
+        "offered_rate_per_second": 12,
+        "offered_transactions": 384,
+        "original_ack_count": 384,
+        "original_ack_within_offer_window": 384,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "success": 384
+        },
+        "success_p99_ms": 98.542419,
+        "s3_requests_per_ack": 21.174479166666668
+      },
+      "rate-12-on-1": {
+        "offered_rate_per_second": 12,
+        "offered_transactions": 384,
+        "original_ack_count": 384,
+        "original_ack_within_offer_window": 384,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "success": 384
+        },
+        "success_p99_ms": 85.512919,
+        "s3_requests_per_ack": 20.174479166666668
+      },
+      "rate-12-off-2": {
+        "offered_rate_per_second": 12,
+        "offered_transactions": 384,
+        "original_ack_count": 384,
+        "original_ack_within_offer_window": 383,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "success": 384
+        },
+        "success_p99_ms": 94.887367,
+        "s3_requests_per_ack": 21.174479166666668
+      },
+      "rate-12-on-2": {
+        "offered_rate_per_second": 12,
+        "offered_transactions": 384,
+        "original_ack_count": 384,
+        "original_ack_within_offer_window": 384,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "success": 384
+        },
+        "success_p99_ms": 101.698428,
+        "s3_requests_per_ack": 20.174479166666668
+      },
+      "rate-32-off-1": {
+        "offered_rate_per_second": 32,
+        "offered_transactions": 1024,
+        "original_ack_count": 475,
+        "original_ack_within_offer_window": 435,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "rejected": 549,
+          "success": 475
+        },
+        "success_p99_ms": 3064.797927,
+        "s3_requests_per_ack": 18.574736842105263
+      },
+      "rate-32-on-1": {
+        "offered_rate_per_second": 32,
+        "offered_transactions": 1024,
+        "original_ack_count": 504,
+        "original_ack_within_offer_window": 464,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "rejected": 520,
+          "success": 504
+        },
+        "success_p99_ms": 2813.813454,
+        "s3_requests_per_ack": 17.577380952380953
+      },
+      "rate-32-off-2": {
+        "offered_rate_per_second": 32,
+        "offered_transactions": 1024,
+        "original_ack_count": 474,
+        "original_ack_within_offer_window": 434,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "rejected": 550,
+          "success": 474
+        },
+        "success_p99_ms": 3009.790035,
+        "s3_requests_per_ack": 18.575949367088608
+      },
+      "rate-32-on-2": {
+        "offered_rate_per_second": 32,
+        "offered_transactions": 1024,
+        "original_ack_count": 493,
+        "original_ack_within_offer_window": 458,
+        "generator_rejected": 0,
+        "terminal_counts": {
+          "rejected": 531,
+          "success": 493
+        },
+        "success_p99_ms": 2901.083522,
+        "s3_requests_per_ack": 17.578093306288032
+      }
+    }
+  },
+  "host_limits": {
+    "host": "darwin-arm64",
+    "node": "26.15.0",
+    "turso": "0.8.4",
+    "better-sqlite3": "12.11.1",
+    "scap_run": false,
+    "files_sha256": {
+      "limits.mjs": "fd4c20cd4ca3b0917197764cf2b3cbb15c40c27504813811003a44820febbd7b",
+      "outcomes.jsonl": "d6fc79712bf1e28a3913cff504eea9a59f3228f2d0579dec04238ece19354866",
+      "sqlite-limits.cjs": "f4eddbf74dabecbb2c2b0e3e093742e78d1e1e65c53adb83fd39531593ba7707",
+      "sqlite-outcomes.jsonl": "ffba3fc017b975b104f592d9916dacde85ebcd7f322fdef93d5ba3c9524d40cb"
+    },
+    "cells": [
+      {
+        "engine": "turso",
+        "trials": 10,
+        "test": "guard",
+        "limit": 1,
+        "outcome": "conflict-retry-refused",
+        "final": 1,
+        "used": 1
+      },
+      {
+        "engine": "turso",
+        "trials": 10,
+        "test": "guard",
+        "limit": 2,
+        "outcome": "conflict-retry-allowed",
+        "final": 2,
+        "used": 2
+      },
+      {
+        "engine": "turso",
+        "trials": 10,
+        "test": "overlap",
+        "limit": 1,
+        "outcome": "two-claimed",
+        "final": 2,
+        "used": 0
+      },
+      {
+        "engine": "turso",
+        "trials": 10,
+        "test": "stale",
+        "limit": 1,
+        "outcome": "two-claimed",
+        "final": 2,
+        "used": 0
+      },
+      {
+        "engine": "sqlite",
+        "trials": 10,
+        "test": "conditional",
+        "limit": 1,
+        "hit": 1,
+        "final": 1
+      },
+      {
+        "engine": "sqlite",
+        "trials": 10,
+        "test": "conditional",
+        "limit": 2,
+        "hit": 2,
+        "final": 2
+      },
+      {
+        "engine": "sqlite",
+        "trials": 10,
+        "test": "same",
+        "limit": 2,
+        "hit": 1,
+        "final": 1
+      },
+      {
+        "engine": "sqlite",
+        "trials": 10,
+        "test": "split",
+        "limit": 1,
+        "hit": 2,
+        "final": 2
+      }
+    ]
+  }
+}

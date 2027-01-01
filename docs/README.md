@@ -2,6 +2,14 @@
 
 [项目入口](../README.md) · [代码来源、PR 与命名](upstream/README.md) · [开发规范](../CONTRIBUTING.md)
 
+## ahadb 设计与实测
+
+- [完整提案](ahadb-v1/README.md)从 Agent 工作区、共享事务和故障保证定义产品与研发里程碑。
+- [提交协议与故障矩阵](ahadb-v1/commit-protocol.md)比较对象同步确认和共享多数派日志。[反例](ahadb-v1/failure-model.md)可以离线复算。
+- [本次验证](ahadb-v1/verification.md)记录实际编译、故障测试、初次失败和复核范围。[性能](ahadb-v1/performance.md)列出同机成对样本、待测 SLO 与成本计算方法。
+- [Mesh 迁移](ahadb-v1/mesh.md)和[原型实验](ahadb-v1/evidence.md)给出 PG 差异、并行写证据和未解决的兼容问题。
+- [研究与评审历史](review-2026-12-31/README.md)保留早期 PostgreSQL、SlateDB、SQLite on S3 和 SCAP 的对照。
+
 ## 当前继承的对象协议与历史验证
 
 以下 ADR、工程记录和原始证据描述各自的 SCAP 候选。按版本核对源码，旧结论不能自动外推给 ahadb。

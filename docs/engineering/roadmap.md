@@ -1,4 +1,6 @@
-# 新对象架构实施路线
+# 继承的对象架构实施路线
+
+以下记录 SCAP 同步对象协议的演进。ahadb 当前研发规划和生产选型见[新提案](../ahadb-v1/README.md)，未批准前继续执行已有运行时合同。
 
 按 [PR #16](https://github.com/ckanner/scap/pull/16) 推进 SQLite on S3。对象存储是唯一持久权威，
 SQLite 只使用本地私有执行镜像；旧 Raft 原型和 PR #17 不构成兼容或实现前置。

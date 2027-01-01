@@ -1,4 +1,6 @@
-# Actual-service diagnostic instrumentation
+# Historical service instrumentation
+
+> This fixture targets the upstream SCAP revision documented below. Its package names and patch contexts are pinned to that revision. Use the [ahadb load harness](../group-commit-load/README.md) to measure the current release binary.
 
 This is an opt-in profiling instrument for a disposable source copy. The ordinary
 workspace does **not** depend on `scap-profile-metrics`, expose `/__profile`, or

@@ -2,7 +2,9 @@
 
 **面向 Agent 协作的 SQLite 兼容云数据库。** 一个工作区可以有许多独立的 Agent。它们通过各自的身份访问共享数据，提交任务、事件和原始结果。客户端断线后用同一个请求身份查证。空闲库可以释放计算资源，恢复时校验完整的已提交状态。
 
-[文档](docs/README.md) · [HTTP 服务](crates/ahadb-service/README.md) · [Node SDK](sdk/node/README.md) · [代码来源与更名](docs/upstream/README.md) · [验证规范](docs/engineering/validation.md)
+[技术方案](docs/ahadb-v1/README.md) · [提交协议比较](docs/ahadb-v1/commit-protocol.md) · [本地测量](docs/ahadb-v1/performance.md) · [验证记录](docs/ahadb-v1/verification.md) · [文档索引](docs/README.md)
+
+**正在讨论的选择**　已实现的对象协议可从桶内恢复已确认事务。面向高频热库，建议对照验证共享的跨可用区多数派日志和异步归档。后者让普通小写入可以不等桶，但最新事务的恢复需要保住日志副本。两条路径的故障边界和冻结标准见[方案](docs/ahadb-v1/README.md)。
 
 ## 当前能运行什么
 

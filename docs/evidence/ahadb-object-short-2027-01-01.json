@@ -1,0 +1,229 @@
+{
+  "commit": "5ac52abd8a7ce56c121afb53f60f73eeeaaa11d4",
+  "oracle_sha256": "a93d57e7beb848ef128e00ddcb887ff5188512ca31401fee039415200a168b33",
+  "profile": "short-v1",
+  "rows": [
+    {
+      "drain_ms": 8001.859,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 63.996677,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "off-1",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 3.889022,
+      "s3_proxy_union_ms": 803.785,
+      "scheduled_ack_success_p99_ms": 70.482887,
+      "scheduled_start_lag_success_p99_ms": 10.740832,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9991
+    },
+    {
+      "drain_ms": 2992.274,
+      "group_histogram": {
+        "1": 99
+      },
+      "head_publishes": 99,
+      "invoke_to_ack_success_p99_ms": 1188.295313,
+      "outcomes": {
+        "rejected": 29,
+        "success": 99
+      },
+      "phase": "contended",
+      "run": "off-1",
+      "s3_methods": {
+        "GET": 1200,
+        "PUT": 599
+      },
+      "s3_proxy_single_p99_ms": 7.261702,
+      "s3_proxy_union_ms": 1830.322,
+      "scheduled_ack_success_p99_ms": 1189.871331,
+      "scheduled_start_lag_success_p99_ms": 2.388586,
+      "submitted": 128,
+      "success": 99,
+      "successful_per_s_until_drained": 33.0852
+    },
+    {
+      "drain_ms": 8001.545,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 73.971154,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "on-1",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 4.785494,
+      "s3_proxy_union_ms": 818.1,
+      "scheduled_ack_success_p99_ms": 79.856899,
+      "scheduled_start_lag_success_p99_ms": 12.966519,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9992
+    },
+    {
+      "drain_ms": 2613.866,
+      "group_histogram": {
+        "1": 2,
+        "2": 1,
+        "4": 1,
+        "7": 2,
+        "8": 11
+      },
+      "head_publishes": 17,
+      "invoke_to_ack_success_p99_ms": 922.365655,
+      "outcomes": {
+        "rejected": 18,
+        "success": 110
+      },
+      "phase": "contended",
+      "run": "on-1",
+      "s3_methods": {
+        "GET": 1168,
+        "PUT": 583
+      },
+      "s3_proxy_single_p99_ms": 7.31941,
+      "s3_proxy_union_ms": 1461.215,
+      "scheduled_ack_success_p99_ms": 923.776857,
+      "scheduled_start_lag_success_p99_ms": 7.735251,
+      "submitted": 128,
+      "success": 110,
+      "successful_per_s_until_drained": 42.0833
+    },
+    {
+      "drain_ms": 8001.839,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 72.071897,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "on-2",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 4.012689,
+      "s3_proxy_union_ms": 815.579,
+      "scheduled_ack_success_p99_ms": 75.322529,
+      "scheduled_start_lag_success_p99_ms": 10.4575,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9991
+    },
+    {
+      "drain_ms": 2605.98,
+      "group_histogram": {
+        "1": 1,
+        "2": 1,
+        "3": 1,
+        "6": 1,
+        "8": 12
+      },
+      "head_publishes": 16,
+      "invoke_to_ack_success_p99_ms": 952.308003,
+      "outcomes": {
+        "rejected": 20,
+        "success": 108
+      },
+      "phase": "contended",
+      "run": "on-2",
+      "s3_methods": {
+        "GET": 1142,
+        "PUT": 570
+      },
+      "s3_proxy_single_p99_ms": 7.473827,
+      "s3_proxy_union_ms": 1535.831,
+      "scheduled_ack_success_p99_ms": 953.202734,
+      "scheduled_start_lag_success_p99_ms": 6.886633,
+      "submitted": 128,
+      "success": 108,
+      "successful_per_s_until_drained": 41.4431
+    },
+    {
+      "drain_ms": 8002.485,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 80.288264,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "off-2",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 4.084023,
+      "s3_proxy_union_ms": 819.142,
+      "scheduled_ack_success_p99_ms": 82.070028,
+      "scheduled_start_lag_success_p99_ms": 10.38772,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9988
+    },
+    {
+      "drain_ms": 2980.539,
+      "group_histogram": {
+        "1": 95
+      },
+      "head_publishes": 95,
+      "invoke_to_ack_success_p99_ms": 1247.234179,
+      "outcomes": {
+        "rejected": 33,
+        "success": 95
+      },
+      "phase": "contended",
+      "run": "off-2",
+      "s3_methods": {
+        "GET": 1144,
+        "PUT": 570
+      },
+      "s3_proxy_single_p99_ms": 7.178779,
+      "s3_proxy_union_ms": 1792.531,
+      "scheduled_ack_success_p99_ms": 1248.023774,
+      "scheduled_start_lag_success_p99_ms": 7.251093,
+      "submitted": 128,
+      "success": 95,
+      "successful_per_s_until_drained": 31.8734
+    }
+  ],
+  "sources": {
+    "off-1": {
+      "s3.jsonl": "e8537b4f069415714e693d7e759861fdda9d487553dd962c3fe385cdc73d6b52",
+      "sdk.jsonl": "a887befc48ccbef88ba45fb35ffe372e45ee11da98e067af387e0d7bf9a3f86f"
+    },
+    "off-2": {
+      "s3.jsonl": "ee9f122175ad399aac8e2466a4de05a3622a5df97b9a08b16d6663c9834a4df9",
+      "sdk.jsonl": "74700da5deccbc1f7bd27da5a554105a1c92394e48d6c64cb0e1eaabf78e13ac"
+    },
+    "on-1": {
+      "s3.jsonl": "919cdc2c2d523f5c8821a0c1daecea69d360d63c3e18baa6eca29325346a7f1a",
+      "sdk.jsonl": "f0a20bcfd6b47ff303fdea3995b209f59e901105203ab14186dcf900ff7aae37"
+    },
+    "on-2": {
+      "s3.jsonl": "1c80c57fd0950fca5c6df8429b894db5b89dc20fc32812d7bff4f53b04eeb376",
+      "sdk.jsonl": "ab92581a8134ee27e2dce5e2c12894a08ca5c5cef64b071e835a2b5e9f5831e5"
+    }
+  }
+}
