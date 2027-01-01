@@ -350,6 +350,27 @@ fn versioned_project_spec_binds_the_separate_cursor_secret_and_exact_grants() {
         changed["databases"][0]["subjects"][0]["projects"] = list;
         assert_eq!(issue(&changed), Err(Error::Definition));
     }
+    // Isolate the per-subject error from the deployment-wide nonempty condition.
+    let mut mixed = doc.clone();
+    let mut peer = mixed["databases"][0]["subjects"][0].clone();
+    peer["subject"] = json!(32);
+    mixed["databases"][0]["subjects"]
+        .as_array_mut()
+        .unwrap()
+        .push(peer);
+    for (count, accepted) in [(0, false), (4094, true), (4095, false)] {
+        mixed["databases"][0]["subjects"][1]["projects"] = json!((1..=count).collect::<Vec<_>>());
+        if accepted {
+            let binary = issue(&mixed).unwrap();
+            let checked = Cluster::open(&binary, pin(&binary)).unwrap();
+            assert_eq!(
+                checked.entries[0].0.projects.len(),
+                ahadb_site::MAX_PROJECTS
+            );
+        } else {
+            assert_eq!(issue(&mixed), Err(Error::Definition));
+        }
+    }
     for invalid in [json!([0]), json!([null]), json!([true]), Value::Null] {
         let mut changed = doc.clone();
         changed["databases"][0]["subjects"][0]["projects"] = invalid;
