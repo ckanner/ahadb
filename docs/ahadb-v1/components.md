@@ -1,6 +1,6 @@
 # 技术选型与早期 Raft 实现考证
 
-2027-01-01 UTC · [总方案](README.md) · [执行器](transactions.md) · [多数派日志](quorum.md) · [TiCSE 机制](ticse.md) · [评审](review.md)
+2027-01-01 UTC · [总方案](README.md) · [执行器](transactions.md) · [多数派日志](quorum.md) · [TiCSE 机制](ticse.md) · [评审](review.md) · [T14 集成决定](engine-gate.md)
 
 **Turso Database 处理单库并行 SQL 事务，TiKV 的 `raft-rs` 提供复制顺序，优先验证 TiKV Raft Engine。** 日志节点复用给多个库，采用有界的持久元数据。RocksDB 是本地持久化对照，SlateDB 是对象存储 KV 对照。ahadb 负责请求身份、结果和增量的原子决定以及热备、归档和租户隔离。下文区分历史版本与[本轮官方版本和锁定决策](versions.md)，候选不代表已集成。
 

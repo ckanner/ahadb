@@ -30,6 +30,8 @@ jobs:
             cases: 1
           - probe: owner-cost
             cases: 1
+          - probe: log-comparison
+            cases: '2 1'
     env:
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 2
@@ -39,6 +41,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare Clang to build RocksDB from source
+        if: matrix.probe == 'log-comparison'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libclang-18-dev
+          echo 'LIBCLANG_PATH=/usr/lib/llvm-18/lib' >> "$GITHUB_ENV"
+          c++ --version
       - name: Run integration outside the unit profile
         shell: bash
         working-directory: experiments/${{ matrix.probe }}
@@ -46,6 +55,7 @@ jobs:
           CASES: ${{ matrix.cases }}
           PROBE: ${{ matrix.probe }}
         run: |
+          unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
           unset AHADB_COST_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           export CARGO_TARGET_DIR="$RUNNER_TEMP/$PROBE"
           rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
@@ -54,14 +64,25 @@ jobs:
           cargo +1.101.0 fmt --all -- --check
           cargo +1.101.0 fetch --locked
           profile=()
+          output=--show-output
+          if [[ "$PROBE" == owner-cost ]]; then output=--nocapture; fi
           if [[ "$PROBE" == owner-cost ]]; then profile=(--release); fi
           cargo +1.101.0 clippy --frozen "${profile[@]}" --all-targets -- -D warnings
           cargo +1.101.0 test --frozen "${profile[@]}" --tests --no-run
           report="$RUNNER_TEMP/report.txt"
           timeout 30m cargo +1.101.0 test --frozen "${profile[@]}" --tests --no-fail-fast -- \
-            --test-threads=1 --nocapture | tee "$report"
-          test "$(grep -c '^test result:' "$report")" = 1
-          grep -q "^test result: ok\. $CASES passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;" "$report"
+            --test-threads=1 "$output" | tee "$report"
+          read -r -a expected <<< "$CASES"
+          mapfile -t observed < <(grep '^test result:' "$report")
+          test "${#observed[@]}" = "${#expected[@]}"
+          for i in "${!expected[@]}"; do
+            [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]]
+          done
+          if [[ "$PROBE" == log-comparison ]]; then
+            test "$(grep -c '^LOG_RESULT,' "$report")" = 16
+            test "$(grep -c '^LOG_MODE,' "$report")" = 1
+            test "$(grep -c '^PRESSURE ' "$report")" = 2
+          fi
           if [[ "$PROBE" == owner-cost ]]; then
             grep -Fx 'OWNER_COST,version=2,cuts=32,tasks=16,debug_assertions=false' "$report"
             grep -Fx 'COMPLETE,6,192,1344' "$report"
