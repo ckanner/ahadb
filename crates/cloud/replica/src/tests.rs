@@ -695,3 +695,47 @@ async fn proposal_capacity_is_distinct_from_identity_resolution() {
         assert_eq!(reply.await.unwrap(), Err(Outcome::Unknown));
     }
 }
+
+#[tokio::test]
+async fn an_unreadable_committed_entry_isolates_storage_before_any_other_poll() {
+    let mut cluster = Cluster::new();
+    let result = cluster.enqueue(1, Action::Transaction, 1).await;
+    let turn = cluster.step(1, Input::Poll);
+    let mut damaged = 0;
+    for mut packet in turn.packets {
+        let m = &mut packet.packet.message;
+        let Some(entry) = m.entries.last_mut() else {
+            continue;
+        };
+        assert!(!entry.data.is_empty());
+        // A committed envelope with lost application bytes, with a valid
+        // position and framing, must cause storage isolation. Simulate the
+        // failure before scheduling a poll and during delivery respectively.
+        entry.data = vec![0x42].into();
+        m.commit = entry.index;
+        let r = cluster.peers.get_mut(&m.to).unwrap();
+        let failure = if m.to == 2 {
+            assert!(r.node.receive(1, packet).is_err());
+            r.drive(Input::Poll, &mut |_| true)
+        } else {
+            r.drive(
+                Input::Receive {
+                    from: 1,
+                    packet: Box::new(packet),
+                },
+                &mut |_| true,
+            )
+        };
+        assert!(matches!(failure, Err(Error::Raft(RaftError::Isolated))));
+        assert!(r.status().is_err());
+        assert!(matches!(
+            r.drive(Input::Poll, &mut |_| true),
+            Err(Error::Unavailable)
+        ));
+        damaged += 1;
+    }
+    assert_eq!(damaged, 2);
+    assert!(!result.is_finished());
+    drop(cluster);
+    assert_eq!(result.await.unwrap(), Err(Outcome::Unknown));
+}
