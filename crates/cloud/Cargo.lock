@@ -160,6 +160,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-replica"
+version = "0.1.0"
+dependencies = [
+ "ahadb-catalog",
+ "ahadb-consensus",
+ "ahadb-dispatch",
+ "ahadb-gateway",
+ "ahadb-owner",
+ "ahadb-transaction",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ahadb-streams"
 version = "0.1.0"
 dependencies = [

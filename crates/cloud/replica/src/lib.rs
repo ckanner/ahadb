@@ -1,0 +1,172 @@
+//! Drive one fixed-voter transaction replica on its storage thread.
+//! This crate has no credentials, timers, shared connection or async executor.
+mod flow;
+
+use ahadb_consensus::{Error as RaftError, Status};
+use ahadb_dispatch::{Inbox, Item};
+use ahadb_transaction::{
+    Answer, Authority, Control, Digest, Envelope, Error, Group, Head, Id, Identity, Lookup, Node,
+    Open, Output, Query, ReadId, Receipts, Result, Seed, Write,
+};
+use flow::Flow;
+use std::num::NonZeroU8;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+/// Election is suitable only for a fixed deployment in which all three voters
+/// are explicitly authorized as potential SQL owners of the entire database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    Pinned,
+    Election,
+}
+
+pub struct Installation {
+    pub identity: Identity,
+    pub boot: Id,
+    pub seed: Seed,
+    pub expected: Digest,
+    pub open: Open,
+    pub ownership: Ownership,
+    pub width: NonZeroU8,
+}
+
+pub struct Replica {
+    node: Node,
+    group: Group,
+    inbox: Option<Inbox>,
+    ready: Arc<Notify>,
+    flow: Flow,
+}
+
+pub struct Turn {
+    /// True means the driver must schedule another bounded turn even if
+    /// there was no outgoing packet and no further notification.
+    pub again: bool,
+    pub packets: Vec<Envelope>,
+}
+
+pub enum Input {
+    Tick,
+    Campaign,
+    Receive {
+        from: u64,
+        packet: Box<Envelope>,
+    },
+    /// Do at most one unit of foreground or ownership work. Tick delivery
+    /// and authenticated packet receipt are independent of this schedule.
+    Poll,
+}
+
+enum Plan {
+    Tick,
+    Campaign,
+    Receive(u64, Box<Envelope>),
+    Inspect,
+    Control(Head, Control),
+    Write(Head, Vec<Write>),
+    Cancel(Authority, Lookup),
+    Receipts(Vec<Lookup>),
+}
+
+impl Plan {
+    fn issue(self, node: &mut Node) -> Result<Output> {
+        match self {
+            Self::Tick => node.tick(),
+            Self::Campaign => node.campaign(),
+            Self::Receive(from, packet) => node.receive(from, *packet),
+            Self::Inspect => node.read(Query::Inspect),
+            Self::Control(head, change) => node.control(head, change),
+            Self::Write(head, batch) => node.write(head, &batch),
+            Self::Cancel(route, lookup) => node.cancel(route, lookup.subject, lookup.request),
+            Self::Receipts(keys) => node.read_receipts(&keys),
+        }
+    }
+}
+
+impl Replica {
+    pub fn open(path: &Path, install: Installation, inbox: Inbox) -> Result<Self> {
+        let group = install.seed.group();
+        let node = Node::open(
+            path,
+            install.identity,
+            install.boot,
+            install.seed,
+            install.expected,
+            install.open,
+        )?;
+        let flow = Flow::new(install.identity.node, install.ownership, install.width);
+        Ok(Self {
+            node,
+            group,
+            ready: inbox.notifier(),
+            inbox: Some(inbox),
+            flow,
+        })
+    }
+
+    pub fn group(&self) -> Group {
+        self.group
+    }
+
+    pub fn notifier(&self) -> Arc<Notify> {
+        self.ready.clone()
+    }
+
+    /// For monitoring only. Status is never a reusable read barrier.
+    pub fn status(&self) -> Result<Status> {
+        self.inbox.as_ref().ok_or(Error::Unavailable)?;
+        self.node.status()
+    }
+
+    /// The host must stop using this replica on error. It owns the authenticated
+    /// route publisher, which returns true only for the exact approved view.
+    /// A negative response leaves that database closed to new admissions.
+    pub fn drive(
+        &mut self,
+        input: Input,
+        publish: &mut impl FnMut(Authority) -> bool,
+    ) -> Result<Turn> {
+        let Some(mut inbox) = self.inbox.take() else {
+            return Err(Error::Unavailable);
+        };
+        let result = self.step(input, publish, &mut inbox);
+        if result.is_ok() {
+            self.inbox = Some(inbox);
+        } else {
+            self.flow.reset();
+        }
+        result
+    }
+
+    fn step(
+        &mut self,
+        input: Input,
+        publish: &mut impl FnMut(Authority) -> bool,
+        inbox: &mut Inbox,
+    ) -> Result<Turn> {
+        let plan = match input {
+            Input::Tick => Plan::Tick,
+            Input::Campaign => Plan::Campaign,
+            Input::Receive { from, packet } => Plan::Receive(from, packet),
+            Input::Poll => {
+                let status = self.node.status()?;
+                let next = self.flow.next(status, inbox, publish);
+                match next {
+                    flow::Step::Continue(plan) => plan,
+                    flow::Step::Break(again) => {
+                        return Ok(Turn {
+                            again,
+                            packets: Vec::new(),
+                        });
+                    }
+                }
+            }
+        };
+        let request = matches!(plan, Plan::Write(..) | Plan::Cancel(..));
+        let outcome = plan.issue(&mut self.node);
+        let status = self.node.status()?;
+        self.flow.finish(request, outcome, status)
+    }
+}
