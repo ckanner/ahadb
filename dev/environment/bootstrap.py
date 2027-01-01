@@ -47,6 +47,7 @@ PROBE_LOCKS = frozenset(f"experiments/{name}/Cargo.lock" for name in (
     "raft-io-restart",
     "checkpoint-restart",
     "consensus-network",
+    "transaction-restart",
     "raft-durability", "rocks-durability", "turso-boundary", "slate-readiness",
 ))
 SKIP = {".git", "target", "vendor", "node_modules", ".venv", "__pycache__"}

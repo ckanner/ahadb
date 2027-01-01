@@ -1,0 +1,24 @@
+[package]
+name = "ahadb-transaction-restart"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+# Test-only process launch and fault scheduling.
+
+[dev-dependencies]
+ahadb-transaction = { path = "../../crates/cloud/transaction" }
+ahadb-consensus = { path = "../../crates/cloud/consensus" }
+ahadb-decision = { path = "../../crates/cloud/decision" }
+protobuf = "=2.28.0"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
+sha2 = "=0.11.3"
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"

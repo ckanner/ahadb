@@ -2,13 +2,13 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-01 UTC，T21 三副本驱动送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-01 UTC，T22 事务提交链送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
 | [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 的 f949e1c 工具 81 项通过，425/425 语句、196/196 分支。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
 | [M1](https://github.com/ckanner/ahadb/issues/3) | 隔离验证中 | [旧 Raft 差分](raft-replay.md)、[快照实验](snapshot-probe.md)、[协议反例](protocol-models.md)。[本地合成业务](../../experiments/mesh-acceptance/README.md)、[Turso](../../experiments/turso-boundary/README.md)、[Raft Engine](../../experiments/raft-durability/README.md)、[RocksDB](../../experiments/rocks-durability/README.md) 和 [SlateDB](../../experiments/slate-readiness/README.md) 已分开验证 | T10–T14 逐项验收，旧原型和内核单测不能证明新协议可用 |
-| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [多组日志、见证及三副本驱动](quorum.md)已有本机证据。业务提交链另验 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
+| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [持久化、复制与任务条件写](quorum.md)已在本机验证。出现两种不同的失联结局 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
 | [M3](https://github.com/ckanner/ahadb/issues/5) | NOT_RUN | 已有服务只支持对象协议 A | 新运行时多主机、多租户、并行事务与 SDK 验收 |
 | [M4](https://github.com/ckanner/ahadb/issues/6) | NOT_RUN | 已有对象合同作为负对照 | 连续归档、断桶换主、配额耗尽、恢复与回切 |
 | [M5](https://github.com/ckanner/ahadb/issues/7) | NOT_RUN | Kubernetes 拓扑已设计 | 本地集群、EKS/S3、VKE/TOS 分别核验 |
@@ -71,6 +71,12 @@ TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定
 ## T21 三副本驱动
 
 [驱动](../../crates/cloud/consensus/README.md)首次支持三名固定投票成员、同卷多个组、持久后发包、重启回放和安全读屏障。11 项单测，3 个生产源文件的行、函数、区域、分支分别为 376、27、395、106，逐文件全覆盖。独立[回环实验](../../experiments/consensus-network/README.md)用三个进程验证六阶段顺序。首次 macOS 复现已连接套接字继承非阻塞标志，现显式设置阻塞及时限。原先试图通过高任期投票触发存储故障会遇到租期内拒票，故障测试改用实际带条目的复制来触发见证失败。公网传输、三可用区和 SQL 提交未由此项验收。
+
+## T22 首个可查证的事务类型
+
+[生产库](../../crates/cloud/transaction/README.md)以任务条件写接入 SQL、决策、持久多数派和强读。20 项本库单测与新增的账本鉴权测试通过。事务模块 4 个文件共 626 行、55 个函数、663 个区域和 98 个分支，逐文件单元覆盖满分。初次组合校验拒绝了额外的测试文件命名和一个分支缺口，已合并为单一测试入口并补异域读取反例，验证策略保持不变。移除逻辑切点检查一度被另一项根校验掩盖，改用物理库完好但逻辑账本领先的反例后，干净版本通过，17 个独立变异全部被检出。
+
+[真实三进程](../../experiments/transaction-restart/README.md)独立完成 6 轮，每轮 6 个阶段。覆盖原结果、撤权、整组拒绝、两个不同的未提交尾结局与同时重启。实际应用读到的任务行与原回复字节一致。此处没有验证跨组迁移、快照压缩、公开 API 或多主机业务替换。账号计费一度导致部分 PR 作业在零步骤时停止。2027-01-01 公开仓库后从 #10 恢复 GitHub Actions，逐个核验当前提交的结果。
 
 ## 更新方式
 
