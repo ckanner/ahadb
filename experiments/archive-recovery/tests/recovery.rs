@@ -418,6 +418,7 @@ fn run(root: &Path, role: &str) {
     let scratch = tempfile::tempdir().unwrap();
     let mut child = Command::new(env::current_exe().unwrap())
         .args(["--exact", "archive_after_discard", "--test-threads=1"])
+        .stdout(File::create(scratch.path().join("child.log")).unwrap())
         .env(CHILD, role)
         .env(ROOT, root)
         .env("TMPDIR", scratch.path())
@@ -427,11 +428,22 @@ fn run(root: &Path, role: &str) {
     let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "{role} failed");
+            let log = fs::read_to_string(scratch.path().join("child.log")).unwrap();
+            let summaries = log
+                .lines()
+                .filter(|line| line.starts_with("test result:"))
+                .collect::<Vec<_>>();
+            assert!(
+                status.success()
+                    && summaries.len() == 1
+                    && summaries[0].starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"),
+                "{role} failed {status} {log}"
+            );
             assert_eq!(
                 fs::read(scratch.path().join("finished")).unwrap(),
                 role.as_bytes()
             );
+            println!("ARCHIVE_WORKER {role}");
             scratch.close().unwrap();
             return;
         }
