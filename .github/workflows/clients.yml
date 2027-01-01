@@ -1,0 +1,65 @@
+name: Agent SDK contract
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clients:
+    name: Python ${{ matrix.python }} / Node ${{ matrix.node }} TLS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    env:
+      NO_COLOR: '1'
+      PYTHON_COLORS: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: '3.11.18'
+            node: '22.16.0'
+          - python: '3.11.18'
+            node: '22.24.0'
+          - python: '3.13.18'
+            node: '24.24.0'
+          - python: '3.15.3'
+            node: '26.15.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - name: Verify exact unit counts and per-file coverage
+        shell: bash
+        run: |
+          python -VV
+          node --version
+          openssl version
+          python -m pip install --no-deps --require-hashes --only-binary :all: --disable-pip-version-check -r clients/python/requirements-ci.txt
+          python -B clients/python/tests/check.py 2>&1 | tee "$RUNNER_TEMP/python-unit.txt"
+          grep -E '^Ran 10 tests in ' "$RUNNER_TEMP/python-unit.txt"
+          grep -Fx 'OK' "$RUNNER_TEMP/python-unit.txt"
+          node clients/node/test/coverage.js | tee "$RUNNER_TEMP/node-unit.tap"
+          grep -Fx '# tests 10' "$RUNNER_TEMP/node-unit.tap"
+          grep -Fx '# pass 10' "$RUNNER_TEMP/node-unit.tap"
+      - name: Exercise independent clients over loopback TLS
+        shell: bash
+        run: |
+          python -B clients/interop/run.py | tee "$RUNNER_TEMP/interop.txt"
+          grep -Fx 'TLS 1.3 verified. 8 client processes, 11 HTTPS/1.1 attempts, 15 HTTP/2 streams on 3 sessions.' "$RUNNER_TEMP/interop.txt"
+          grep -Fx '12 simultaneous originals, two cross-language restarts, two deadlines, no duplicate POST.' "$RUNNER_TEMP/interop.txt"
+          git diff --exit-code -- .

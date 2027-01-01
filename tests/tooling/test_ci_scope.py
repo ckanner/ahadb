@@ -94,8 +94,25 @@ class ScopeTests(unittest.TestCase):
         for valid in (cloud, b"crates/cloud/coverage-policy.json", b"crates/cloud/raft-io/src/tests.rs",
                       b"crates/cloud/checkpoint/README.md",b"experiments/raft-io-restart/tests/restart.rs",
                       b"experiments/consensus-network/tests/support/router.rs",b"experiments/owner-cost/Cargo.lock",
-                      b"experiments/gateway-network/README.md", b"dev/environment/README.md", *ci_scope.ISOLATED):
+                      b"experiments/gateway-network/README.md", b"dev/environment/README.md",
+                      b"experiments/event-outbox/tests/native.rs", b"experiments/peer-network/Cargo.lock",
+                      b"experiments/events-restart/tests/restore.rs", *ci_scope.ISOLATED):
             self.assertEqual(run(doc,valid), ci_scope.Runs(True,False,False))
+        files = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "clients"], cwd=Path(__file__).resolve().parents[2],
+        ).rstrip(b"\0").split(b"\0")
+        self.assertIn(b"clients/node/src/client.js", files)
+        self.assertIn(b"clients/python/src/ahadb_cloud.py", files)
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/clients.yml").read_text()
+        self.assertNotIn("needs.select", workflow)
+        self.assertIn("  pull_request:\n", workflow)
+        self.assertIn("  push:\n    branches: [main]", workflow)
+        self.assertIn("python -B clients/python/tests/check.py", workflow)
+        self.assertIn("node clients/node/test/coverage.js", workflow)
+        self.assertIn("python -B clients/interop/run.py", workflow)
+        self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
+        self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))
+        self.assertEqual(run(*files,old), ci_scope.FULL)
         for native in (case, b"crates/cloud/Cargo.lock", b"crates/cloud/owner/Cargo.toml",
                        b"crates/cloud/rust-toolchain.toml", b"experiments/turso-boundary/tests/observe/mod.rs",
                        b"experiments/mesh-acceptance/fixture.mjs", b"experiments/raft-durability/Cargo.toml"):
@@ -107,6 +124,9 @@ class ScopeTests(unittest.TestCase):
                        b"crates/cloud/a/src/../../x.rs", b"experiments/mesh-acceptance/vendor/arbitrary.mjs",
                        b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",b"experiments/owner-cost/src/lib.rs",
                        b"experiments/unknown/tests/example.rs",b"experiments/gateway-network/build.rs",
+                       b"clients/node/build.rs",b"clients/python/src/extra.py", b"clients/node/src/client.js.bak",
+                       b"clients/interop/../worker.py", b"sdk/node/test/check-coverage.mjs",
+                       b".github/workflows/clients.yml",
                        b".github/workflows/change-scope.yml",b"dev/environment/validate.sh", b"dev/environment/README.md.py",
                        b".github/workflows/cloud-native.yml", b"crates/cloud2/x/src/y.rs",
                        b"crates/cloud/decision/src/x.rs\nREADME.md", b"crates/cloud/n/src/\xff.rs"):
