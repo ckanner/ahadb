@@ -53,6 +53,8 @@ def module(name, path):
 DEPENDENCIES = (
     'docs/architecture/group-width-comparison.md',
     'docs/architecture/admission-lifecycle-diagnostics.md',
+    'experiments/object-service/client_transport.mjs',
+    'experiments/object-overload/arrival_clock.mjs',
     'experiments/object-load/spec.py', 'experiments/object-load/support.py',
     'experiments/object-load/resources.py', 'experiments/object-load/launcher.py',
     'experiments/object-overload/schedule.mjs', 'experiments/object-network/run.py',
