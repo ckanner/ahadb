@@ -15,13 +15,50 @@ DOCS = re.compile(
 # Restrict to source inputs and manifests of the separate cloud workspace.
 CLOUD = re.compile(
     rb"crates/cloud/(?:Cargo\.(?:lock|toml)|rust-toolchain\.toml|coverage-policy\.json"
-    rb"|[a-z][a-z0-9-]*/(?:Cargo\.toml|src/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs))"
+    rb"|[a-z][a-z0-9-]*/(?:Cargo\.toml|README\.md|src/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs))"
 )
 INDEPENDENT = re.compile(
     rb"experiments/(?:mesh-acceptance|mesh-pg-reference)/(?:[a-z0-9.-]+\.mjs|package(?:-lock)?\.json|schema\.sql|README\.md)"
     rb"|experiments/(?:raft-durability|rocks-durability|turso-boundary|slate-readiness)"
     rb"/(?:Cargo\.(?:toml|lock)|README\.md|tests/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs)"
 )
+# These exact inputs are consumed by the cloud integration, joint unit or
+# development suites. No object A job builds or executes them.
+ATTACHED = re.compile(
+    rb"experiments/(?:owner-cost|owner-restart|log-comparison|raft-io-restart|checkpoint-restart"
+    rb"|consensus-network|transaction-restart|gateway-network|catalog-fairness|streams-network"
+    rb"|archive-recovery|branch-restore)/(?:Cargo\.(?:toml|lock)|README\.md"
+    rb"|tests/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs)"
+)
+REGISTRATION = re.compile(
+    rb'    "experiments/(?:raft-io-restart|checkpoint-restart|consensus-network|transaction-restart'
+    rb'|gateway-network|catalog-fairness|streams-network|archive-recovery|branch-restore)/tests",\n'
+)
+ANCHOR = b'    "experiments/turso-boundary/tests"\n'
+ISOLATED = {b"dev/environment/Dockerfile", b"dev/environment/bootstrap.py",
+            b".github/workflows/cloud-execution.yml"}
+
+
+def registered_only(base: str) -> bool:
+    """Permit only insertions of known independent test roots at one fixed point."""
+    contents = []
+    for ref in (base, "HEAD"):
+        blob = subprocess.run(
+            ["git", "cat-file", "blob", ref + ":contracts/coverage-policy.json"],
+            stdout=subprocess.PIPE, check=False,
+        )
+        if blob.returncode or blob.stdout.count(ANCHOR) != 1:
+            return False
+        contents.append(blob.stdout.partition(ANCHOR))
+    (old, _, tail), (new, _, end) = contents
+    if tail != end or not new.startswith(old):
+        return False
+    additions = new[len(old):].splitlines(keepends=True)
+    return bool(additions) and len(set(additions)) == len(additions) and all(
+        REGISTRATION.fullmatch(line) and line not in old for line in additions
+    )
+
+
 # --raw --no-abbrev -z uses pairs of NUL-delimited header and path.
 # Refuse executable bits, symlinks, gitlinks, type changes and unknown status.
 PLAIN = re.compile(
@@ -64,6 +101,10 @@ def select(base: str) -> Runs:
         if DOCS.fullmatch(path):
             continue
         runtime = True
+        if path in ISOLATED or ATTACHED.fullmatch(path):
+            continue
+        if path == b"contracts/coverage-policy.json" and registered_only(base):
+            continue
         if CLOUD.fullmatch(path):
             native |= path.endswith((b".toml", b".lock"))
             continue
