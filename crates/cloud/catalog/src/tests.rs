@@ -1056,6 +1056,11 @@ fn invalid_fixed_deployments_cannot_publish_a_partial_view() {
     assert!(check(&[m, m]).is_err());
     assert!(check(&[m, second]).is_err());
     second.authority.scope.branch = id(9);
+    // Distinct creation, database key and operation. The physical group
+    // alone would be reused by two independently admissible database routes.
+    let mut alias = second;
+    alias.authority.group = a.group;
+    assert!(matches!(check(&[m, alias]), Err(Invalid)));
     mismatch.authority.scope.branch = id(10);
     assert!(check(&[m, mismatch]).is_err());
     check(&[m, second]).unwrap();
