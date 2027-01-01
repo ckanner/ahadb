@@ -1,0 +1,20 @@
+[package]
+name = "ahadb-branch-restore"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-archive = { path = "../../crates/cloud/archive" }
+ahadb-retention = { path = "../../crates/cloud/retention" }
+branches = { version = "=0.4.6", features = ["std"] }
+sha2 = "=0.11.3"
+tempfile = "=3.27.0"
+turso_core = { version = "=0.8.4", features = ["conn_raw_api"] }
+
+[lints.rust]
+unsafe_code = "forbid"

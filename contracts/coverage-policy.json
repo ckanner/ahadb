@@ -152,6 +152,7 @@
     "experiments/transfer-network/tests",
     "experiments/rotation-restart/tests",
     "experiments/archive-recovery/tests",
+    "experiments/branch-restore/tests",
     "experiments/turso-boundary/tests"
   ],
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",
