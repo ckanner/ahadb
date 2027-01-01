@@ -222,7 +222,8 @@ async fn storage_loop_wakes_for_time_and_messages_and_stops_during_quiet_periods
         .extend(std::iter::repeat_n((2, pkt.clone()), RECEIVE_BUDGET));
     let wake = bus.signal.clone();
     let (done, stop) = oneshot::channel();
-    let (result, ()) = tokio::join!(host.serve(&mut bus, stop, &mut |_| true), async move {
+    let mut publish = |_| true;
+    let (result, ()) = tokio::join!(host.serve(&mut bus, stop, &mut publish), async move {
         tokio::time::sleep(Duration::from_millis(20)).await;
         wake.notify_one();
         tokio::time::sleep(Duration::from_millis(15)).await;
