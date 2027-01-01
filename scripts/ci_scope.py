@@ -35,7 +35,7 @@ REGISTRATION = re.compile(
     rb'|gateway-network|catalog-fairness|streams-network|archive-recovery|branch-restore)/tests",\n'
 )
 ANCHOR = b'    "experiments/turso-boundary/tests"\n'
-ISOLATED = {b"dev/environment/Dockerfile", b"dev/environment/bootstrap.py",
+ISOLATED = {b"dev/environment/Dockerfile", b"dev/environment/bootstrap.py", b"dev/environment/README.md",
             b".github/workflows/cloud-execution.yml"}
 
 

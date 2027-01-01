@@ -94,7 +94,7 @@ class ScopeTests(unittest.TestCase):
         for valid in (cloud, b"crates/cloud/coverage-policy.json", b"crates/cloud/raft-io/src/tests.rs",
                       b"crates/cloud/checkpoint/README.md",b"experiments/raft-io-restart/tests/restart.rs",
                       b"experiments/consensus-network/tests/support/router.rs",b"experiments/owner-cost/Cargo.lock",
-                      b"experiments/gateway-network/README.md",*ci_scope.ISOLATED):
+                      b"experiments/gateway-network/README.md", b"dev/environment/README.md", *ci_scope.ISOLATED):
             self.assertEqual(run(doc,valid), ci_scope.Runs(True,False,False))
         for native in (case, b"crates/cloud/Cargo.lock", b"crates/cloud/owner/Cargo.toml",
                        b"crates/cloud/rust-toolchain.toml", b"experiments/turso-boundary/tests/observe/mod.rs",
@@ -107,7 +107,7 @@ class ScopeTests(unittest.TestCase):
                        b"crates/cloud/a/src/../../x.rs", b"experiments/mesh-acceptance/vendor/arbitrary.mjs",
                        b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",b"experiments/owner-cost/src/lib.rs",
                        b"experiments/unknown/tests/example.rs",b"experiments/gateway-network/build.rs",
-                       b".github/workflows/change-scope.yml",b"dev/environment/validate.sh",
+                       b".github/workflows/change-scope.yml",b"dev/environment/validate.sh", b"dev/environment/README.md.py",
                        b".github/workflows/cloud-native.yml", b"crates/cloud2/x/src/y.rs",
                        b"crates/cloud/decision/src/x.rs\nREADME.md", b"crates/cloud/n/src/\xff.rs"):
             self.assertEqual(run(cloud,case,unsafe),ci_scope.FULL)
