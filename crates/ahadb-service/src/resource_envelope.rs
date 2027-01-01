@@ -62,7 +62,7 @@ pub fn admit(profile: Option<&Profile>, cache: &Path) -> Result<(), Failure> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mount {
     kind: u32,
-    device: u64,
+    device: rustix::fs::Dev,
     bytes: Option<u64>,
     inodes: u64,
 }
@@ -290,7 +290,10 @@ fn storage(profile: &Profile, cache: &Path, probe: &dyn Probe) -> Result<(), Fai
     Ok(())
 }
 
-fn include_mount(mounts: &mut BTreeMap<u64, Mount>, mount: Mount) -> Result<(), Failure> {
+fn include_mount(
+    mounts: &mut BTreeMap<rustix::fs::Dev, Mount>,
+    mount: Mount,
+) -> Result<(), Failure> {
     if mount.kind != TMPFS || mount.bytes.is_none() || mount.bytes == Some(0) || mount.inodes == 0 {
         return Err(Failure::new("RESOURCE_ENVELOPE"));
     }
