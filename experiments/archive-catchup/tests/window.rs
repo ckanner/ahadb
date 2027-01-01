@@ -84,7 +84,7 @@ fn restart(dir: &Path, expected: &str) {
             "--exact",
             "certified_recovery",
             "--test-threads=1",
-            "--nocapture",
+            "--show-output",
         ])
         .current_dir(dir)
         .env_clear()
@@ -107,14 +107,25 @@ fn restart(dir: &Path, expected: &str) {
         std::thread::sleep(Duration::from_millis(20));
     };
     let log = fs::read_to_string(log).unwrap();
+    let summaries = log
+        .lines()
+        .filter(|line| line.starts_with("test result:"))
+        .collect::<Vec<_>>();
+    let children = log
+        .lines()
+        .filter(|line| line.starts_with("ARCHIVE_CHILD "))
+        .collect::<Vec<_>>();
     assert!(
         status.success()
-            && log.contains("ARCHIVE_CHILD")
-            && log.contains("replay=verified")
-            && log.contains("1 passed"),
+            && summaries.len() == 1
+            && summaries[0].starts_with(
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+            )
+            && children.len() == 1
+            && children[0].ends_with("replay=verified"),
         "child failed {status} {log}"
     );
-    println!("{log}");
+    println!("{}", children[0]);
 }
 
 #[test]
