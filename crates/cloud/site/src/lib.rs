@@ -121,6 +121,8 @@ pub struct Connections {
     pub tls: rustls::ServerConfig,
     pub limits: ahadb_gateway::Limits,
     pub peers: [Remote; 2],
+    /// None only for the original fixed-pair epoch profile.
+    pub roster: Option<ahadb_peer::Roster>,
 }
 
 pub struct Site {
@@ -212,8 +214,12 @@ impl Site {
             tls,
             limits,
             peers,
+            roster,
         } = connections;
-        let wire = Network::start(self.identity, &self.bindings, peers)?;
+        let wire = match roster {
+            Some(roster) => Network::start_rolling(self.identity, &self.bindings, peers, roster),
+            None => Network::start(self.identity, &self.bindings, peers),
+        }?;
         let api = Gateway::new(self.router, tls, limits);
         serving::run(
             self.host,

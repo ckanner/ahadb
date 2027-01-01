@@ -1,0 +1,25 @@
+[package]
+name = "ahadb-node"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-gateway = { path = "../gateway" }
+ahadb-peer = { path = "../peer" }
+ahadb-provision = { path = "../provision" }
+ahadb-site = { path = "../site" }
+ahadb-transaction = { path = "../transaction" }
+hex = "=0.4.3"
+rustls = { version = "=0.23.49", default-features = false, features = ["std","aws_lc_rs","prefer-post-quantum"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
+tokio = { version = "=1.55.1", features = ["rt-multi-thread","net","sync","signal","time","macros"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+
+[lints]
+workspace = true
