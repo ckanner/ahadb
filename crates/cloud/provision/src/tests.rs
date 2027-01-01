@@ -231,6 +231,7 @@ fn same_approved_image_opens_on_three_separate_stores_but_never_auto_recreates()
         let parent = root.path().join(node.to_string());
         std::fs::create_dir(&parent).unwrap();
         let config = || Settings {
+            cursor_key: None,
             identity: Identity {
                 deployment,
                 node: Id::new(node).unwrap(),
@@ -306,4 +307,52 @@ fn advancing_wall_time_and_monotone_time_each_independently_expire_the_same_toke
     assert!(credentials::lookup(&table, &token, clock, now).is_some());
     assert!(credentials::lookup(&table, &token, clock + ttl, now).is_none());
     assert!(credentials::lookup(&table, &token, clock, now + ttl).is_none());
+}
+
+#[test]
+fn versioned_project_spec_binds_the_separate_cursor_secret_and_exact_grants() {
+    let v1 = issue(&spec()).unwrap();
+    assert!(Cluster::open(&v1, pin(&v1)).unwrap().cursor_pin().is_none());
+    let text = std::str::from_utf8(&v1).unwrap();
+    assert!(!text.contains("projects") && !text.contains("cursor_sha256"));
+
+    let key = pin(&[73; 32]);
+    let mut doc = spec();
+    doc["databases"][0]["subjects"][0]["projects"] = json!([200, 201]);
+    assert_eq!(issue(&doc), Err(Error::Definition));
+    doc["cursor_sha256"] = json!(hex::encode(key));
+    assert_eq!(issue(&doc), Err(Error::Document));
+    doc["format"] = json!(2);
+    let binary = issue(&doc).unwrap();
+    let c = Cluster::open(&binary, pin(&binary)).unwrap();
+    assert_eq!(c.cursor_pin(), Some(key));
+    assert_eq!(c.entries[0].0.projects.len(), 2);
+    assert!(
+        c.entries[0]
+            .0
+            .projects
+            .contains(&(Id::new(31).unwrap(), Id::new(201).unwrap()))
+    );
+    let mut candidate: Value = serde_json::from_slice(&binary).unwrap();
+    candidate["spec"]["databases"][0]["subjects"][0]["projects"][1] = json!(202);
+    assert!(matches!(check(&candidate), Err(Error::Mismatch)));
+    let mut empty = spec();
+    empty["format"] = json!(2);
+    empty["cursor_sha256"] = json!(hex::encode(key));
+    assert_eq!(issue(&empty), Err(Error::Definition));
+    for invalid in [json!("wrong"), json!("FF".repeat(32)), Value::Null] {
+        let mut changed = doc.clone();
+        changed["cursor_sha256"] = invalid;
+        assert_eq!(issue(&changed), Err(Error::Document));
+    }
+    for list in [json!([]), json!([1, 1]), json!(vec![2; 4097])] {
+        let mut changed = doc.clone();
+        changed["databases"][0]["subjects"][0]["projects"] = list;
+        assert_eq!(issue(&changed), Err(Error::Definition));
+    }
+    for invalid in [json!([0]), json!([null]), json!([true]), Value::Null] {
+        let mut changed = doc.clone();
+        changed["databases"][0]["subjects"][0]["projects"] = invalid;
+        assert_eq!(issue(&changed), Err(Error::Document));
+    }
 }

@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+zeroize = "=1.9.2"
 ahadb-gateway = { path = "../gateway" }
 ahadb-peer = { path = "../peer" }
 ahadb-provision = { path = "../provision" }

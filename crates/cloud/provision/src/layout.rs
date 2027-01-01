@@ -1,4 +1,13 @@
 use super::*;
+use std::collections::BTreeSet;
+
+// Absent fields preserve v1 byte-for-byte. Reject explicit nulls and
+// require v2 for every explicit project policy.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -6,6 +15,12 @@ pub(super) struct Spec {
     format: u8,
     pub deployment: Id,
     databases: Vec<DatabaseSpec>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cursor_sha256: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -39,6 +54,12 @@ struct Subject {
     query: bool,
     lookup: bool,
     cancel: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    projects: Option<Vec<Id>>,
 }
 
 pub(super) struct Entry {
@@ -46,6 +67,7 @@ pub(super) struct Entry {
     creation: Id,
     plan: Plan,
     subjects: BTreeMap<Id, (NonZeroU64, Rights)>,
+    projects: BTreeSet<(Id, Id)>,
     ownership: Ownership,
     limits: Limits,
     pub tasks: u16,
@@ -53,8 +75,20 @@ pub(super) struct Entry {
 }
 
 impl Spec {
-    pub(super) fn layout(&self) -> Result<Vec<Entry>> {
-        if self.format != 1 || !(1..=ahadb_consensus::GROUP_LIMIT).contains(&self.databases.len()) {
+    pub(super) fn layout(&self) -> Result<(Vec<Entry>, Option<Digest>)> {
+        let cursor = match (self.format, &self.cursor_sha256) {
+            (1, None) => None,
+            (2, Some(text)) => {
+                let mut digest = [0; 32];
+                hex::decode_to_slice(text, &mut digest).map_err(|_| Error::Document)?;
+                if hex::encode(digest) != *text {
+                    return Err(Error::Document);
+                }
+                Some(digest)
+            }
+            _ => return Err(Error::Document),
+        };
+        if !(1..=ahadb_consensus::GROUP_LIMIT).contains(&self.databases.len()) {
             return Err(Error::Document);
         }
         let mut entries = self
@@ -62,6 +96,9 @@ impl Spec {
             .iter()
             .map(|db| db.entry(self.deployment))
             .collect::<Result<Vec<_>>>()?;
+        if cursor.is_some() != entries.iter().any(|e| !e.projects.is_empty()) {
+            return Err(Error::Definition);
+        }
         entries.sort_by_key(|e| (e.authority.group, e.authority.group_incarnation));
         let mounts: Vec<_> = entries
             .iter()
@@ -74,7 +111,7 @@ impl Spec {
             .collect();
         Catalog::fixed(self.deployment, Id::MIN, access_limits(), &mounts)
             .map_err(|_| Error::Definition)?;
-        Ok(entries)
+        Ok((entries, cursor))
     }
 }
 
@@ -84,7 +121,18 @@ impl DatabaseSpec {
             return Err(Error::Definition);
         }
         let mut subjects = BTreeMap::new();
+        let mut projects = BTreeSet::new();
         for s in &self.subjects {
+            if let Some(ids) = &s.projects {
+                if ids.is_empty() || projects.len() + ids.len() > ahadb_site::MAX_PROJECTS {
+                    return Err(Error::Definition);
+                }
+                for id in ids {
+                    if !projects.insert((s.subject, *id)) {
+                        return Err(Error::Definition);
+                    }
+                }
+            }
             let rights = Rights {
                 write: s.write,
                 query: s.query,
@@ -134,6 +182,7 @@ impl DatabaseSpec {
                 max_retained_bytes: u64::from(self.max_retained_bytes.get()),
             },
             subjects,
+            projects,
             tasks: self.tasks.get(),
             width: self.width,
         })
@@ -158,6 +207,7 @@ impl Entry {
             creation: self.creation,
             plan: self.plan,
             subjects: self.subjects,
+            projects: self.projects,
             ownership: self.ownership,
             limits: self.limits,
             baseline,

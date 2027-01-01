@@ -172,6 +172,7 @@ impl Boot {
         let local = usize::from(self.node.get() - 1);
         Ok((
             Settings {
+                cursor_key: None,
                 identity: members[local],
                 boot: self.boot,
                 tick_ms: self.tick_ms,
@@ -226,6 +227,17 @@ async fn bind(address: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(address).await.map_err(|_| Error::Bind)
 }
 
+fn cursor_key(root: &Path, expected: [u8; 32]) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    let mut file = File::open(root.join("cursor.key")).map_err(|_| Error::File)?;
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    file.read_exact(&mut *key).map_err(|_| Error::File)?;
+    let mut extra = zeroize::Zeroizing::new([0u8; 1]);
+    if !matches!(file.read(&mut *extra), Ok(0)) || pin(&*key) != expected || *key == [0; 32] {
+        return Err(Error::Document);
+    }
+    Ok(key)
+}
+
 pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)> {
     let config = load(&root.join("boot.json"), MAX_CONFIG)?;
     let boot: Boot = serde_json::from_slice(&config).map_err(|_| Error::Document)?;
@@ -233,7 +245,11 @@ pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)
     hex::decode_to_slice(&boot.bundle_sha256, &mut expected).map_err(|_| Error::Document)?;
     let bytes = load(&root.join("bundle.json"), MAX_BUNDLE)?;
     let installation = Cluster::open(&bytes, expected).map_err(|_| Error::Document)?;
-    let (settings, roster) = boot.roster(installation.deployment())?;
+    let (mut settings, roster) = boot.roster(installation.deployment())?;
+    settings.cursor_key = installation
+        .cursor_pin()
+        .map(|expected| cursor_key(root, expected))
+        .transpose()?;
     let grants = load(&root.join("grants.json"), MAX_GRANTS)?;
     let verify = installation
         .verifier(&grants)

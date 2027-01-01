@@ -50,6 +50,7 @@ struct Image {
 }
 
 pub struct Cluster {
+    cursor: Option<Digest>,
     deployment: Id,
     entries: Vec<(Definition, Digest, NonZeroU8)>,
 }
@@ -76,7 +77,7 @@ fn assemble(
     bootstrap: &dyn Fn(&layout::Entry) -> Result<Baseline>,
 ) -> Result<Vec<u8>> {
     let spec: layout::Spec = parse(spec, MAX_SPEC)?;
-    let entries = spec.layout()?;
+    let (entries, _) = spec.layout()?;
     let mut images = Vec::new();
     for entry in entries {
         let initial = bootstrap(&entry)?;
@@ -111,7 +112,7 @@ impl Cluster {
             return Err(Error::Mismatch);
         }
         let Bundle { spec, images } = parse(bytes, MAX_BUNDLE)?;
-        let layout = spec.layout()?;
+        let (layout, cursor) = spec.layout()?;
         if images.len() != layout.len() {
             return Err(Error::Mismatch);
         }
@@ -131,9 +132,14 @@ impl Cluster {
             entries.push(ready);
         }
         Ok(Self {
+            cursor,
             deployment: spec.deployment,
             entries,
         })
+    }
+    /// Digest pinned by the independently approved installation document.
+    pub fn cursor_pin(&self) -> Option<Digest> {
+        self.cursor
     }
     pub fn deployment(&self) -> Id {
         self.deployment

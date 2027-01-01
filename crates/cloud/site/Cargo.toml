@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+zeroize = "=1.9.2"
 ahadb-catalog = { path = "../catalog" }
 ahadb-consensus = { path = "../consensus" }
 ahadb-dispatch = { path = "../dispatch" }
