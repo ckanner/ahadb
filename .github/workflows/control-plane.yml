@@ -214,7 +214,10 @@ jobs:
               ;;
             explicit-worker-identity|automatic-worker-identity)
               script=run.py
-              if [ "$SCAP_CONTRACT" = automatic-worker-identity ]; then script=auto.py; fi
+              if [ "$SCAP_CONTRACT" = automatic-worker-identity ]; then
+                python3 -B experiments/worker-instance/test_auto.py
+                script=auto.py
+              fi
               python3 -B "experiments/worker-instance/$script" \
                 --binary "$RUNNER_TEMP/scap-startup-release/release/ahadb-server" \
                 --weed "$RUNNER_TEMP/scap-startup-tools/weed" \
