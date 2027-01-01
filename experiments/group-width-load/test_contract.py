@@ -117,6 +117,9 @@ class BindingTests(unittest.TestCase):
         names = {path.relative_to(shared.ROOT).as_posix() for path in files}
         for name in ('experiments/equal-seed-load/run.py', 'experiments/equal-seed-load/probe.mjs',
                      'experiments/equal-seed-load/record.mjs', 'experiments/equal-seed-load/oracle.py',
+                     'experiments/equal-seed-load/transport.mjs', 'experiments/equal-seed-load/test_transport.mjs',
+                     'experiments/object-service/client_transport.mjs',
+                     'experiments/object-overload/arrival_clock.mjs',
                      'experiments/equal-seed-load/observer.py', 'experiments/equal-seed-load/lifecycle.py',
                      'experiments/group-commit-load/record.mjs', 'experiments/group-commit-load/oracle.py',
                      'experiments/object-load/launcher.py', 'experiments/object-network/build_evidence.py',

@@ -1,0 +1,154 @@
+{
+  "date_utc": "2027-01-01",
+  "scope": "historical fixed Rust source; independent exports, Rust targets and locks; not production acceptance",
+  "application": "4cd99eb3ce404dfa26a8df2536d881f078c9c809",
+  "rustc": "rustc 1.90.0 (1159e78c4 2025-09-14)",
+  "target": "aarch64-apple-darwin",
+  "build": {
+    "debug": 0,
+    "incremental": false,
+    "jobs": 3,
+    "cxxflags": "-g0",
+    "unit_and_integration_threads": 1
+  },
+  "variants": [
+    {
+      "raft_revision": "ad13f3d90780f53aea2488c6a4b76c0d334bf136",
+      "target_suffix": "original",
+      "locks": {
+        "Cargo.lock": "01d6440ddf3bc0646422adc7a48f22af0d1d7036f629b8562ea60428d7d0c4f3",
+        "experiments/raft-cluster/Cargo.lock": "7e7e8f142c1636cd46742f210299cb1b9db85b190fcfb3160156a8837840c684",
+        "experiments/raft-network/Cargo.lock": "cd79025ebc1d4e16ef657b1215acbf33cbb28e2dd592925723222146b063710f"
+      },
+      "results": {
+        "root": {
+          "passed": 252,
+          "case_names_sorted_sha256": "781fc3b683c34bcadff07bfd45163a0b0ae24030614eb4308eee44afb1e3f92a",
+          "executables_sha256": {
+            "scap_cell-76ca6741a29ba040": "668c974e9e96d300ed14f7c32fe8d7ec5316aca8f15987f5cceef41a95bc2068",
+            "scap_raft_driver-65c68e49a3fb8a78": "f739d9e4a6b653d3f2a85fb210cbb0c41859baa3cac84fb433d3ac5af56ddad3",
+            "scap_raft_rocks-6e29035999b14bce": "37676ad23a72e7c2e01139fa76de46199a6520c5ed694ea8a7b0dc72a4f5f741",
+            "scap_raft_runtime-1f6b8cb989eaff65": "974e11816e1a15c829e891c36c8220a1a58bcdc702d01420a1a84f9fe7f478f8",
+            "scap_raft_store-dd31d04c11d5db9d": "c273e66359c73cb3dcc047e271dbdfb7fa1adf4136de46fecd475fa8859979be",
+            "scap_raft_transport-2fc245fd12954fce": "22c9aea9bb92f9018635b2182b68370824ab9500bc6e69c8796bdb173c5b1fe3",
+            "scap_raft_wire-ba7b1baedba5e313": "9931c3f3faaff21fdb6b7c1bb9522aa626c420360f599ceda7d730dfe42bbd10"
+          }
+        },
+        "raft-cluster": {
+          "passed": 8,
+          "case_names_sorted_sha256": "8648f614b255faa56202bbdb0b3b27445cb4e6c96f9b2fa995ba17476e5620e2",
+          "executables_sha256": {
+            "cluster-3e6426ede07b92cd": "18f433eb35c8b03e5d6d77d57b33a1f9d93c5cacf5e652774e8b6db378342d8f"
+          }
+        },
+        "raft-network": {
+          "passed": 8,
+          "case_names_sorted_sha256": "90f7edff8882ea5394a2754b0b6512f6a4ab3832c6d43a2cabc79ae9fb061dcb",
+          "executables_sha256": {
+            "network-a7011a61bb94ebc7": "84066df3f379cac9c4fe935741905836c35d113953a9e640c57a5fb620974bdb"
+          }
+        }
+      },
+      "all_cases": 268,
+      "cases_sha256": "2b30cc357c75da17838a262d3d68d1a8d1485551423466e46341d942b76a4306"
+    },
+    {
+      "raft_revision": "975ce718a4116b43a9491d90292bb4183f1c65d4",
+      "target_suffix": "975ce718",
+      "locks": {
+        "Cargo.lock": "257e9af4a84a6dee13706fed27ae8e8bd6300e43451280064e3aec8b68eb0387",
+        "experiments/raft-cluster/Cargo.lock": "4994b917771607668d3b97ecb4c5dede55c31aea2c51d904a875e51e99ac4bcf",
+        "experiments/raft-network/Cargo.lock": "685380f44f018baaedb5ad24eab32a39c69ccd08838194b9f1039d0baaa060e7"
+      },
+      "results": {
+        "root": {
+          "passed": 252,
+          "case_names_sorted_sha256": "781fc3b683c34bcadff07bfd45163a0b0ae24030614eb4308eee44afb1e3f92a",
+          "executables_sha256": {
+            "scap_cell-a47620e57ddb5cdb": "93a92c48a49863e9f0b234382ac1504f37b1477f075571f3455b7b11629e7a97",
+            "scap_raft_driver-3a6c7faef179baec": "753b30dd3d103e733fd6cc464a77b286d500d1d782cf237476d9455d265a9545",
+            "scap_raft_rocks-c86a3cb3639ed1ec": "fa42e88cccf749c8415f93782cf39546a3a561f1db846bd8348231f6e854c8ee",
+            "scap_raft_runtime-3d1d08072e0a47c9": "0b91e222de3415cf54ac0605d8dd394836358ae5a2be663b415a3c8ed62e92c0",
+            "scap_raft_store-0d46fe12db9a6239": "787bf6d32d46e2628b6ab6ef897ed9fd7cff5420ddd2e5331b863b6fd33a3567",
+            "scap_raft_transport-ce465c55a061696a": "870a9908cd0308331f86175dc167dfc7a222eb74b7c7e2bcbf1a1ca29dc13751",
+            "scap_raft_wire-214e760e236c1bd6": "d2a9ee9fe00d34181d4cacb509f16dadb0dd9f4ae0d483ccbe0564670b29d1a1"
+          }
+        },
+        "raft-cluster": {
+          "passed": 8,
+          "case_names_sorted_sha256": "8648f614b255faa56202bbdb0b3b27445cb4e6c96f9b2fa995ba17476e5620e2",
+          "executables_sha256": {
+            "cluster-b5e25e70591da595": "d7c74f752abfa3ca926552684e8e25eef464b3a78843136d17430c2535a9543f"
+          }
+        },
+        "raft-network": {
+          "passed": 8,
+          "case_names_sorted_sha256": "90f7edff8882ea5394a2754b0b6512f6a4ab3832c6d43a2cabc79ae9fb061dcb",
+          "executables_sha256": {
+            "network-1171a3d0b8716234": "32720faac5f97c137574ee06b51b4ff8e5e87225a6bc3a1bb91466d9a35860fe"
+          }
+        }
+      },
+      "all_cases": 268,
+      "cases_sha256": "2b30cc357c75da17838a262d3d68d1a8d1485551423466e46341d942b76a4306"
+    },
+    {
+      "raft_revision": "0d01b20312f74889a5e44ad4180aade5da2f16fa",
+      "target_suffix": "0d01b203",
+      "locks": {
+        "Cargo.lock": "4812d57d7a81d5d4766e0766446a11f93ee5ccff44460143be6eef689faaaed9",
+        "experiments/raft-cluster/Cargo.lock": "54d72089888342930a1363fef1f5b066b5a0d10c66765195e3848f8641318c1c",
+        "experiments/raft-network/Cargo.lock": "c8c0101c99561c1213b7fd6c14513cec97ef6495d4111a6b103288ed67ba4b16"
+      },
+      "results": {
+        "root": {
+          "passed": 252,
+          "case_names_sorted_sha256": "781fc3b683c34bcadff07bfd45163a0b0ae24030614eb4308eee44afb1e3f92a",
+          "executables_sha256": {
+            "scap_cell-ba032f7fc8934d8d": "c999f8f658dfcd7fca047725e30789a09d8ff67df6030344b25cd7befdd06478",
+            "scap_raft_driver-ca814d744ed277a9": "e96d289d922673bd102b34dd55c3890e714e28ba6d9fd9db1917a0d9bc155e35",
+            "scap_raft_rocks-117bea4be5c41a96": "c8f694a49c8b336601e671b2ac5d50c6fb293d86e075a79415cfe21dbb750411",
+            "scap_raft_runtime-c2fcd6e22485b70f": "614531390c1bdc6955680ae27cfda96f0b94cc249c25f64396337e5feda64934",
+            "scap_raft_store-46d6dd2b13b5afab": "8a18d14f3344ce0db1b6386d414ebbd3070327afdbb7a739deec78d806350d6e",
+            "scap_raft_transport-f2171034a19235f4": "bdf8b6e3d50c986a8db949e944a7a8083f6667e15c0d761941563cd396dbabf6",
+            "scap_raft_wire-e3a954c1318717f1": "f54133e3ae5c24c4a1c95d012393db8a238c789ee98a1063217dddd185b9ac02"
+          }
+        },
+        "raft-cluster": {
+          "passed": 8,
+          "case_names_sorted_sha256": "8648f614b255faa56202bbdb0b3b27445cb4e6c96f9b2fa995ba17476e5620e2",
+          "executables_sha256": {
+            "cluster-0a9a78ed56b4a8c7": "d9f9b6879cf7d739a2f4dd61d6e9d1b87f7d861aadc8188e840d0ba88cf7df11"
+          }
+        },
+        "raft-network": {
+          "passed": 8,
+          "case_names_sorted_sha256": "90f7edff8882ea5394a2754b0b6512f6a4ab3832c6d43a2cabc79ae9fb061dcb",
+          "executables_sha256": {
+            "network-7bdd950fabdd9944": "f8cba32726cdd7dea7c7477903080ae28d35f7b95004ceb8d5c162eff162b505"
+          }
+        }
+      },
+      "all_cases": 268,
+      "cases_sha256": "2b30cc357c75da17838a262d3d68d1a8d1485551423466e46341d942b76a4306"
+    }
+  ],
+  "additional_original_membership_run": {
+    "contracts": [
+      "01-original-quorum-and-unjoined-node",
+      "02-management-authorization-and-cas",
+      "03-lagging-learner-cannot-be-promoted",
+      "04-compacted-history-catches-up-new-replica",
+      "05-joint-configuration-survives-process-restart",
+      "06-final-membership-and-old-node-return",
+      "07-new-voter-quorum-preserves-acknowledged-sql",
+      "08-no-quorum-never-forces-membership"
+    ],
+    "elapsed_ms": 21182,
+    "production_slo_passed": false,
+    "sdk_node": "24.22.1",
+    "release_server_sha256": "fab53067c22713fcf7d14bcf95deb46cd24fa84f1c205f9978484fa2d389cbeb",
+    "report_sha256": "a5c27992655bd79a634cd621de449b12cd8497da0b4de1b4c2f82443687d9b8e",
+    "previous_failures_retained_in": "ahadb-raft-replay-2027-01-01.json"
+  }
+}
