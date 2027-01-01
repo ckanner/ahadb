@@ -315,3 +315,39 @@ async fn queued_shutdown_uses_official_wire_without_waiting_for_connections() {
         Activity::default()
     );
 }
+
+#[test]
+fn invalid_binding_on_a_newly_elected_owners_first_read_stops_the_sweep() {
+    let dir = tempdir().unwrap();
+    let origin = seed();
+    let mut voters = (1..=3)
+        .map(|i| (i, replica(dir.path(), i, origin.clone())))
+        .collect::<BTreeMap<_, _>>();
+    let a = voters.get_mut(&1).unwrap();
+    let mut packets = VecDeque::from(a.drive(Input::Campaign, &mut |_| true).unwrap().packets);
+    let mut delivered = 0;
+    while let Some(packet) = packets.pop_front() {
+        delivered += 1;
+        assert!(delivered < 128);
+        let target = voters.get_mut(&packet.packet.message.to).unwrap();
+        let event = Input::Receive {
+            from: packet.packet.message.from,
+            packet: Box::new(packet),
+        };
+        packets.extend(target.drive(event, &mut |_| true).unwrap().packets);
+    }
+    let leader = voters.remove(&1).unwrap();
+    assert!(leader.status().unwrap().ready);
+    let mut host = Host::new(vec![leader], n(5)).unwrap();
+    let mut bus = Bus {
+        failure: Some(LinkError::Identity),
+        ..Bus::default()
+    };
+    // With no clock tick or incoming packets, only a foreground inspection
+    // can send here. The local leader is not sufficient to publish a route.
+    assert!(matches!(
+        host.sweep(false, &mut bus, &mut |_| panic!("inspection not confirmed")),
+        Err(Error::Network(LinkError::Identity))
+    ));
+    assert_eq!(host.stats, Activity::default());
+}
