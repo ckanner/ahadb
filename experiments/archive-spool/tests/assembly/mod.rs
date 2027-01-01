@@ -1,4 +1,5 @@
 //! Test-only independent pins, witnesses and simulated control decisions.
+mod segments;
 pub mod storage;
 pub mod voters;
 

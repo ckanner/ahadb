@@ -32,6 +32,8 @@ pub enum Start<'a> {
     Bootstrap(&'a Plan),
     /// Current ordered catalog position. Reopen remotely before any new work.
     Resume(&'a Position),
+    /// Current external position and all independently pinned predecessors.
+    Chain(&'a Position, &'a [Pair]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,17 +104,34 @@ impl Agent {
         let (outbox, replies) = mpsc::sync_channel(1);
         let permit = Permit::default();
         let guard = permit.clone();
-        let (first, opening, active) = match initial {
-            Start::Bootstrap(plan) => (*plan, None, None),
-            Start::Resume(p) => (p.pair.plan, Some(p.index), Some(p.pair)),
+        let (first, opening, active, chain) = match initial {
+            Start::Bootstrap(plan) => {
+                if plan.depth() != 0 {
+                    return Err(Error::Dependency);
+                }
+                (*plan, None, None, Vec::new())
+            }
+            Start::Resume(p) => {
+                if p.pair.plan.depth() != 0 {
+                    return Err(Error::Dependency);
+                }
+                (p.pair.plan, Some(p.index), Some(p.pair), vec![p.pair])
+            }
+            Start::Chain(p, chain) => {
+                if segment::endpoint(chain)? != p.pair {
+                    return Err(Error::Dependency);
+                }
+                (p.pair.plan, Some(p.index), Some(p.pair), chain.to_vec())
+            }
         };
         let run = move || {
-            if let Some(pair) = active {
-                let checked = transfer::open(&mut backend, &guard, pair);
+            let mut cache = transfer::Cache::default();
+            if active.is_some() {
+                let checked = transfer::open(&mut backend, &guard, &chain, &mut cache);
                 let _ = outbox.send(checked);
             }
             for (pair, mut local) in inbox {
-                let checked = transfer::upload(&mut backend, &guard, pair, &mut local);
+                let checked = transfer::upload(&mut backend, &guard, pair, &mut local, &mut cache);
                 let _ = outbox.send(checked);
             }
         };
@@ -153,7 +172,7 @@ impl Agent {
         }
         let ordered = match self.current {
             None => pair.plan == self.first,
-            Some(prior) => pair.plan.next(prior.pair.plan),
+            Some(prior) => pair.follows(prior.pair),
         };
         if !ordered {
             return Err(Error::Order);

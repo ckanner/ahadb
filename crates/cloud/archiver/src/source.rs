@@ -46,6 +46,8 @@ pub struct Source {
     _lock: File,
     budget: Budget,
     used: Occupancy,
+    latest: Option<(Plan, Digest)>,
+    inventory: segment::Inventory,
 }
 
 fn header(member: Identity) -> Vec<u8> {
@@ -165,6 +167,8 @@ impl Source {
             _lock: lock,
             budget,
             used,
+            latest: None,
+            inventory: segment::Inventory::default(),
         })
     }
 
@@ -182,11 +186,41 @@ impl Source {
         let permit = transfer::Permit::default();
         let mut local = self.reader.clone();
         let mut read = transfer::Input::new(&mut local, &permit);
-        let proof = pair.reopen(&mut read, fresh)?;
+        if pair.plan.depth() != 0 {
+            return Err(Error::Dependency);
+        }
+        let proof = pair.reopen(&mut read, fresh, None)?.proof;
         Ok(Retained {
             origin,
             plan: pair.plan,
             proof,
+            cost: read.cost(),
+        })
+    }
+
+    /// Re-verify a pinned segment after a restart, before extending it.
+    /// Never select a predecessor by scanning the directory.
+    pub fn resume<M: Machine>(
+        &mut self,
+        chain: &[Pair],
+        mut fresh: impl FnMut(Plan) -> Result<M>,
+    ) -> Result<Retained> {
+        self.latest = None;
+        let origin = self.reader.member;
+        let pair = segment::endpoint(chain)?;
+        if !pair.holders.contains(&origin) {
+            return Err(Error::Identity);
+        }
+        let permit = transfer::Permit::default();
+        let mut local = self.reader.clone();
+        let mut read = transfer::Input::new(&mut local, &permit);
+        let (result, inventory) = segment::assemble(chain, &mut read, &mut fresh)?;
+        self.latest = Some((pair.plan, result.proof.commitment()));
+        self.inventory = inventory;
+        Ok(Retained {
+            origin,
+            plan: pair.plan,
+            proof: result.proof,
             cost: read.cost(),
         })
     }
@@ -201,22 +235,34 @@ impl Source {
         fresh: impl Machine,
     ) -> Result<Retained> {
         let origin = self.reader.member;
-        if !plan.members.contains(&origin) {
+        if !plan.allows(origin) {
             return Err(Error::Identity);
         }
         let mut reader = self.reader.clone();
         let permit = transfer::Permit::default();
+        let mut read = transfer::Input::new(&mut reader, &permit);
+        if let Some(previous) = plan.window.prior_commitment() {
+            let (held, commitment) = self.latest.ok_or(Error::Dependency)?;
+            if held != plan && commitment != previous {
+                return Err(Error::Dependency);
+            }
+            self.inventory
+                .audit(plan, &mut read)
+                .map_err(transfer::local)?;
+        }
         let mut target = Local(self);
         let mut write = transfer::Output::new(&mut target, &permit);
-        let mut read = transfer::Input::new(&mut reader, &permit);
         let proof = plan
             .window
             .archive(image, entries, &mut write, &mut read, fresh)?;
+        let cost = write.cost(&read);
+        self.latest = Some((plan, proof.commitment()));
+        self.inventory.append(&proof);
         Ok(Retained {
             origin,
             plan,
             proof,
-            cost: write.cost(&read),
+            cost,
         })
     }
 }

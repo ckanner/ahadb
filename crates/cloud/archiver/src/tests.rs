@@ -672,7 +672,7 @@ fn damaged_holder_never_falls_back_and_alternate_requires_an_explicit_reoffer() 
     let key = &left.proof.references()[2].key;
     fs::remove_file(a.reader.path(key)).unwrap();
     agent.try_offer(pair, &a).unwrap();
-    assert!(matches!(wait(&mut agent), Err(Error::Window(_))));
+    assert!(matches!(wait(&mut agent), Err(Error::Local(_))));
     assert_eq!(agent.position(), None);
     assert!(backend.objects.lock().unwrap().is_empty());
     agent.try_offer(pair, &b).unwrap();
@@ -697,7 +697,12 @@ fn provider_failures_or_bad_replay_cannot_certify_a_completed_transfer() {
         },
     ] {
         assert!(matches!(
-            transfer::open(&mut backend, &ticket, pair),
+            transfer::open(
+                &mut backend,
+                &ticket,
+                &[pair],
+                &mut transfer::Cache::default()
+            ),
             Err(Error::Identity)
         ));
     }
@@ -721,7 +726,13 @@ fn provider_failures_or_bad_replay_cannot_certify_a_completed_transfer() {
     ] {
         let after_copy = backend.deny_machine == Some(2);
         assert!(matches!(
-            transfer::upload(&mut backend, &ticket, pair, &mut a.reader),
+            transfer::upload(
+                &mut backend,
+                &ticket,
+                pair,
+                &mut a.reader,
+                &mut transfer::Cache::default()
+            ),
             Err(Error::Identity)
         ));
         assert_eq!(
@@ -734,7 +745,13 @@ fn provider_failures_or_bad_replay_cannot_certify_a_completed_transfer() {
         ..Bucket::default()
     };
     assert!(matches!(
-        transfer::upload(&mut offline, &ticket, pair, &mut a.reader),
+        transfer::upload(
+            &mut offline,
+            &ticket,
+            pair,
+            &mut a.reader,
+            &mut transfer::Cache::default()
+        ),
         Err(Error::Object(ahadb_archive::Error::Storage(
             Fault::Throttled
         )))
@@ -744,12 +761,25 @@ fn provider_failures_or_bad_replay_cannot_certify_a_completed_transfer() {
         ..Bucket::default()
     };
     assert!(matches!(
-        transfer::upload(&mut stale, &ticket, pair, &mut a.reader),
+        transfer::upload(
+            &mut stale,
+            &ticket,
+            pair,
+            &mut a.reader,
+            &mut transfer::Cache::default()
+        ),
         Err(Error::Window(_))
     ));
     assert_eq!(stale.objects.lock().unwrap().len(), 3);
     stale.corrupt_on = None;
-    let retry = transfer::upload(&mut stale, &ticket, pair, &mut a.reader).unwrap();
+    let retry = transfer::upload(
+        &mut stale,
+        &ticket,
+        pair,
+        &mut a.reader,
+        &mut transfer::Cache::default(),
+    )
+    .unwrap();
     assert_eq!(retry.remote.reused, retry.remote.submitted);
     assert_eq!(retry.remote.created, 0);
     assert_eq!(retry.proof.commitment(), pair.commitment);
@@ -1020,4 +1050,304 @@ fn a_visible_name_without_successful_directory_sync_is_never_a_durability_receip
         store.reader.get_exact("pending", IMAGE.len()),
         Ok(IMAGE.to_vec())
     );
+}
+
+fn linked(previous: Pair) -> Batch {
+    let mut seq = Batch::after(previous.plan.window.tip());
+    seq.plan = seq.plan.after(previous).unwrap();
+    seq
+}
+fn isolate(_: Plan) -> Result<LocalMachine> {
+    Ok(LocalMachine)
+}
+
+#[test]
+fn chained_sources_require_the_exact_verified_parent_and_both_original_holders() {
+    let dir = tempdir().unwrap();
+    let (mut a, mut b, mut c) = (
+        source(dir.path(), 0),
+        source(dir.path(), 1),
+        source(dir.path(), 2),
+    );
+    let full = Batch::after(first());
+    let x = full.retain(&mut a).unwrap();
+    let first = Pair::new(&x, &full.retain(&mut b).unwrap()).unwrap();
+    let other = Pair::new(&x, &full.retain(&mut c).unwrap()).unwrap();
+    assert_eq!(first.commitment, other.commitment);
+    assert_ne!(first.digest(), other.digest());
+    let batch = linked(first);
+    assert_eq!(full.plan.after(first), Err(Error::Dependency));
+    assert_eq!(batch.plan.after(first), Err(Error::Dependency));
+    assert_eq!(batch.plan.depth(), 1);
+    assert_eq!(batch.plan.window.predecessor(), Some(first.digest()));
+    assert_eq!(batch.retain(&mut c).unwrap_err(), Error::Identity);
+    assert_eq!(c.resume(&[first], isolate).unwrap_err(), Error::Identity);
+    let left = batch.retain(&mut a).unwrap();
+    let right = batch.retain(&mut b).unwrap();
+    let second = Pair::new(&left, &right).unwrap();
+    assert_eq!(left.verified().references().len(), 2);
+    assert!(second.follows(first));
+    assert!(!second.follows(other));
+    let mut unseen = Bucket::default();
+    assert!(matches!(
+        recover_chain(&[other, second], &mut unseen, isolate),
+        Err(Error::Dependency)
+    ));
+    assert_eq!(unseen.reads, 0);
+    assert_eq!(
+        Pair::decode(second.plan, &second.encode(), second.digest()),
+        Ok(second)
+    );
+    let wrong = linked(other);
+    assert_eq!(
+        Pair::decode(wrong.plan, &second.encode(), second.digest()),
+        Err(Error::Corrupt)
+    );
+    assert_eq!(
+        Holder::authenticated(members()[2], batch.plan, &left.attest()),
+        Err(Error::Identity)
+    );
+    let mut forged = second.encode();
+    forged[9] = 3;
+    assert_eq!(
+        Pair::decode(batch.plan, &forged, binding(batch.plan, &forged)),
+        Err(Error::Identity)
+    );
+    assert_eq!(left.cost().gets, 7);
+    assert_eq!(left.cost().puts, 2);
+    assert_eq!(
+        left.cost().requested,
+        x.cost().submitted + 2 * left.cost().submitted
+    );
+    assert_eq!(left.cost().submitted, 21 + 77 + 36);
+    assert_eq!(a.occupancy().files, 5);
+    assert_eq!(batch.retain(&mut a).unwrap().cost().created, 0);
+    assert_eq!(a.occupancy().files, 5);
+    assert_eq!(
+        a.confirm(second, LocalMachine).unwrap_err(),
+        Error::Dependency
+    );
+    let current = a.occupancy();
+    drop(a);
+    let mut a = Source::open(&dir.path().join("voter-0"), members()[0], budget()).unwrap();
+    let third = linked(second);
+    assert_eq!(third.retain(&mut a).unwrap_err(), Error::Dependency);
+    assert_eq!(a.resume(&[second], isolate).unwrap_err(), Error::Dependency);
+    a.resume(&[first], isolate).unwrap();
+    assert_eq!(third.retain(&mut a).unwrap_err(), Error::Dependency);
+    let restored = a.resume(&[first, second], isolate).unwrap();
+    assert_eq!(restored.attest(), left.attest());
+    assert_eq!(restored.cost().gets, 5);
+    assert_eq!(restored.cost().puts, 0);
+    assert_eq!(current, a.occupancy());
+    let key = x.verified().references()[0].key.clone();
+    let page = a.reader.path(&key);
+    let original = fs::read(&page).unwrap();
+    fs::write(&page, vec![0; original.len()]).unwrap();
+    assert_eq!(third.retain(&mut a).unwrap_err(), Error::Corrupt);
+    assert_eq!(current, a.occupancy());
+    assert!(matches!(
+        a.resume(&[first, second], isolate),
+        Err(Error::Window(_))
+    ));
+    fs::write(&page, &original).unwrap();
+    assert_eq!(third.retain(&mut a).unwrap_err(), Error::Dependency);
+    a.resume(&[first, second], isolate).unwrap();
+    let complete = third.pair(&mut a, &mut b);
+    let chain = [first, second, complete];
+    assert_eq!(
+        b.resume(&chain, isolate).unwrap().proof.commitment(),
+        complete.commitment
+    );
+    let independent = Batch::after(complete.plan.window.tip()).pair(&mut a, &mut c);
+    assert_eq!(independent.plan.depth(), 0);
+    assert!(independent.follows(complete));
+    // A fresh, independently pinned root has its own finite inventory.
+    // Losing an older manifest cannot extend or substitute for this root.
+    fs::remove_file(&page).unwrap();
+    let following = linked(independent);
+    let private = following.retain(&mut a).unwrap();
+    assert_eq!(private.cost().gets, 7);
+    assert!(matches!(a.resume(&chain, isolate), Err(Error::Window(_))));
+    assert_eq!(
+        a.resume(&[independent], isolate)
+            .unwrap()
+            .proof
+            .commitment(),
+        independent.commitment
+    );
+}
+
+#[test]
+fn stale_or_incomplete_authority_never_chooses_which_data_to_fetch() {
+    let dir = tempdir().unwrap();
+    let (mut a, mut b) = (source(dir.path(), 0), source(dir.path(), 1));
+    let first = Batch::after(first()).pair(&mut a, &mut b);
+    let next = linked(first).pair(&mut a, &mut b);
+    let end = linked(next).pair(&mut a, &mut b);
+    let whole = Batch::after(end.plan.window.tip()).pair(&mut a, &mut b);
+    let mut backend = Bucket::default();
+    for chain in [
+        vec![],
+        vec![next],
+        vec![first, first],
+        vec![first, end],
+        vec![first, next, end, whole],
+        vec![first; MAX_WINDOWS + 1],
+    ] {
+        assert!(matches!(
+            recover_chain(&chain, &mut backend, isolate),
+            Err(Error::Dependency)
+        ));
+    }
+    assert_eq!(backend.reads, 0);
+    let permit = transfer::Permit::default();
+    let mut cache = transfer::Cache::default();
+    assert!(matches!(
+        transfer::open(&mut backend, &permit, &[], &mut cache),
+        Err(Error::Dependency)
+    ));
+    assert!(matches!(
+        transfer::upload(&mut backend, &permit, next, &mut a.reader, &mut cache),
+        Err(Error::Dependency)
+    ));
+    assert_eq!(
+        segment::Inventory::default().audit(next.plan, &mut a.reader),
+        Err(ahadb_archive::Error::Source)
+    );
+    let pair = Position {
+        index: number(44),
+        pair: next,
+    };
+    for start in [
+        Start::Bootstrap(&next.plan),
+        Start::Resume(&pair),
+        Start::Chain(&pair, &[]),
+        Start::Chain(&pair, &[first]),
+    ] {
+        assert!(matches!(
+            Agent::start(start, backend.clone()),
+            Err(Error::Dependency)
+        ));
+    }
+    assert!(matches!(
+        recover_chain(&[first], &mut a.reader, |_| Err::<LocalMachine, _>(
+            Error::Revoked
+        )),
+        Err(Error::Revoked)
+    ));
+    assert!(matches!(
+        recover_chain(&[first, next], &mut a.reader, |p| if p.depth() == 1 {
+            Err(Error::Revoked)
+        } else {
+            Ok(LocalMachine)
+        }),
+        Err(Error::Revoked)
+    ));
+    transfer::upload(&mut backend, &permit, first, &mut a.reader, &mut cache).unwrap();
+    // The warm predecessor has valid data but names a different cut.
+    let calls = backend.calls.lock().unwrap().len();
+    assert!(matches!(
+        transfer::upload(&mut backend, &permit, end, &mut a.reader, &mut cache),
+        Err(Error::Dependency)
+    ));
+    assert_eq!(backend.calls.lock().unwrap().len(), calls);
+    let chain = [first, next, end];
+    let recovered = recover_chain(&chain, &mut a.reader, isolate).unwrap();
+    assert_eq!(recovered.state, IMAGE);
+    assert_eq!(recovered.proof.encode(), end.marker);
+    let page = a.reader.path(&recovered.proof.references()[0].key);
+    fs::remove_file(&page).unwrap();
+    assert!(matches!(
+        recover_chain(&chain, &mut a.reader, isolate),
+        Err(Error::Window(_))
+    ));
+}
+
+#[test]
+fn a_warm_verified_seam_cannot_hide_lost_or_corrupt_local_or_remote_ancestors() {
+    let dir = tempdir().unwrap();
+    let (mut a, mut b) = (source(dir.path(), 0), source(dir.path(), 1));
+    let first = Batch::after(first()).pair(&mut a, &mut b);
+    let second = linked(first).pair(&mut a, &mut b);
+    let third = linked(second).pair(&mut a, &mut b);
+    let backend = Bucket::default();
+    let mut agent = Agent::start(Start::Bootstrap(&first.plan), backend.clone()).unwrap();
+    agent.try_offer(first, &a).unwrap();
+    let initial = wait(&mut agent).unwrap();
+    let key = initial.proof.references()[1].key.clone();
+    let at = agent
+        .acknowledge(Installation {
+            decision: initial.proposal.unwrap(),
+            index: number(4),
+        })
+        .unwrap();
+    let mut third_source = source(dir.path(), 2);
+    let alternative = Pair::new(
+        &a.resume(&[first], isolate).unwrap(),
+        &Batch::after(first.plan.window.base())
+            .retain(&mut third_source)
+            .unwrap(),
+    )
+    .unwrap();
+    let splice = linked(alternative).pair(&mut a, &mut third_source);
+    assert_eq!(splice.plan.window.base(), first.plan.window.tip());
+    assert_eq!(agent.try_offer(splice, &a), Err(Error::Order));
+    assert_eq!(agent.position(), Some(at));
+    fs::remove_file(a.reader.path(&key)).unwrap();
+    agent.try_offer(second, &a).unwrap();
+    assert_eq!(wait(&mut agent).unwrap_err(), Error::Source);
+    let original = backend.objects.lock().unwrap().remove(&key).unwrap();
+    let mut bad = original.clone();
+    bad[0] ^= 1;
+    agent.try_offer(second, &b).unwrap();
+    assert_eq!(
+        wait(&mut agent).unwrap_err(),
+        Error::Object(ahadb_archive::Error::Storage(Fault::Missing))
+    );
+    backend.objects.lock().unwrap().insert(key.clone(), bad);
+    agent.try_offer(second, &b).unwrap();
+    assert_eq!(
+        wait(&mut agent).unwrap_err(),
+        Error::Object(ahadb_archive::Error::Corrupt)
+    );
+    assert_eq!(agent.position(), Some(at));
+    assert_eq!(backend.calls.lock().unwrap().len(), 3);
+    backend
+        .objects
+        .lock()
+        .unwrap()
+        .insert(key.clone(), original);
+    agent.try_offer(second, &b).unwrap();
+    let done = wait(&mut agent).unwrap();
+    assert_eq!(done.remote.puts, 2);
+    assert_eq!(done.remote.gets, 7);
+    assert_eq!(done.local.gets, 7);
+    assert_eq!(done.proof.encode(), second.marker);
+    let at = agent
+        .acknowledge(Installation {
+            decision: done.proposal.unwrap(),
+            index: number(5),
+        })
+        .unwrap();
+    agent.retire().join().unwrap();
+    let chain = [first, second];
+    let mut resumed = Agent::start(Start::Chain(&at, &chain), backend.clone()).unwrap();
+    let ready = wait(&mut resumed).unwrap();
+    assert_eq!(ready.remote.gets, 5);
+    assert_eq!(ready.remote.puts, 0);
+    assert_eq!(ready.proposal, None);
+    assert_eq!(resumed.position(), Some(at));
+    resumed.try_offer(third, &b).unwrap();
+    let installed = wait(&mut resumed).unwrap();
+    assert_eq!(installed.remote.gets, 9);
+    assert_eq!(installed.remote.puts, 2);
+    assert_eq!(installed.proposal, Some(decision(Some(at), third)));
+    resumed.retire().join().unwrap();
+    backend.objects.lock().unwrap().remove(&key);
+    let mut broken = Agent::start(Start::Chain(&at, &chain), backend).unwrap();
+    assert!(matches!(wait(&mut broken), Err(Error::Window(_))));
+    assert_eq!(broken.position(), None);
+    assert_eq!(broken.try_offer(third, &b), Err(Error::Offline));
+    broken.retire().join().unwrap();
 }
