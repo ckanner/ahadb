@@ -12,6 +12,7 @@ mod install;
 mod mirror;
 mod policy;
 mod rolling;
+mod segment;
 mod transfer;
 
 use ahadb_checkpoint::Volume;
@@ -22,6 +23,7 @@ pub use install::{InstallPlan, Receipt, Receiver};
 pub use policy::envelope as verify_packet;
 pub use raft::eraftpb::Message;
 pub use rolling::{Proof, Statement};
+pub use segment::{Prepared, Segment};
 use std::{collections::BTreeMap, path::Path};
 pub use transfer::{CHUNK_BYTES, Fragment, Request, Sender, Ticket};
 

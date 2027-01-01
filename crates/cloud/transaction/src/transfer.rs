@@ -13,6 +13,17 @@ pub enum Certified<'a> {
 }
 
 impl Node {
+    /// Bound to the current committed prefix, independently of any read waiter.
+    pub fn segment(&mut self, through: u64) -> Result<raft::Segment> {
+        self.host.segment(self.group, through).map_err(Error::from)
+    }
+
+    /// Accept only the background projection of the same verified seed and
+    /// current local boot. A certificate is still required before publication.
+    pub fn stage(&mut self, prepared: raft::Prepared) -> Result<Proof> {
+        self.host.stage(prepared).map_err(Error::from)
+    }
+
     pub fn recover_certified(
         path: &Path,
         identity: Identity,

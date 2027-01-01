@@ -63,6 +63,9 @@ fn scope() -> Scope {
     }
 }
 fn replica(root: &Path, node: u64, seed: Seed) -> Replica {
+    local(root, node, seed, false)
+}
+fn local(root: &Path, node: u64, seed: Seed, rotating: bool) -> Replica {
     let cap = Capacity {
         node: n(32),
         tenant: n(16),
@@ -96,7 +99,16 @@ fn replica(root: &Path, node: u64, seed: Seed) -> Replica {
         ownership: Ownership::Election,
         width: NonZeroU8::MIN,
     };
-    Replica::open(&root.join(node.to_string()), install, queue).unwrap()
+    let path = root.join(node.to_string());
+    if rotating {
+        let workspace = ahadb_replica::Workspace::local(
+            root.join(format!("authority-{node}")),
+            [1, 2, 3].map(identity),
+        );
+        Replica::open_rotating(&path, install, queue, workspace).unwrap()
+    } else {
+        Replica::open(&path, install, queue).unwrap()
+    }
 }
 fn packet(root: &Path, seed: Seed) -> Envelope {
     let mut r = replica(root, 2, seed);
@@ -111,9 +123,19 @@ fn packet(root: &Path, seed: Seed) -> Envelope {
 struct Bus {
     signal: Arc<Notify>,
     buffered: VecDeque<(u64, Envelope)>,
+    votes: VecDeque<Proof>,
+    sent: Vec<(u64, Proof)>,
+    proof_failure: Option<LinkError>,
     failure: Option<LinkError>,
 }
 impl Channels for Bus {
+    fn receive_proof(&mut self) -> Option<Proof> {
+        self.votes.pop_front()
+    }
+    fn send_proof(&mut self, to: u64, proof: Proof) -> ahadb_peer::Result<()> {
+        self.sent.push((to, proof));
+        self.proof_failure.map_or(Ok(()), Err)
+    }
     fn ready(&self) -> Arc<Notify> {
         self.signal.clone()
     }
@@ -244,6 +266,9 @@ async fn storage_loop_wakes_for_time_and_messages_and_stops_during_quiet_periods
 }
 
 fn network(seed: &Seed) -> Network {
+    wire(seed, false)
+}
+fn wire(seed: &Seed, rolling: bool) -> Network {
     let mut root = CertificateParams::new(Vec::new()).unwrap();
     root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     root.key_usages = vec![
@@ -278,15 +303,24 @@ fn network(seed: &Seed) -> Network {
             key: PrivateKeyDer::Pkcs8(key.serialize_der().into()),
         },
     });
-    Network::start(
-        identity(1),
-        &[Binding {
-            group: seed.group(),
-            seed: seed.digest(),
-        }],
-        peers,
-    )
-    .unwrap()
+    let bindings = &[Binding {
+        group: seed.group(),
+        seed: seed.digest(),
+    }];
+    if rolling {
+        Network::start_rolling(
+            identity(1),
+            bindings,
+            peers,
+            ahadb_peer::Roster {
+                members: [1, 2, 3].map(identity),
+                launch: NonZeroU32::MIN,
+            },
+        )
+        .unwrap()
+    } else {
+        Network::start(identity(1), bindings, peers).unwrap()
+    }
 }
 
 #[tokio::test]
@@ -350,4 +384,128 @@ fn invalid_binding_on_a_newly_elected_owners_first_read_stops_the_sweep() {
         Err(Error::Network(LinkError::Identity))
     ));
     assert_eq!(host.stats, Activity::default());
+}
+
+fn statement(node: u64, group: Group) -> Proof {
+    let who = identity(node);
+    Proof::authenticated(
+        who,
+        ahadb_consensus::Statement {
+            identity: who,
+            group,
+            index: 1,
+            term: 1,
+            digest: [1; 32],
+            state: [2; 32],
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn rotating_installations_require_a_matching_three_member_rolling_wire() {
+    let seed = seed();
+    for enabled in [false, true] {
+        let dir = tempdir().unwrap();
+        let replica = local(dir.path(), 1, seed.clone(), true);
+        let mut network = wire(&seed, enabled);
+        assert!(network.receive_proof().is_none());
+        assert!(network.send_proof(2, statement(1, seed.group())).is_err());
+        let host = Host::new(vec![replica], n(5)).unwrap();
+        let (stop, rx) = oneshot::channel();
+        drop(stop);
+        let outcome = host.run(network, rx, |_| true).await;
+        if enabled {
+            assert_eq!(outcome.unwrap(), Activity::default());
+        } else {
+            assert!(matches!(outcome, Err(Error::Installation)));
+        }
+    }
+}
+
+#[test]
+fn rotation_budget_survives_lost_votes_but_rejects_wrong_group_member_or_divergent_state() {
+    let seed = seed();
+    let dir = tempdir().unwrap();
+    let mut single = Host::new(vec![local(dir.path(), 3, seed.clone(), true)], n(5)).unwrap();
+    let mut bus = Bus::default();
+    let vote = statement(2, seed.group());
+    bus.votes
+        .extend(std::iter::repeat_n(vote, RECEIVE_BUDGET + 1));
+    assert!(single.sweep(false, &mut bus, &mut |_| true).unwrap());
+    assert_eq!(bus.votes.len(), 1);
+    assert!(!single.sweep(false, &mut bus, &mut |_| true).unwrap());
+    let mut wrong = seed.group();
+    wrong.group_incarnation = id(15);
+    bus.votes.push_back(statement(2, wrong));
+    assert!(matches!(
+        single.sweep(false, &mut bus, &mut |_| true),
+        Err(Error::UnknownGroup)
+    ));
+    bus.votes.push_back(statement(3, seed.group()));
+    assert!(matches!(
+        single.sweep(false, &mut bus, &mut |_| true),
+        Err(Error::Replica(_))
+    ));
+    for failure in [
+        None,
+        Some(LinkError::Identity),
+        Some(LinkError::Stream(StreamError::Full)),
+    ] {
+        let dir = tempdir().unwrap();
+        let mut voters = [1, 2].map(|n| local(dir.path(), n, seed.clone(), true));
+        let mut queue = VecDeque::from(
+            voters[0]
+                .drive(Input::Campaign, &mut |_| true)
+                .unwrap()
+                .packets,
+        );
+        let mut steps = 0;
+        while let Some(p) = queue.pop_front() {
+            steps += 1;
+            assert!(steps < 100);
+            if p.packet.message.to == 3 {
+                continue;
+            }
+            let receiver = &mut voters[p.packet.message.to as usize - 1];
+            let input = Input::Receive {
+                from: p.packet.message.from,
+                packet: Box::new(p),
+            };
+            queue.extend(receiver.drive(input, &mut |_| true).unwrap().packets);
+        }
+        let [leader, follower] = voters;
+        assert!(leader.status().unwrap().ready);
+        let mut host = Host::new(vec![follower], n(5)).unwrap();
+        let mut bus = Bus {
+            proof_failure: failure,
+            ..Bus::default()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(std::time::Instant::now() < deadline);
+            let result = host.sweep(false, &mut bus, &mut |_| true);
+            if !bus.sent.is_empty() {
+                match failure {
+                    Some(LinkError::Identity) => {
+                        assert!(matches!(result, Err(Error::Network(LinkError::Identity))))
+                    }
+                    Some(_) => assert_eq!(host.stats.skipped, 2),
+                    None => {
+                        assert_eq!(host.stats.queued, 2);
+                        assert_eq!([bus.sent[0].0, bus.sent[1].0], [1, 3]);
+                        assert_eq!(bus.sent[0].1, bus.sent[1].1);
+                        bus.votes.push_back(statement(1, seed.group()));
+                        assert!(matches!(
+                            host.sweep(false, &mut bus, &mut |_| true),
+                            Err(Error::Replica(_))
+                        ));
+                    }
+                }
+                break;
+            }
+            result.unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }

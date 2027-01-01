@@ -227,8 +227,21 @@ dependencies = [
  "ahadb-dispatch",
  "ahadb-gateway",
  "ahadb-owner",
+ "ahadb-rotation",
  "ahadb-transaction",
  "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "ahadb-rotation"
+version = "0.1.0"
+dependencies = [
+ "ahadb-consensus",
+ "ahadb-transaction",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.30",
  "tokio",
 ]
 

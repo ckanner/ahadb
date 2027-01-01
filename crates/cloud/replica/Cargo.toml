@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ahadb-rotation = { path = "../rotation" }
 ahadb-consensus = { path = "../consensus" }
 ahadb-dispatch = { path = "../dispatch" }
 ahadb-owner = { path = "../owner" }

@@ -32,6 +32,10 @@
 - 仅出具证明的成员可调用 `compact_certified` 和 `rebuild_certified`。单组卷可在第三台缺席时多轮滚动。恢复用 `recover_certified`，本机压缩期间中断用 `reconcile_certified`，都需要独立保存的精确本机进度和对应证书。原三票接口继续执行三票规则。
 - `candidate` 只借出已捕获的候选和本机证明。已落盘切点可用 `export_snapshot` 对照证书重新核验卷并导出。后续的 `committed_entry` 仅接受严格大于切点且不超过已应用和已提交位置的索引。归档方应以另一已认证切点闭合后缀，用 `Progress::extend_verified` 核对绝对索引与日志链。这些读口不能替代强读屏障或独立进度见证。
 
+## 后台候选
+
+单组宿主的 [segment](src/segment.rs) 在指定的已应用且已提交位置截取有界日志。未决的强读不需要让出其屏障。传给另一条线程上的确定性投影时，必须使用同一初始物理镜像和准确的前一切点。后台先核对到真实尾部的完整日志链，只把已提交目标以内的条目应用到投影。`stage` 要求同组、同身份、同 boot、相同起点并且目标仍已应用。只有完成[两票核验与独立见证](../rotation/README.md)后才能换代。
+
 ## 落后副本追赶
 
 [raft-rs 发送快照时](https://github.com/tikv/raft-rs/blob/975ce718a4116b43a9491d90292bb4183f1c65d4/src/raft.rs#L694-L740)会将对端置为 Snapshot。[默认内存快照](https://github.com/tikv/raft-rs/blob/975ce718a4116b43a9491d90292bb4183f1c65d4/src/storage.rs#L264-L288)按已提交位置取元数据，可能超出实际已安装快照。这里用 [Mirror](src/mirror.rs) 只返回持久切点元数据。驱动截取内部 MsgSnapshot，普通消息入口拒收快照。调用方须提供独立认证、隔离且有流量上限的传输。

@@ -1,0 +1,19 @@
+[package]
+name = "ahadb-rotation"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-consensus = { path = "../consensus" }
+ahadb-transaction = { path = "../transaction" }
+sha2.workspace = true
+thiserror = "=2.0.30"
+tokio = { version = "=1.55.1", features = ["sync"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

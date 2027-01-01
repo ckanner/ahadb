@@ -34,6 +34,7 @@ jobs:
               log-comparison 2 1
           - lane: storage
             suites: |
+              rotation-restart 1
               rolling-recovery 6
               raft-io-restart 1
               checkpoint-restart 1
@@ -73,6 +74,7 @@ jobs:
           SUITES: ${{ matrix.suites }}
         run: |
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
+          unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER
           unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
           export CARGO_TARGET_DIR
@@ -110,6 +112,10 @@ jobs:
           for i in "${!expected[@]}"; do
             [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]] || exit 1
           done
+          if [[ "$PROBE" == rotation-restart ]]; then
+            test "$(grep -c '^verified=' "$report")" = 1
+            grep -E '^verified=272 width=1 batches=272 floor=225 suffix_peak=.* restart_elect_inspect=.* recheck_and_new_write=' "$report"
+          fi
           if [[ "$PROBE" == rolling-recovery ]]; then
             stages=(v{1,2}-{generation,staged,published,returned} window_replay
                     third-rejoins reconfirm install-{staged,published,acked} damage-{false,true})

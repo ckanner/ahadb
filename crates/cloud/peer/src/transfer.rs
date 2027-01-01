@@ -159,6 +159,15 @@ impl Network {
             .map(drop)
     }
 
+    /// For proof-only drivers. Consumes one catch-up item at most; other
+    /// transfer types are not supported by this mode and are discarded.
+    pub fn try_recv_proof(&mut self) -> Option<Proof> {
+        match self.try_recv_transfer()?.event {
+            Transfer::Proof(p) => Some(p),
+            _ => None,
+        }
+    }
+
     /// Independent of the Raft packet cursor. Use the same notifier, and
     /// drain both streams in bounded turns. Never retain items across reset.
     pub fn try_recv_transfer(&mut self) -> Option<Arrival> {
