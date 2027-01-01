@@ -111,3 +111,8 @@ git -C ../mesh diff --stat 4336f2e9..2a139aec -- mesh-scale/ modules/mesh-projec
 git -C ../mesh show 2a139aec:mesh-scale/durable/engine.ts | sed -n '623,704p'
 git -C ../mesh show 2a139aec:modules/mesh-project-live-sync/side-effects.ts | sed -n '444,482p'
 ```
+
+
+## T33 投影与业务验收的差异
+
+[本机原生实验](../../experiments/event-outbox/README.md)已核对任务条件写、精确向量和事件可见的切点。当前使用项目及原主体双重过滤，每个附着变更固定一条事件和一条待投递记录。Mesh 迁移必须另验启用成员共享读取、同成员多个事件、只有部分事件产生 outbox、撤权后的历史游标和消费进度。应包含原始 1,536 维数据和第 1,536 个分量影响排序的样例。真实 pgvector 的距离和召回测试需单列。
