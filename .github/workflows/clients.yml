@@ -63,3 +63,48 @@ jobs:
           grep -Fx 'TLS 1.3 verified. 8 client processes, 11 HTTPS/1.1 attempts, 15 HTTP/2 streams on 3 sessions.' "$RUNNER_TEMP/interop.txt"
           grep -Fx '12 simultaneous originals, two cross-language restarts, two deadlines, no duplicate POST.' "$RUNNER_TEMP/interop.txt"
           git diff --exit-code -- .
+
+  service:
+    name: Independent voters and multi-process clients
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CXXFLAGS: -g0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.3'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
+      - name: Build the service outside all unit profiles
+        shell: bash
+        run: |
+          unset LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cluster"
+          rustup toolchain install 1.101.0 --profile minimal
+          rustc +1.101.0 -Vv
+          cargo +1.101.0 fetch --locked --manifest-path crates/cloud/Cargo.toml
+          cargo +1.101.0 build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node
+          sha256sum crates/cloud/Cargo.lock "$CARGO_TARGET_DIR/debug/ahadb-node"
+      - name: Lose an ACK, elect a new owner, lose quorum and restart all three
+        shell: bash
+        run: |
+          python -VV
+          node --version
+          openssl version
+          report="$RUNNER_TEMP/cluster-report"
+          python -B clients/interop/cluster.py "$RUNNER_TEMP/cluster/debug/ahadb-node" | tee "$report"
+          grep -Fx 'MIXED originals=8 updated=7 missed=1 tenants=2 withheld=1' "$report"
+          grep -Fx 'FAILOVER lookups=9 subsequent_write=1 cancellation=1' "$report"
+          grep -Fx 'ISOLATED acknowledged_writes=0 strong_replies=0 cancellation_acks=0' "$report"
+          grep -Fx 'SUSPEND stopped=2 unknown=1 resolved=1 reissued=0' "$report"
+          grep -Fx 'RESTART voters=3 originals=11 late_cancelled=1 resolved=1 fresh_write=1 graceful=3' "$report"
+          git diff --exit-code -- .

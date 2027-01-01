@@ -6,21 +6,32 @@
 
 [执行路线图](docs/ahadb-v1/roadmap.md) · [阶段状态](docs/ahadb-v1/progress.md) · [版本锁定依据](docs/ahadb-v1/versions.md) · [网络与 I/O](docs/ahadb-v1/network-io.md) · [Kubernetes 双云部署](docs/ahadb-v1/kubernetes.md)
 
-**产品路线 A，提交协议 B。** 优先保证热库低延迟与可用性。多个工作区共享跨可用区的多数派日志，后台将连续日志和检查点归档到 S3 或 TOS。对象存储短时不可用时，[已就绪热库必须在安全容量内继续写](docs/ahadb-v1/hot-writes.md)。当前可运行的服务仍在每笔提交时等待对象存储。新工作区已实现[单库决策账本](docs/ahadb-v1/decision.md)，尚未提供多数派服务或断桶写入。
+**产品路线 A，提交协议 B。** 优先保证热库低延迟与可用性。多个工作区共享跨可用区的多数派日志，后台将连续日志和检查点归档到 S3 或 TOS。对象存储短时不可用时，[已就绪热库必须在安全容量内继续写](docs/ahadb-v1/hot-writes.md)。当前有两条独立的运行路径。新 [ahadb-node](crates/cloud/node/README.md) 已可运行固定三票的多租户服务，异步归档与断桶长测仍在开发。继承的 ahadb-server 依照对象协议 A 继续同步等待对象发布，作为回归和迁移对照。两者不能同时写同一逻辑库。
 
-**执行与复制分工。** 先用 [Turso Database 验证同库并行事务](docs/ahadb-v1/transactions.md)，用 [TiKV raft-rs 驱动共享日志](docs/ahadb-v1/quorum.md)，首选 Raft Engine 做持久化验证。每个活跃库由一台执行节点并行处理多个事务，另一可用区预热接管。当前 [双版本实验](docs/ahadb-v1/snapshot-probe.md) 已发现快照时机差异。新内核和日志路径尚未接入服务。
+**执行与复制分工。** 先用 [Turso Database 验证同库并行事务](docs/ahadb-v1/transactions.md)，用 [TiKV raft-rs 驱动共享日志](docs/ahadb-v1/quorum.md)，首选 Raft Engine 做持久化验证。每个活跃库由一台执行节点并行处理多个事务，另一可用区预热接管。当前 [双版本实验](docs/ahadb-v1/snapshot-probe.md) 已发现快照时机差异。新服务使用已验证的类型化条件写和原结果查证，尚未覆盖通用 SQL 和 Mesh 的全部操作。
 
 ## 当前能运行什么
 
 | 范围 | 当前代码 | 后续目标 |
 |---|---|---|
-| 接入 | Rust HTTP 服务，Node 客户端，独立请求身份和结果查证 | Python、批量事务、权限化的工作区接口 |
-| 并发 | 支持多进程客户端并发请求。单库 writer 顺序执行 SQL，可选独立事务组提交，默认关闭 | 首个产品版本必须证明不同行的写事务真正在提交前并行执行 |
-| 存储 | 原生 SQLite 使用 Linux 私有执行目录。不可变对象经校验后条件更新单库 HEAD，再完成本地发布 | 三个可用区的共享 Raft 日志，持久多数派确认并应用后返回，异步归档。原型只用于对照和迁移 |
-| 恢复 | 显式接管、已保留结果、快照与恢复到新数据库 | 自动故障接管、休眠唤醒、受保护分支、时间点恢复 |
+| 接入 | 新服务提供 HTTPS、Python 与 Node SDK，支持条件写、查证和取消。旧服务提供已验证的 SQLite 接口 | 工作区发现、动态撤权及 Mesh 业务操作 |
+| 并发 | 新服务由一个 SQL 负责人在同库并行执行不冲突的条件写。旧服务单库顺序执行，可选组提交 | 验证长时混合负载与过载公平性 |
+| 存储 | 新服务固定三票、本机独立卷，成功回包需要多数派决定和原始结果。旧服务使用不可变对象与 HEAD 条件发布 | 真实跨区、持续归档和断桶容量认证 |
+| 恢复 | 新服务能重新选主和隔离重启，旧服务支持快照与恢复到新数据库 | 外部进度、休眠唤醒、受保护分支与跨故障域演练 |
 | 云 | 本地 S3 兼容端点用于开发和故障验证 | AWS S3 Standard 和火山引擎 TOS 多 AZ 分别验收 |
 
 这是研发原型。使用受测 SQL、参数和事务接口。不要让多个服务进程共享可写数据库文件，也不要在没有查证原请求的情况下重发结果未知的事务。尚无真实云 SLO、生产可用性或 Mesh 切换结论。
+
+## 本地运行新服务
+
+在 Linux 或 macOS 上使用 Rust 1.101.0、Python 3.15.3、Node 26.15.1 和 OpenSSL 3。下面的[三进程验收](clients/README.md)使用临时合成数据和回环 TLS，会故意终止、重启自己创建的节点。只保留测试报告，无需云端身份。
+
+```sh
+cargo +1.101.0 build --locked --manifest-path crates/cloud/Cargo.toml --bin ahadb-node
+python3 -B clients/interop/cluster.py crates/cloud/target/debug/ahadb-node
+```
+
+长期运行前请阅读[节点安装与启动代](crates/cloud/node/README.md)及[凭证与配置](crates/cloud/provision/README.md)。当前原型有固定日志窗口，卷隔离、外部审批和恢复需要运维参与。
 
 ## 本地构建已有对象服务
 

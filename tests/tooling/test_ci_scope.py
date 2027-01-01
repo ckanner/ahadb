@@ -110,6 +110,8 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("python -B clients/python/tests/check.py", workflow)
         self.assertIn("node clients/node/test/coverage.js", workflow)
         self.assertIn("python -B clients/interop/run.py", workflow)
+        self.assertIn("python -B clients/interop/cluster.py", workflow)
+        self.assertIn("build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node", workflow)
         self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))
         self.assertEqual(run(*files,old), ci_scope.FULL)
@@ -125,7 +127,7 @@ class ScopeTests(unittest.TestCase):
                        b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",b"experiments/owner-cost/src/lib.rs",
                        b"experiments/unknown/tests/example.rs",b"experiments/gateway-network/build.rs",
                        b"clients/node/build.rs",b"clients/python/src/extra.py", b"clients/node/src/client.js.bak",
-                       b"clients/interop/../worker.py", b"sdk/node/test/check-coverage.mjs",
+                       b"clients/interop/../worker.py", b"clients/interop/cluster_fixture.mjs", b"sdk/node/test/check-coverage.mjs",
                        b".github/workflows/clients.yml",
                        b".github/workflows/change-scope.yml",b"dev/environment/validate.sh", b"dev/environment/README.md.py",
                        b".github/workflows/cloud-native.yml", b"crates/cloud2/x/src/y.rs",

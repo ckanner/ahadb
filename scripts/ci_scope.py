@@ -11,11 +11,11 @@ DOCS = re.compile(
     rb"(?:README|CONTRIBUTING|SECURITY|docs/README|docs/ahadb-v1/[a-z0-9-]+|docs/ahadb-v1/README)\.md"
     rb"|docs/evidence/ahadb-[a-z0-9-]+\.json"
 )
-# These SDK inputs always have their own four jobs, even for docs-only changes.
+# These SDK inputs always have their own SDK and service jobs, even for docs-only changes.
 # Do not include the legacy V8 checker shared with sdk/node.
 SDK = re.compile(
     rb"clients/(?:README\.md|vectors\.json"
-    rb"|interop/(?:observe\.mjs|run\.py|worker\.(?:py|mjs))"
+    rb"|interop/(?:cluster(?:_fixture)?\.py|cluster\.mjs|observe\.mjs|run\.py|worker\.(?:py|mjs))"
     rb"|node/(?:README\.md|package\.json|src/(?:client|wire)\.js|test/(?:coverage|unit\.test)\.js)"
     rb"|python/(?:README\.md|pyproject\.toml|requirements-(?:test|ci)\.txt"
     rb"|src/ahadb_cloud\.py|tests/(?:check|test_client)\.py))"
