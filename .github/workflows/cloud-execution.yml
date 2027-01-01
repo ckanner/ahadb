@@ -117,6 +117,7 @@ jobs:
             [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]] || exit 1
           done
           if [[ "$PROBE" == archive-recovery ]]; then
+            diff -u <(printf 'ARCHIVE_WORKER %s\n' publish missing corrupt corrupt stale restore) <(grep '^ARCHIVE_WORKER ' "$report")
             test "$(grep -Fxc 'ARCHIVE children=6 objects=6 stale=1 missing=1 corrupt=2 resumed=49' "$report")" = 1
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
