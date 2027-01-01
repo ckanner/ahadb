@@ -1,0 +1,410 @@
+#![cfg(test)]
+use super::*;
+use ahadb_catalog::{Access, Budget, Capacity, Limits as BudgetLimits};
+use ahadb_peer::{Credentials, Endpoint, Link, PrivateKeyDer};
+use ahadb_transaction::Scope;
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rustls::pki_types::CertificateDer;
+use std::{num::NonZeroU32, path::Path, time::Duration};
+use tempfile::tempdir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::{Instant, timeout},
+};
+
+fn id(n: u128) -> Id {
+    n.try_into().unwrap()
+}
+fn n(v: u16) -> NonZeroU16 {
+    v.try_into().unwrap()
+}
+fn limit(n: u32) -> NonZeroU32 {
+    n.try_into().unwrap()
+}
+fn definition() -> Definition {
+    let authority = Authority {
+        scope: Scope {
+            deployment: id(1),
+            tenant: id(2),
+            database: id(3),
+            branch: id(4),
+            incarnation: id(5),
+            generation: id(6),
+        },
+        group: id(7),
+        group_incarnation: id(8),
+        owner: id(1),
+        owner_epoch: 1,
+        acl_version: 1,
+        policy_epoch: 1,
+        placement_epoch: 1,
+        schema_version: 1,
+    };
+    let limits = Limits {
+        max_members: limit(8),
+        max_entries: limit(32),
+        max_cancellations: limit(16),
+        max_batch_bytes: 131072,
+        max_retained_bytes: 1024 * 1024,
+    };
+    let seed = Seed::new(authority, BTreeMap::from([(id(9), 1)]), limits, 16).unwrap();
+    Definition {
+        authority,
+        creation: id(80),
+        plan: Plan {
+            weight: NonZeroU8::MIN,
+            scopes: n(4),
+            subjects_per_scope: n(4),
+        },
+        subjects: BTreeMap::from([(
+            id(9),
+            (
+                NonZeroU64::MIN,
+                Rights {
+                    write: true,
+                    query: true,
+                    lookup: true,
+                    cancel: true,
+                },
+            ),
+        )]),
+        ownership: Ownership::Election,
+        limits,
+        baseline: seed.baseline().clone(),
+    }
+}
+fn settings(voter: u128) -> Settings {
+    let capacity = Capacity {
+        node: n(32),
+        tenant: n(16),
+        database: n(8),
+    };
+    let budget = Budget {
+        running: capacity,
+        outstanding: capacity,
+    };
+    Settings {
+        identity: Identity {
+            deployment: id(1),
+            node: id(voter),
+            volume_incarnation: id(100 + voter),
+        },
+        boot: id(200 + voter),
+        tick_ms: n(20),
+        limits: BudgetLimits {
+            tenants: n(4),
+            write: budget,
+            query: budget,
+            resolution: budget,
+        },
+    }
+}
+fn database(definition: &Definition, root: &Path, voter: u128) -> Database {
+    Database {
+        definition: definition.clone(),
+        expected: definition.digest().unwrap(),
+        path: root.join(voter.to_string()),
+        open: Open::Create,
+        width: 8.try_into().unwrap(),
+    }
+}
+fn create(voter: u128, dbs: Vec<Database>) -> Result<Site> {
+    Site::open(settings(voter), dbs, Box::new(|_| None))
+}
+
+#[test]
+fn independently_bound_digest_and_consistent_roster_before_first_open() {
+    let dir = tempdir().unwrap();
+    let common = definition();
+    let digest = common.digest().unwrap();
+    for field in 0..12 {
+        let mut change = common.clone();
+        let s = change.subjects.get_mut(&id(9)).unwrap();
+        match field {
+            0 => change.ownership = Ownership::Pinned,
+            1 => change.creation = id(81),
+            2 => change.plan.weight = 2.try_into().unwrap(),
+            3 => change.plan.scopes = n(5),
+            4 => change.plan.subjects_per_scope = n(5),
+            5 => s.0 = 2.try_into().unwrap(),
+            6 => s.1.write = false,
+            7 => s.1.query = false,
+            8 => s.1.lookup = false,
+            9 => s.1.cancel = false,
+            10 => change.limits.max_members = limit(9),
+            _ => {
+                let pair = *s;
+                change.subjects = BTreeMap::from([(id(10), pair)]);
+            }
+        }
+        assert_ne!(change.digest().unwrap(), digest, "field {field}");
+    }
+    assert!(matches!(create(1, Vec::new()), Err(Error::Configuration)));
+    let make = || database(&common, dir.path(), 1);
+    assert!(matches!(
+        create(
+            1,
+            (0..=ahadb_consensus::GROUP_LIMIT).map(|_| make()).collect()
+        ),
+        Err(Error::Configuration)
+    ));
+    let mut wrong = make();
+    wrong.definition.subjects.clear();
+    assert!(matches!(create(1, vec![wrong]), Err(Error::Database(_))));
+    let mut stale = make();
+    stale.definition.subjects.get_mut(&id(9)).unwrap().1.cancel = false;
+    assert!(matches!(
+        create(1, vec![make(), stale]),
+        Err(Error::Configuration)
+    ));
+    for width in [9, 17] {
+        let mut wide = make();
+        wide.width = width.try_into().unwrap();
+        if width == 17 {
+            wide.definition.limits.max_members = limit(17);
+            wide.expected = wide.definition.digest().unwrap();
+        }
+        assert!(matches!(create(1, vec![wide]), Err(Error::Configuration)));
+    }
+    assert!(matches!(
+        create(1, vec![make(), make()]),
+        Err(Error::Directory(ahadb_catalog::Reject::Invalid))
+    ));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    let site = create(1, vec![make()]).unwrap();
+    assert_eq!(site.bindings[0].seed, digest);
+    assert!(matches!(create(1, vec![make()]), Err(Error::Database(_))));
+}
+
+struct Certificates {
+    root: CertificateDer<'static>,
+    voters: [(CertificateDer<'static>, KeyPair); 3],
+}
+impl Certificates {
+    fn new() -> Self {
+        let mut root = CertificateParams::new(Vec::new()).unwrap();
+        root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        root.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
+        let key = KeyPair::generate().unwrap();
+        let authority = root.self_signed(&key).unwrap().der().clone();
+        let issuer = Issuer::new(root, key);
+        let voters = [1, 2, 3].map(|node| {
+            let link = Link {
+                deployment: id(1),
+                local: id(node),
+                remote: id(9),
+            };
+            let key = KeyPair::generate().unwrap();
+            let cert = CertificateParams::new(vec![link.server_name()])
+                .unwrap()
+                .signed_by(&key, &issuer)
+                .unwrap();
+            (cert.der().clone(), key)
+        });
+        Self {
+            root: authority,
+            voters,
+        }
+    }
+    fn peer(&self, local: usize, other: usize, endpoint: Endpoint) -> Remote {
+        let (cert, key) = &self.voters[local - 1];
+        Remote {
+            node: other as u64,
+            epoch: NonZeroU32::MIN,
+            endpoint,
+            credentials: Credentials {
+                authority: self.root.clone(),
+                certificate: cert.clone(),
+                peer: self.voters[other - 1].0.clone(),
+                key: PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            },
+        }
+    }
+    async fn connections(&self, peers: [Remote; 2]) -> Connections {
+        let cap = ahadb_gateway::Capacity {
+            node: n(32),
+            tenant: n(16),
+            database: n(8),
+        };
+        let limits = ahadb_gateway::Limits {
+            connections: n(1),
+            authentication: n(2),
+            transactions: cap,
+            resolution: cap,
+            request_ms: limit(2000),
+            idle_ms: limit(3000),
+            lifetime_ms: limit(5000),
+            drain_ms: limit(200),
+        };
+        let (cert, key) = &self.voters[0];
+        let tls = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.clone()],
+            PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+        )
+        .unwrap();
+        Connections {
+            listener: listener().await,
+            tls,
+            limits,
+            peers,
+        }
+    }
+    fn dial(&self, other: usize) -> Remote {
+        self.peer(1, other, Endpoint::Dial("127.0.0.1:1".parse().unwrap()))
+    }
+}
+async fn listener() -> TcpListener {
+    TcpListener::bind("127.0.0.1:0").await.unwrap()
+}
+
+#[tokio::test]
+async fn invalid_network_and_broken_acceptor_stop_the_replica() {
+    let dir = tempdir().unwrap();
+    let def = definition();
+    let open = |name: &str| {
+        let parent = dir.path().join(name);
+        std::fs::create_dir(&parent).unwrap();
+        create(1, vec![database(&def, &parent, 1)]).unwrap()
+    };
+    let keys = Certificates::new();
+    let peers = keys.connections([keys.dial(2), keys.dial(2)]).await;
+    let (_tx, stop) = oneshot::channel();
+    assert!(matches!(
+        open("bad").run(peers, stop).await,
+        Err(Error::Network(ahadb_peer::Error::Identity))
+    ));
+    let site = open("closed");
+    let channels = keys.connections([keys.dial(2), keys.dial(3)]).await;
+    let wire = Network::start(site.identity, &site.bindings, channels.peers).unwrap();
+    let api = Gateway::new(site.router, channels.tls, channels.limits);
+    let (_tx, stop) = oneshot::channel();
+    let end = futures_util::stream::iter([Err(std::io::ErrorKind::ConnectionAborted.into())]);
+    let result = serving::run(site.host, wire, site.catalog, api.clone(), end, stop).await;
+    assert!(matches!(result, Err(Error::Listener)));
+    assert!(api.reserve().is_none());
+}
+
+#[tokio::test]
+async fn overload_and_invalid_handshakes_do_not_block_teardown() {
+    let dir = tempdir().unwrap();
+    let site = create(1, vec![database(&definition(), dir.path(), 1)]).unwrap();
+    let keys = Certificates::new();
+    let channels = keys.connections([keys.dial(2), keys.dial(3)]).await;
+    let api = Gateway::new(site.router, channels.tls, channels.limits);
+    let addr = channels.listener.local_addr().unwrap();
+    let (tx, stop) = oneshot::channel();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(channels.listener);
+    let task = tokio::spawn(serving::accept(api.clone(), incoming, stop));
+    timeout(Duration::from_secs(10), async {
+        let mut first = TcpStream::connect(addr).await.unwrap();
+        while api.reserve().is_some() {
+            tokio::task::yield_now().await;
+        }
+        let mut second = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(second.read(&mut [0; 1]).await.unwrap(), 0);
+        first.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        drop(first);
+        while api.reserve().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let third = TcpStream::connect(addr).await.unwrap();
+        while api.reserve().is_some() {
+            tokio::task::yield_now().await;
+        }
+        tx.send(()).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        drop(third);
+        task.await.unwrap();
+        assert!(api.reserve().is_none());
+    })
+    .await
+    .unwrap();
+}
+
+fn active(catalog: &Arc<Catalog>, scope: Scope) -> bool {
+    let now = Instant::now();
+    catalog
+        .authorize(
+            Credential {
+                scope,
+                subject: id(9),
+                policy_epoch: 1,
+                acl_version: 1,
+                request_epoch: NonZeroU64::MIN,
+                expires_at: now + Duration::from_secs(30),
+            },
+            scope,
+            Access::Write,
+            now + Duration::from_secs(2),
+        )
+        .is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_live_voters_publish_only_after_the_local_barrier_and_revoke_on_stop() {
+    let dir = tempdir().unwrap();
+    let def = definition();
+    let scope = def.authority.scope;
+    let [a, b, c] = [1, 2, 3].map(|j| create(j, vec![database(&def, dir.path(), j)]).unwrap());
+    let catalogs = [&a, &b, &c].map(|s| s.catalog.clone());
+    assert!(!catalogs.iter().any(|c| active(c, scope)));
+    let keys = Certificates::new();
+    let x = listener().await;
+    let y = listener().await;
+    let z = listener().await;
+    let first = keys
+        .connections([
+            keys.peer(1, 2, Endpoint::Dial(x.local_addr().unwrap())),
+            keys.peer(1, 3, Endpoint::Dial(y.local_addr().unwrap())),
+        ])
+        .await;
+    let second = keys
+        .connections([
+            keys.peer(2, 1, Endpoint::Listen(x)),
+            keys.peer(2, 3, Endpoint::Dial(z.local_addr().unwrap())),
+        ])
+        .await;
+    let third = keys
+        .connections([
+            keys.peer(3, 1, Endpoint::Listen(y)),
+            keys.peer(3, 2, Endpoint::Listen(z)),
+        ])
+        .await;
+    let (s1, r1) = oneshot::channel();
+    let (s2, r2) = oneshot::channel();
+    let (s3, r3) = oneshot::channel();
+    let monitor = async {
+        while !catalogs.iter().any(|c| active(c, scope)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(catalogs.iter().filter(|c| active(c, scope)).count(), 1);
+        drop((s1, s2, s3));
+    };
+    let (one, two, three, ()) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            a.run(first, r1),
+            b.run(second, r2),
+            c.run(third, r3),
+            monitor
+        )
+    })
+    .await
+    .unwrap();
+    let total = [one, two, three]
+        .map(|r| r.unwrap().received)
+        .into_iter()
+        .sum::<u64>();
+    assert!(total > 0);
+    assert!(!catalogs.iter().any(|c| active(c, scope)));
+}

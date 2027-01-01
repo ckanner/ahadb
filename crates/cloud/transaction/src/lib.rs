@@ -109,6 +109,18 @@ impl Seed {
     pub fn baseline(&self) -> &Baseline {
         &self.baseline
     }
+    /// Extend the identity of the installation before opening a new volume.
+    /// Every voter, offline reader and recovery must use the same policy.
+    pub fn with_policy(mut self, policy: Digest) -> Self {
+        self.digest = Sha256::new()
+            .chain_update(b"ahadb/seed-policy/1\0")
+            .chain_update(self.digest)
+            .chain_update(policy)
+            .finalize()
+            .into();
+        self
+    }
+
     pub fn digest(&self) -> Digest {
         self.digest
     }

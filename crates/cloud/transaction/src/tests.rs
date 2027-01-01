@@ -2561,3 +2561,16 @@ fn two_voters_install_verified_sql_and_events_then_resume_the_committed_tail() {
         c.node(3).prove().unwrap().statement().state
     );
 }
+
+#[test]
+fn installation_policy_is_part_of_the_replica_identity() {
+    let common = seed();
+    let digest = common.digest();
+    let bound = common.clone().with_policy([7; 32]);
+    assert_ne!(digest, bound.digest());
+    assert_eq!(bound.digest(), common.clone().with_policy([7; 32]).digest());
+    assert_ne!(bound.digest(), common.clone().with_policy([8; 32]).digest());
+    assert_ne!(bound.digest(), bound.clone().with_policy([7; 32]).digest());
+    assert_eq!(bound.group(), common.group());
+    assert_eq!(bound.baseline().image, common.baseline().image);
+}
