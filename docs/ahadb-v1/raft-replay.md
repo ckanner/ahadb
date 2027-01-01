@@ -4,6 +4,14 @@
 
 **范围。** 在仓库外从 [SCAP 旧主线 4cd99eb](https://github.com/ckanner/ahadb/tree/4cd99eb3ce404dfa26a8df2536d881f078c9c809) 提取受测代码。树 ID 为 `9e640fca0eeac3fee8dd6b613f5e70f3c64f2297`。这里测试的是旧 cell、旧 Raft 驱动和当时的 SQL 服务，未接入新的 Turso 执行器、共享 WAL 归档和热库承诺。未对当前 ahadb 做 Rust 依赖更新。
 
+## PR 复核时的追加实测
+
+[#11 审查](https://github.com/ckanner/ahadb/pull/11)指出，原演示命令用同一 Cargo 目标目录。那种运行不能证明跨版本构建隔离。保留原观测，补做一次独立复验。三个全新的应用导出目录各对应唯一的 `CARGO_TARGET_DIR`，每个目标在该版本构建前均不存在。分别验证实际加载的 raft 依赖、三个 lock、全部九个测试可执行文件的路径和摘要。仅共享工具链及依赖源缓存。
+
+[追加证据](../evidence/ahadb-raft-isolated-2027-01-01.json)记录原始版本、TiKV 与 TiCSE 版本各 252 项单元、8 项集群和 8 项网络用例。三份按套件排序的用例名清单摘要相同。独立计数仍为每版 268 项。最早一次准备因系统 Bash 的空参数数组展开中断，未把该次算作测试结果。
+
+最后恢复原版本目标目录，独立构建原版 release 服务和 Node SDK。新增一轮成员变更场景 8/8，用时 21.182 秒。历史失败保留，未据此判定稳定性或生产 SLO。新三副本驱动、Turso 及真实云各有单独的发布条件。
+
 ## 1. 哪些内容值得保留
 
 | 可复用的旧位置 | 建议保留的检查 | 必须重审的差异 |
@@ -18,7 +26,7 @@
 
 ## 2. 对照怎样固定
 
-macOS 27.0.1 arm64，Rust 1.90.0，Cargo 锁定，测试 profile 关闭调试信息与增量构建，原生编译使用本机 Command Line Tools 和 libclang。先以原锁文件跑历史提交。再取 [TiKV 锁定的 raft-rs](https://github.com/tikv/raft-rs/commit/975ce718a4116b43a9491d90292bb4183f1c65d4) 和 [TiCSE 锁定的 raft-rs](https://github.com/tikv/raft-rs/commit/0d01b20312f74889a5e44ad4180aade5da2f16fa)，在两份隔离副本中用 Cargo patch 让 `raft` 和 `raft-proto` 同时指向该提交导出的本地目录，按各自清单重新解析，冻结后测试。受测 SCAP 源码不改。每组互相隔离，**没有把三种版本混进同一个 Raft 集群**。
+macOS 27.0.1 arm64，Rust 1.90.0，Cargo 锁定，测试 profile 关闭调试信息与增量构建，原生编译使用本机 Command Line Tools 和 libclang。先以原锁文件跑历史提交。再取 [TiKV 锁定的 raft-rs](https://github.com/tikv/raft-rs/commit/975ce718a4116b43a9491d90292bb4183f1c65d4) 和 [TiCSE 锁定的 raft-rs](https://github.com/tikv/raft-rs/commit/0d01b20312f74889a5e44ad4180aade5da2f16fa)，在两份隔离副本中用 Cargo patch 让 `raft` 和 `raft-proto` 同时指向该提交导出的本地目录，按各自清单重新解析，冻结后测试。受测 SCAP 源码不改。三个版本各自组成集群。初次记录没有独立证明三组构建输出目录不同，不能单靠不同源码目录断言编译隔离。复核时须以单独输出目录重跑。
 
 首次尝试用 Cargo `paths` 直接覆盖旧版源码，Cargo 提示依赖图已变化，离线缺 `rand 0.8.8`，命令退出 101。该次图解析不计测试通过。改用显式 patch 后，TiKV 对照没有变更原版本的普通依赖选择，TiCSE 对照解析为 `rand 0.8.8`，相应 `rand_chacha 0.3.1` 和 `rand_core 0.6.4`。这三个实验使用 SCAP 的 registry protobuf 和周边依赖，不能代表完整 TiKV 或 TiCSE 的构建。
 
@@ -88,17 +96,20 @@ ad13f3d9  90a4250f3491386836d173687c4a5138fa492e3c658ea595b807ff57c23e5604
 
 ## 4. 复现顺序
 
-使用仓库外临时目录。固定 Cargo 与原生工具链，测试和正式构建分开。先用历史源码，重跑时每轮分配新的证据目录。下面给出等价的命令顺序，可以复用同一临时编译目录。`LIBCLANG_PATH` 按机器上实际安装位置设置。执行四进程实验需 Node 24.22.1 和 OpenSSL，实验使用本机回环地址与临时数据。
+使用仓库外临时目录。固定 Cargo 与原生工具链，测试和正式构建分开。先用历史源码，重跑时每轮分配新的证据目录。三个候选分别使用全新的 target。只能复用核过的依赖缓存。每次重新比较要重新创建 work，并在原版 Release 构建前显式恢复原版目录。`LIBCLANG_PATH` 按机器上实际安装位置设置。执行四进程实验需 Node 24.22.1 和 OpenSSL，实验使用本机回环地址与临时数据。
 
 ```sh
-project=$PWD
+set -eu
+project=$(pwd -P)
 work=$(mktemp -d)
 mkdir "$work/early"
 git archive 4cd99eb3ce404dfa26a8df2536d881f078c9c809 -- \
   Cargo.toml Cargo.lock rust-toolchain.toml crates sdk/node \
   experiments/raft-cluster experiments/raft-network experiments/membership-network \
   | tar -x -C "$work/early"
-export CARGO_HOME="$work/cargo-cache" CARGO_TARGET_DIR="$work/target"
+export CARGO_HOME="$work/cargo-cache" CARGO_TARGET_DIR="$work/target-original"
+test ! -e "$CARGO_TARGET_DIR"
+unset LLVM_PROFILE_FILE CARGO_LLVM_COV_TARGET_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
 cd "$work/early"
 cargo +1.90.0 test --locked --lib -p scap-raft-store -p scap-raft-driver -p scap-cell -p scap-raft-wire -p scap-raft-transport -p scap-raft-runtime
@@ -114,6 +125,8 @@ git clone --bare https://github.com/tikv/raft-rs "$work/raft-rs.git"
 for rev in 975ce718a4116b43a9491d90292bb4183f1c65d4 0d01b20312f74889a5e44ad4180aade5da2f16fa
 do
   dir="$work/comparison-${rev:0:8}"
+  export CARGO_TARGET_DIR="$work/target-${rev:0:8}"
+  test ! -e "$CARGO_TARGET_DIR"
   mkdir -p "$dir/deps"
   git --git-dir="$work/raft-rs.git" archive "$rev" | tar -x -C "$dir/deps"
   git -C "$project" archive 4cd99eb3ce404dfa26a8df2536d881f078c9c809 -- \
@@ -141,6 +154,7 @@ done
 
 ```sh
 cd "$work/early"
+export CARGO_TARGET_DIR="$work/target-original"
 CARGO_BUILD_JOBS=3 cargo +1.90.0 build --release -p scap-server --locked
 npm --prefix sdk/node ci --ignore-scripts --no-audit --no-fund
 npm --prefix sdk/node run build
