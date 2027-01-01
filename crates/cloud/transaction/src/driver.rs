@@ -3,6 +3,10 @@
 use super::*;
 use std::path::Path;
 
+#[path = "transfer.rs"]
+mod transfer;
+pub use transfer::{Certified, Installer, Transfer};
+
 enum Pending {
     Ordinary(Query),
     Receipts(Box<[Lookup]>),
@@ -37,6 +41,7 @@ pub enum Recovery<'a> {
 enum Start<'a> {
     Original(Open),
     Rolling(Progress, Recovery<'a>),
+    Certified(Progress, Certified<'a>),
 }
 
 impl Node {
@@ -80,11 +85,8 @@ impl Node {
         expected: Digest,
         mode: Start<'_>,
     ) -> Result<Self> {
-        if seed.digest() != expected || identity.deployment != seed.authority.scope.deployment {
-            return Err(Error::Inconsistent);
-        }
         let group = seed.group();
-        let machine = Projection::open(seed)?;
+        let machine = Self::machine(identity, seed, expected)?;
         let host = match mode {
             Start::Original(Open::Create) => {
                 raft::Host::create(path, identity, &[group], boot, machine)?
@@ -101,14 +103,44 @@ impl Node {
             Start::Rolling(tip, Recovery::Transition { previous, next }) => {
                 raft::Host::reconcile(path, identity, (group, tip), previous, next, boot, machine)?
             }
+            Start::Certified(tip, Certified::Compacted(votes)) => {
+                raft::Host::recover_certified(path, identity, (group, tip), votes, boot, machine)?
+            }
+            Start::Certified(tip, Certified::Transition { previous, next }) => {
+                raft::Host::reconcile_certified(
+                    path,
+                    identity,
+                    (group, tip),
+                    previous,
+                    next,
+                    boot,
+                    machine,
+                )?
+            }
         };
-        Ok(Self {
+        Ok(Self::from_host(identity, group, expected, host))
+    }
+
+    fn machine(identity: Identity, seed: Seed, expected: Digest) -> Result<Projection> {
+        if seed.digest() != expected || identity.deployment != seed.authority.scope.deployment {
+            return Err(Error::Inconsistent);
+        }
+        Projection::open(seed)
+    }
+
+    fn from_host(
+        identity: Identity,
+        group: Group,
+        expected: Digest,
+        host: raft::Host<Projection>,
+    ) -> Self {
+        Self {
             host,
             group,
             seed: expected,
             node: identity.node,
             pending: None,
-        })
+        }
     }
 
     /// Freeze a certified-cut candidate. Does not publish any new read lease.
@@ -118,17 +150,37 @@ impl Node {
 
     /// Rebuild a lost candidate from a fresh, independent installation.
     pub fn rebuild_candidate(&mut self, proofs: &[Proof; 3], seed: Seed) -> Result<()> {
-        if seed.digest() != self.seed {
-            return Err(Error::Inconsistent);
-        }
-        let fresh = Projection::open(seed)?;
+        let fresh = self.fresh(seed)?;
         self.host
             .rebuild_candidate(self.group, proofs, fresh)
             .map_err(Error::from)
     }
 
+    fn fresh(&self, seed: Seed) -> Result<Projection> {
+        if seed.digest() != self.seed {
+            return Err(Error::Inconsistent);
+        }
+        Projection::open(seed)
+    }
+
     pub fn compact(&mut self, proofs: &[Proof; 3]) -> Result<()> {
         self.host.compact(self.group, proofs).map_err(Error::from)
+    }
+
+    /// Export only a certified historical image to an authenticated archive
+    /// worker. It conveys no live read grant or current-tip guarantee.
+    pub fn export_snapshot(&mut self, votes: &raft::Certificate) -> Result<Vec<u8>> {
+        self.host
+            .export_snapshot(self.group, votes)
+            .map_err(Error::from)
+    }
+
+    /// The archive worker additionally authenticates both endpoint witnesses
+    /// before using this internal entry or exposing any derived data.
+    pub fn committed_entry(&mut self, index: u64) -> Result<raft::Entry> {
+        self.host
+            .committed_entry(self.group, index)
+            .map_err(Error::from)
     }
 
     /// Diagnostics only. Never use a ready flag as a read lease.

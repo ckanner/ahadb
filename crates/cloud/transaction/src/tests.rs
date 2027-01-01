@@ -2283,3 +2283,281 @@ fn certified_compaction_keeps_a_committed_tail_and_recovers_through_either_certi
     assert_eq!(c.check(1, event_lookup(&event)), original);
     assert_eq!(c.check(1, lookup(tail)), tail_receipt);
 }
+
+#[test]
+fn archive_exports_only_certified_images_and_the_applied_committed_suffix() {
+    let s = seed();
+    let mut c = Cluster::new(s.clone());
+    let g = s.group();
+    let first = write(1, 1, 0);
+    let before = c.view(1).0;
+    let out = c.node(1).write(before, &[first]).unwrap();
+    c.commit(out);
+    let approved = c.view(1).0;
+    let Answer::Committed(original) = c.check(1, lookup(first)).unwrap() else {
+        panic!()
+    };
+    let votes = certificates(&mut c);
+    let trusted = [1, 2, 3].map(identity);
+    let cut = raft::Certificate::new(trusted, &votes[..2]).unwrap();
+    assert!(c.node(1).export_snapshot(&cut).is_err());
+    for i in 1..=3 {
+        c.node(i).compact(&votes).unwrap();
+    }
+    let image = c.node(2).export_snapshot(&cut).unwrap();
+    assert_eq!(ahadb_checkpoint::image_digest(&image), cut.anchor().state);
+    assert!(c.node(1).committed_entry(cut.index()).is_err());
+    let tail = attached(2, 2, 0);
+    let out = c
+        .node(1)
+        .write_events(approved, std::slice::from_ref(&tail))
+        .unwrap();
+    assert!(c.node(1).committed_entry(cut.index() + 1).is_err());
+    c.commit(out);
+    let head = c.view(1).0;
+    let out = c.node(1).control(head, Control::Fence(id(2))).unwrap();
+    c.commit(out);
+    let inactive = c.view(1).0;
+    let two = certificates(&mut c);
+    let end = raft::Certificate::new(trusted, &two[1..]).unwrap();
+    assert!(c.node(1).export_snapshot(&end).is_err());
+    let mut worker = s.clone().project(s.digest()).unwrap();
+    worker
+        .expect_snapshot(cut.index(), cut.anchor().state)
+        .unwrap();
+    worker.restore(g, cut.index(), &image).unwrap();
+    let key = Lookup {
+        scope: before.authority.scope,
+        subject: id(90),
+        request: first.request,
+    };
+    assert!(worker.matches_receipt(key, &original));
+    for i in cut.index() + 1..=end.index() {
+        let entry = c.node(3).committed_entry(i).unwrap();
+        assert_eq!(entry.index, i);
+        worker.apply(g, &entry).unwrap();
+    }
+    assert!(!worker.matches_receipt(key, &original));
+    let final_image = worker.snapshot(g, end.index()).unwrap();
+    assert_eq!(
+        ahadb_checkpoint::image_digest(&final_image),
+        end.anchor().state
+    );
+    assert_eq!(inactive.authority.owner, id(2));
+    assert!(!c.view(1).1);
+    assert!(c.node(3).committed_entry(end.index() + 1).is_err());
+}
+
+#[test]
+fn two_voters_install_verified_sql_and_events_then_resume_the_committed_tail() {
+    let s = seed();
+    let mut c = Cluster::new(s.clone());
+    let g = s.group();
+    let first = attached(10, 1, 0);
+    let head = c.view(1).0;
+    let out = c
+        .node(1)
+        .write_events(head, std::slice::from_ref(&first))
+        .unwrap();
+    c.commit(out);
+    let original = c.check(1, event_lookup(&first)).unwrap();
+    let proofs = certificates(&mut c);
+    let prior = raft::Certificate::unanimous(&proofs).unwrap();
+    for i in 1..=3 {
+        c.node(i).compact_certified(&prior).unwrap();
+    }
+    let original_tip = c.node(3).status().unwrap().progress;
+    drop(c.nodes.remove(&3).unwrap());
+    let write_majority = |c: &mut Cluster, w: Write| {
+        let base = c.node(1).host.local().unwrap().head();
+        let out = c.node(1).write(base, &[w]).unwrap();
+        assert!(out.admission.is_some());
+        c.pump(out, 3);
+        for _ in 0..2 {
+            let t = c.node(1).tick().unwrap();
+            c.pump(t, 3);
+        }
+    };
+    let updated = write(11, 2, 0);
+    write_majority(&mut c, updated);
+    let compacted = c
+        .node(2)
+        .host
+        .local()
+        .unwrap()
+        .read(lookup(updated))
+        .unwrap();
+    assert!(matches!(compacted, Answer::Committed(_)));
+    let two = [1, 2].map(|n| c.node(n).prove().unwrap());
+    let next = raft::Certificate::new([1, 2, 3].map(identity), &two).unwrap();
+    c.node(1).compact_certified(&next).unwrap();
+    let p = c.node(2).status().unwrap().progress;
+    drop(c.nodes.remove(&2).unwrap());
+    assert!(
+        Node::recover_certified(
+            &c.dir.path().join("2"),
+            identity(2),
+            id(20),
+            s.clone(),
+            s.digest(),
+            p,
+            Certified::Transition {
+                previous: None,
+                next: &next
+            }
+        )
+        .is_err()
+    );
+    let mut rebuilt = Node::recover_certified(
+        &c.dir.path().join("2"),
+        identity(2),
+        id(22),
+        s.clone(),
+        s.digest(),
+        p,
+        Certified::Transition {
+            previous: Some(&prior),
+            next: &next,
+        },
+    )
+    .unwrap();
+    assert_eq!(rebuilt.floor().unwrap(), prior.index());
+    assert!(rebuilt.compact_certified(&next).is_err());
+    let mut other = s.clone();
+    other.digest[1] ^= 1;
+    assert!(rebuilt.rebuild_certified(&next, other).is_err());
+    rebuilt.rebuild_certified(&next, s.clone()).unwrap();
+    rebuilt.compact_certified(&next).unwrap();
+    c.nodes.insert(2, rebuilt);
+    let last = write(12, 3, 5);
+    write_majority(&mut c, last);
+    let tail = c.node(1).host.local().unwrap().read(lookup(last)).unwrap();
+    assert!(matches!(tail, Answer::Committed(_)));
+    let path = c.dir.path().join("3");
+    assert!(
+        Node::recover_certified(
+            &path,
+            identity(3),
+            id(31),
+            s.clone(),
+            s.digest(),
+            original_tip,
+            Certified::Compacted(&next)
+        )
+        .is_err()
+    );
+    let stale = Node::recover_certified(
+        &path,
+        identity(3),
+        id(33),
+        s.clone(),
+        s.digest(),
+        original_tip,
+        Certified::Compacted(&prior),
+    )
+    .unwrap();
+    c.nodes.insert(3, stale);
+    let request = |c: &mut Cluster| {
+        for _ in 0..40 {
+            let o = c.node(1).tick().unwrap();
+            c.pump(o, 0);
+            if let Some(req) = c
+                .node(1)
+                .snapshot_requests()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.target == 3)
+            {
+                return req;
+            }
+        }
+        panic!("missing catch-up request")
+    };
+    let first_request = request(&mut c);
+    c.node(1).snapshot_failed(first_request).unwrap();
+    let req = request(&mut c);
+    assert_ne!(req.sequence, first_request.sequence);
+    let data = c.node(1).open_snapshot(req, &next).unwrap();
+    let before = c.node(3).status().unwrap().progress;
+    assert!(
+        Transfer::new(
+            identity(3),
+            (g, before),
+            Some(&prior),
+            identity(2),
+            &next,
+            data.ticket()
+        )
+        .is_err()
+    );
+    let plan = Transfer::new(
+        identity(3),
+        (g, before),
+        Some(&prior),
+        identity(1),
+        &next,
+        data.ticket(),
+    )
+    .unwrap();
+    assert!(plan.begin(&path).is_err());
+    assert!(
+        plan.reconcile(&path, id(34), s.clone(), s.digest())
+            .is_err()
+    );
+    drop(c.nodes.remove(&3).unwrap());
+    let mut wrong = s.clone();
+    wrong.authority.group = id(123);
+    assert!(plan.reconcile(&path, id(35), wrong, s.digest()).is_err());
+    assert!(
+        plan.reconcile(&path, id(36), s.clone(), s.digest())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        plan.begin(&path)
+            .unwrap()
+            .finish(id(40), s.clone(), [0; 32])
+            .is_err()
+    );
+    let mut partial = plan.begin(&path).unwrap();
+    assert!(
+        partial
+            .push(identity(2), data.fragments().next().unwrap())
+            .is_err()
+    );
+    assert!(partial.finish(id(37), s.clone(), s.digest()).is_err());
+    let mut install = plan.begin(&path).unwrap();
+    for f in data.fragments() {
+        install.push(identity(1), f).unwrap();
+    }
+    let (node, receipt) = install.finish(id(38), s.clone(), s.digest()).unwrap();
+    assert_eq!(node.floor().unwrap(), next.index());
+    assert_eq!(node.status().unwrap().progress, plan.progress());
+    assert!(!node.status().unwrap().ready);
+    drop(node);
+    let (mut node, again) = plan
+        .reconcile(&path, id(39), s.clone(), s.digest())
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt, again);
+    assert_eq!(
+        receipt,
+        node.confirm_snapshot(identity(1), &next, data.ticket())
+            .unwrap()
+    );
+    c.nodes.insert(3, node);
+    c.node(1).snapshot_accepted(again).unwrap();
+    assert!(c.node(1).snapshot_accepted(again).is_err());
+    for _ in 0..6 {
+        let o = c.node(1).tick().unwrap();
+        c.pump(o, 0);
+    }
+    let installed = c.node(3).host.local().unwrap();
+    assert_eq!(installed.read(event_lookup(&first)).unwrap(), original);
+    assert_eq!(installed.read(lookup(updated)).unwrap(), compacted);
+    assert_eq!(installed.read(lookup(last)).unwrap(), tail);
+    assert_eq!(
+        c.node(1).prove().unwrap().statement().state,
+        c.node(3).prove().unwrap().statement().state
+    );
+}

@@ -6,7 +6,7 @@ use wire::Action;
 
 #[path = "driver.rs"]
 mod driver;
-pub use driver::{Node, Open, Recovery};
+pub use driver::{Certified, Installer, Node, Open, Recovery, Transfer};
 #[path = "snapshot.rs"]
 mod snapshot;
 
