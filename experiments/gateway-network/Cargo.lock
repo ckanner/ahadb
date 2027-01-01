@@ -6,6 +6,7 @@ version = 4
 name = "ahadb-decision"
 version = "0.1.0"
 dependencies = [
+ "ahadb-snapshot",
  "sha2",
 ]
 
@@ -38,6 +39,13 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "ahadb-snapshot"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
