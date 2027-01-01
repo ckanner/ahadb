@@ -29,7 +29,7 @@ fn lane(m: &Message) -> Result<Lane> {
 }
 
 impl Route {
-    fn slot(&self, g: streams::Group) -> Result<usize> {
+    pub(super) fn slot(&self, g: streams::Group) -> Result<usize> {
         self.bindings
             .iter()
             .position(|b| group(b.group) == g)

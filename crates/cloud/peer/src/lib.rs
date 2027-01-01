@@ -4,16 +4,25 @@
 //! A successful enqueue may still be lost. Only invoke this with messages
 //! emitted by the trusted transaction driver, never with client input.
 mod channel;
+mod codec;
 mod io;
+mod startup;
 mod tests;
+mod transfer;
 mod wire;
 
 use ahadb_streams as streams;
 pub use ahadb_streams::{CertificateDer, Credentials, Lane, Link, PrivateKeyDer};
 pub use ahadb_transaction::{Digest, Envelope, Group, Identity};
 use channel::Channel;
-use std::{net::SocketAddr, num::NonZeroU32, sync::Arc};
+pub use startup::Roster;
+use std::{
+    net::SocketAddr,
+    num::NonZeroU32,
+    sync::{Arc, Mutex},
+};
 use tokio::{net::TcpListener, sync::Notify, task::JoinSet};
+pub use transfer::{Arrival, Chunk, PeerSession, Transfer};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -47,7 +56,8 @@ pub struct Remote {
     pub node: u64,
     pub credentials: Credentials,
     /// The same trusted, strictly increasing installation epoch at both
-    /// ends. Change it before replacing either endpoint or its generation state.
+    /// ends for Network::start. In start_rolling it is the independently
+    /// trusted lower bound on that remote node's launch counter.
     pub epoch: NonZeroU32,
     pub endpoint: Endpoint,
 }
@@ -59,6 +69,10 @@ struct Route {
     bindings: Vec<Binding>,
     transport: streams::Peer,
     lanes: [Channel; 2],
+    catchup: Channel<Arrival>,
+    roster: Option<Roster>,
+    // All public lane access and admission are serialized across promotions.
+    remote_launch: Mutex<u32>,
     wake: Arc<Notify>,
 }
 
@@ -68,6 +82,7 @@ impl Route {
         bindings: &[Binding],
         remote: Remote,
         wake: Arc<Notify>,
+        roster: Option<Roster>,
     ) -> Result<(Arc<Self>, Endpoint)> {
         if !matches!(remote.node, 1..=3) {
             return Err(Error::Identity);
@@ -81,13 +96,28 @@ impl Route {
             return Err(Error::Identity);
         }
         let groups: Vec<_> = bindings.iter().map(|b| wire::group(b.group)).collect();
-        let transport = streams::Peer::new(link, &groups, remote.credentials)?;
+        let mut bindings = bindings.to_vec();
+        let (transport, epoch) = if let Some(r) = roster {
+            bindings.sort_by_key(|b| wire::group(b.group));
+            (
+                streams::Peer::new_rolling(link, &groups, remote.credentials)?,
+                r.launch.get(),
+            )
+        } else {
+            (
+                streams::Peer::new(link, &groups, remote.credentials)?,
+                remote.epoch.get(),
+            )
+        };
         Ok((
             Arc::new(Self {
                 identity,
                 remote: remote.node,
-                epoch: remote.epoch.get(),
-                bindings: bindings.to_vec(),
+                epoch,
+                bindings,
+                roster,
+                remote_launch: Mutex::new(remote.epoch.get()),
+                catchup: Default::default(),
                 transport,
                 lanes: Default::default(),
                 wake,
@@ -100,7 +130,7 @@ impl Route {
         match lane {
             Lane::Control => Ok(&self.lanes[0]),
             Lane::Replication => Ok(&self.lanes[1]),
-            // This log format has no snapshots or catch-up blocks yet.
+            // The catch-up mailbox cannot carry ordinary packets.
             Lane::CatchUp => Err(Error::Protocol),
         }
     }
@@ -111,6 +141,7 @@ impl Route {
 pub struct Network {
     routes: [Arc<Route>; 2],
     cursor: usize,
+    transfer_cursor: usize,
     _tasks: JoinSet<()>,
 }
 
@@ -118,6 +149,27 @@ impl Network {
     /// Start on a live Tokio runtime with I/O and timers. Establishment is
     /// asynchronous. Each remote certificate must identify only one voter.
     pub fn start(identity: Identity, bindings: &[Binding], peers: [Remote; 2]) -> Result<Self> {
+        Self::launch(identity, bindings, peers, None)
+    }
+
+    /// Opt into the v2 profile on all participants. The allocator must
+    /// fence prior processes and issue a new local launch on each restart.
+    pub fn start_rolling(
+        identity: Identity,
+        bindings: &[Binding],
+        peers: [Remote; 2],
+        roster: Roster,
+    ) -> Result<Self> {
+        roster.validate(identity)?;
+        Self::launch(identity, bindings, peers, Some(roster))
+    }
+
+    fn launch(
+        identity: Identity,
+        bindings: &[Binding],
+        peers: [Remote; 2],
+        roster: Option<Roster>,
+    ) -> Result<Self> {
         tokio::runtime::Handle::try_current().map_err(|_| Error::Runtime)?;
         let [a, b] = peers;
         if !matches!(identity.node.get(), 1..=3)
@@ -131,14 +183,15 @@ impl Network {
         }
         let wake = Arc::new(Notify::new());
         // Complete all validation before launching any socket tasks.
-        let (first, left) = Route::build(identity, bindings, a, wake.clone())?;
-        let (second, right) = Route::build(identity, bindings, b, wake)?;
+        let (first, left) = Route::build(identity, bindings, a, wake.clone(), roster)?;
+        let (second, right) = Route::build(identity, bindings, b, wake, roster)?;
         let mut tasks = JoinSet::new();
         io::spawn(&mut tasks, &first, left);
         io::spawn(&mut tasks, &second, right);
         Ok(Self {
             routes: [first, second],
             cursor: 0,
+            transfer_cursor: 0,
             _tasks: tasks,
         })
     }
@@ -154,7 +207,9 @@ impl Network {
     /// No network waits. On disconnection or pressure, report loss to the
     /// driver and let Raft regenerate messages under its current term.
     pub fn try_send(&self, envelope: &Envelope) -> Result<()> {
-        self.route(envelope.packet.message.to)?.send(envelope)
+        let route = self.route(envelope.packet.message.to)?;
+        let _guard = route.remote_launch.lock().unwrap();
+        route.send(envelope)
     }
 
     /// The source is derived from the mTLS binding. Deliver immediately to
@@ -164,6 +219,7 @@ impl Network {
             let position = self.cursor;
             self.cursor = (position + 1) % 4;
             let route = &self.routes[position / 2];
+            let _guard = route.remote_launch.lock().unwrap();
             if let Some(packet) = route.lanes[position % 2].pop() {
                 return Some((route.remote, packet));
             }
@@ -177,23 +233,33 @@ impl Network {
         self.routes[0].wake.clone()
     }
 
-    /// Discard both current sessions and queued inbound packets for a peer.
+    /// Discard all current sessions and queued inbound packets for a peer.
     /// Dialers reconnect automatically. This is not an authority fence.
     pub fn reset(&self, peer: u64) -> Result<()> {
-        for channel in &self.route(peer)?.lanes {
-            channel.reset();
-        }
+        let route = self.route(peer)?;
+        let _guard = route.remote_launch.lock().unwrap();
+        route.retire();
         Ok(())
     }
 
     /// Diagnostic only. Presence cannot prove liveness or grant a read lease.
     pub fn generation(&self, peer: u64, lane: Lane) -> Option<u64> {
-        self.route(peer).ok()?.channel(lane).ok()?.generation()
+        let route = self.route(peer).ok()?;
+        let _guard = route.remote_launch.lock().unwrap();
+        match lane {
+            Lane::CatchUp => route.catchup.generation(),
+            Lane::Control | Lane::Replication => route.lanes[lane as usize - 1].generation(),
+        }
     }
 
     /// Cumulative inbound admission drops, including discarded queues on
     /// session close. No counter is a delivery or loss oracle for the wire.
     pub fn dropped(&self, peer: u64, lane: Lane) -> Option<u64> {
-        Some(self.route(peer).ok()?.channel(lane).ok()?.dropped())
+        let route = self.route(peer).ok()?;
+        let _guard = route.remote_launch.lock().unwrap();
+        match lane {
+            Lane::CatchUp => route.roster.map(|_| route.catchup.dropped()),
+            Lane::Control | Lane::Replication => Some(route.lanes[lane as usize - 1].dropped()),
+        }
     }
 }

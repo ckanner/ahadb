@@ -103,15 +103,17 @@ fn peers() -> [Remote; 2] {
 async fn routes() -> (Network, Arc<Route>) {
     let (a, b) = keys(1, 2);
     let wake = Arc::new(Notify::new());
-    let (left, _) = Route::build(identity(1), &[A, B], dial(2, a), wake.clone()).unwrap();
-    let (other, _) = Route::build(identity(1), &[A, B], dial(3, keys(1, 3).0), wake).unwrap();
+    let (left, _) = Route::build(identity(1), &[A, B], dial(2, a), wake.clone(), None).unwrap();
+    let (other, _) = Route::build(identity(1), &[A, B], dial(3, keys(1, 3).0), wake, None).unwrap();
     let mut server = dial(1, b);
     server.endpoint = Endpoint::Listen(bind().await);
-    let (right, _) = Route::build(identity(2), &[B, A], server, Arc::new(Notify::new())).unwrap();
+    let (right, _) =
+        Route::build(identity(2), &[B, A], server, Arc::new(Notify::new()), None).unwrap();
     (
         Network {
             routes: [left, other],
             cursor: 0,
+            transfer_cursor: 0,
             _tasks: JoinSet::new(),
         },
         right,
@@ -542,10 +544,499 @@ async fn frame_already_on_the_wire_cannot_cross_local_retirement() {
         .unwrap();
     network.reset(2).unwrap();
     assert_eq!(
-        timeout(SHORT, left.receive(lease, ours.receiver))
-            .await
-            .unwrap(),
+        timeout(
+            SHORT,
+            left.receive(startup::Destination::Packet(lease), ours.receiver)
+        )
+        .await
+        .unwrap(),
         Err(streams::Error::Stale.into())
     );
     assert!(network.try_recv().is_none());
+}
+
+use ahadb_consensus as raft;
+use startup::Destination;
+
+fn roster(launch: u32) -> Roster {
+    Roster {
+        members: [1, 2, 3].map(identity),
+        launch: NonZeroU32::new(launch).unwrap(),
+    }
+}
+async fn rolling_pair() -> (Network, Network) {
+    let (a, b) = keys(1, 2);
+    let mut server = dial(1, b);
+    server.endpoint = Endpoint::Listen(bind().await);
+    let pair = |n, bindings: &[Binding], r| {
+        let wake = Arc::new(Notify::new());
+        let current = Some(roster(3));
+        let (local, _) = Route::build(identity(n), bindings, r, wake.clone(), current).unwrap();
+        let (other, _) =
+            Route::build(identity(n), bindings, dial(3, keys(n, 3).0), wake, current).unwrap();
+        Network {
+            routes: [local, other],
+            cursor: 0,
+            transfer_cursor: 0,
+            _tasks: JoinSet::new(),
+        }
+    };
+    (pair(1, &[A, B], dial(2, a)), pair(2, &[B, A], server))
+}
+
+#[tokio::test]
+async fn new_profile_requires_exact_assignment_and_rejects_bad_startup_frames() {
+    let active = Network::start_rolling(identity(1), &[A], peers(), roster(4)).unwrap();
+    assert_eq!(active.remote_launch(2), Some(3));
+    assert_eq!(active.dropped(2, Lane::CatchUp), Some(0));
+    assert_eq!(active.generation(2, Lane::CatchUp), None);
+    assert_eq!(
+        active.try_send_proof(2, claim(1)).unwrap_err(),
+        Error::Stream(streams::Error::Closed)
+    );
+    for bad in 0..3 {
+        let mut r = roster(4);
+        match bad {
+            0 => r.members[1].deployment = id(400),
+            1 => r.members.swap(1, 2),
+            _ => r.members[0].volume_incarnation = id(400),
+        }
+        assert!(matches!(
+            Network::start_rolling(identity(1), &[A], peers(), r),
+            Err(Error::Identity)
+        ));
+    }
+    let (legacy, _) = routes().await;
+    assert_eq!(legacy.remote_launch(2), None);
+    assert_eq!(legacy.dropped(2, Lane::CatchUp), None);
+    for (g, bytes) in [
+        (A, b"bad".as_slice()),
+        (A, b"bad frame"),
+        (B, b"wrong group"),
+    ] {
+        let (left, right) = rolling_pair().await;
+        let (mut client, mut server) =
+            sessions(&left.routes[0], &right.routes[0], Lane::Control, FIRST).await;
+        server.sender.try_send(wire::group(g.group), bytes).unwrap();
+        assert!(left.routes[0].negotiate(&mut client).await.is_err());
+    }
+
+    let (left, right) = rolling_pair().await;
+    let (mut client, mut server) = sessions(
+        &left.routes[0],
+        &right.routes[0],
+        Lane::Control,
+        FIRST + HIGH,
+    )
+    .await;
+    let (a, b) = tokio::join!(
+        left.routes[0].negotiate(&mut client),
+        right.routes[0].negotiate(&mut server)
+    );
+    assert_eq!((a, b), (Err(Error::Identity), Err(Error::Identity)));
+}
+
+fn claim(n: u128) -> raft::Proof {
+    let voter = identity(n);
+    raft::Proof::authenticated(
+        voter,
+        raft::Statement {
+            identity: voter,
+            group: A.group,
+            index: 61,
+            term: 5,
+            digest: [32; 32],
+            state: [33; 32],
+        },
+    )
+    .unwrap()
+}
+
+fn ticket() -> raft::Ticket {
+    raft::Ticket {
+        leader: identity(1),
+        target: identity(2),
+        group: A.group,
+        boot: id(1 << 100),
+        sequence: 1,
+        term: 7,
+        index: 61,
+        cut_term: 5,
+        digest: [32; 32],
+        state: [33; 32],
+        length: 3,
+    }
+}
+
+fn receipt(t: raft::Ticket) -> raft::Receipt {
+    raft::Receipt::authenticated(
+        t.target,
+        t,
+        raft::Progress {
+            term: t.term,
+            vote: 1,
+            commit: t.index,
+            last_index: t.index,
+            last_term: t.cut_term,
+            digest: t.digest,
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn exact_wire_lengths_and_authenticated_direction_for_all_transfer_types() {
+    use codec::Outbound;
+    let (left, right) = rolling_pair().await;
+    let a = PeerSession::admitted(&left.routes[0], 3, FIRST).unwrap();
+    let b = PeerSession::admitted(&right.routes[0], 3, FIRST).unwrap();
+    let t = ticket();
+    let fragment = raft::Fragment {
+        ticket: t,
+        offset: 0,
+        bytes: b"abc",
+        checksum: [4; 32],
+    };
+    for (sender, recipient, item) in [
+        (a, b, Outbound::Offer(t)),
+        (a, b, Outbound::Proof(claim(1))),
+        (b, a, Outbound::Pull(t, 0)),
+        (a, b, Outbound::Chunk(fragment)),
+        (b, a, Outbound::Receipt(receipt(t))),
+    ] {
+        let (group, mut raw) = item.encode(sender).unwrap();
+        assert_eq!(group, A.group);
+        for n in 0..raw.len() {
+            assert!(
+                codec::decode(recipient, A, &raw[..n]).is_err(),
+                "tag {}, n {n}",
+                raw[0]
+            );
+        }
+        codec::decode(recipient, A, &raw).unwrap();
+        if matches!(raw[0], 3 | 4) {
+            let mut bad = raw.clone();
+            bad[120] = 1;
+            assert!(codec::decode(recipient, A, &bad).is_err());
+        }
+        raw.push(0);
+        assert!(codec::decode(recipient, A, &raw).is_err());
+    }
+    assert!(codec::decode(a, A, &[200]).is_err());
+    assert!(Outbound::Proof(claim(2)).encode(a).is_err());
+    assert!(Outbound::Offer(t).encode(b).is_err());
+    assert!(Outbound::Pull(t, 3).encode(b).is_err());
+    assert!(Outbound::Pull(t, 1).encode(b).is_err());
+    let (_, mut bytes) = Outbound::Offer(t).encode(a).unwrap();
+    bytes[1..17].fill(0);
+    assert!(codec::decode(b, A, &bytes).is_err());
+    for invalid in [
+        raft::Ticket { sequence: 0, ..t },
+        raft::Ticket { index: 0, ..t },
+        raft::Ticket { cut_term: 0, ..t },
+        raft::Ticket { term: 1, ..t },
+        raft::Ticket {
+            length: raft::MAX_SNAPSHOT_BYTES as u32 + 1,
+            ..t
+        },
+    ] {
+        let (_, body) = Outbound::Offer(invalid).encode(a).unwrap();
+        assert!(codec::decode(b, A, &body).is_err());
+    }
+    let (_, mut claim_bytes) = Outbound::Proof(claim(1)).encode(a).unwrap();
+    claim_bytes[1..9].fill(0);
+    assert!(codec::decode(b, A, &claim_bytes).is_err());
+    let (_, mut ack) = Outbound::Receipt(receipt(t)).encode(b).unwrap();
+    *ack.last_mut().unwrap() ^= 1;
+    assert!(codec::decode(a, A, &ack).is_err());
+}
+
+#[tokio::test]
+async fn higher_launch_retires_all_lanes_and_invalidates_predecoded_packets() {
+    let (mut left, right) = rolling_pair().await;
+    let (ours, _) = sessions(&left.routes[0], &right.routes[0], Lane::Replication, FIRST).await;
+    let (ours2, _) = sessions(&left.routes[0], &right.routes[0], Lane::CatchUp, FIRST).await;
+    let (fresh, _) = sessions(&left.routes[0], &right.routes[0], Lane::Control, FIRST).await;
+    let route = left.routes[0].clone();
+    let (Destination::Packet(data), _stop) = route
+        .admit(3, Lane::Replication, FIRST, ours.sender)
+        .unwrap()
+    else {
+        panic!()
+    };
+    let (Destination::CatchUp(catchup, key), _stop2) =
+        route.admit(3, Lane::CatchUp, FIRST, ours2.sender).unwrap()
+    else {
+        panic!()
+    };
+    let deliver_data = || {
+        data.push(
+            Lane::Replication,
+            0,
+            20,
+            packet(2, 1, A, MsgAppend),
+            &route.wake,
+        )
+    };
+    let deliver_proof = || {
+        catchup.push(
+            Lane::CatchUp,
+            0,
+            81,
+            Arrival {
+                session: key,
+                event: Transfer::Proof(claim(2)),
+            },
+            &route.wake,
+        )
+    };
+    deliver_data().unwrap();
+    deliver_proof().unwrap();
+    assert_eq!(left.generation(2, Lane::CatchUp), Some(FIRST));
+    assert!(left.transfer_active(key));
+    let (_new, _stop3) = route.admit(4, Lane::Control, FIRST, fresh.sender).unwrap();
+    assert_eq!(left.remote_launch(2), Some(4));
+    assert!(left.try_recv().is_none() && left.try_recv_transfer().is_none());
+    assert_eq!(left.dropped(2, Lane::Replication), Some(1));
+    assert_eq!(left.dropped(2, Lane::CatchUp), Some(1));
+    assert!(deliver_data().is_err());
+    assert!(deliver_proof().is_err());
+    assert!(!left.transfer_active(key));
+    let (other, another) = rolling_pair().await;
+    let (old, _) = sessions(
+        &other.routes[0],
+        &another.routes[0],
+        Lane::CatchUp,
+        FIRST + 1,
+    )
+    .await;
+    assert!(matches!(
+        route.admit(3, Lane::CatchUp, FIRST + 1, old.sender),
+        Err(Error::Stream(streams::Error::Stale))
+    ));
+    let (next_left, next_right) = rolling_pair().await;
+    let (next, _) = sessions(
+        &next_left.routes[0],
+        &next_right.routes[0],
+        Lane::CatchUp,
+        FIRST + 2,
+    )
+    .await;
+    let (_lease, _stop4) = route
+        .admit(4, Lane::CatchUp, FIRST + 2, next.sender)
+        .unwrap();
+    assert_eq!(
+        left.try_send_receipt(key, receipt(ticket())),
+        Err(Error::Stream(streams::Error::Stale))
+    );
+    assert!(!left.transfer_active(key));
+}
+
+struct Image;
+
+impl raft::Machine for Image {
+    fn apply(&mut self, _: Group, _: &raft::Entry) -> raft::Result<()> {
+        Ok(())
+    }
+    fn snapshot(&self, _: Group, index: u64) -> raft::Result<Vec<u8>> {
+        Ok(vec![index as u8; raft::CHUNK_BYTES * 5 + 19])
+    }
+}
+
+// Build an actual certified sender. No test-only constructor exposes
+// unverified snapshot bytes or allows installing arbitrary packet data.
+fn snapshot() -> raft::Sender {
+    use raft::Event::*;
+    let dir = tempfile::tempdir().unwrap();
+    let group = A.group;
+    let mut hosts = [1, 2, 3].map(|n| {
+        raft::Host::create(
+            &dir.path().join(n.to_string()),
+            identity(n),
+            &[group],
+            id(n),
+            Image,
+        )
+        .unwrap()
+    });
+    let run = |hosts: &mut [raft::Host<Image>; 3], event, offline: bool| {
+        let mut queue: std::collections::VecDeque<_> =
+            hosts[0].drive(group, event).unwrap().packets.into();
+        let mut steps = 0;
+        while let Some(packet) = queue.pop_front() {
+            steps += 1;
+            assert!(steps < 200);
+            let msg = &packet.message;
+            if offline && msg.to == 2 {
+                continue;
+            }
+            let out = hosts[msg.to as usize - 1]
+                .drive(
+                    group,
+                    Receive {
+                        from: msg.from,
+                        packet: Box::new(packet),
+                    },
+                )
+                .unwrap();
+            queue.extend(out.packets);
+        }
+    };
+    run(&mut hosts, Campaign, true);
+    run(&mut hosts, Propose(b"committed".to_vec()), true);
+    run(&mut hosts, Tick, true);
+    let proofs = [0, 2].map(|i| hosts[i].prove(group).unwrap());
+    let votes = raft::Certificate::new(roster(3).members, &proofs).unwrap();
+    hosts[0].compact_certified(group, &votes).unwrap();
+    for _ in 0..10 {
+        run(&mut hosts, Tick, false);
+        if let Some(request) = hosts[0].snapshot_requests(group).unwrap().pop() {
+            assert_eq!(request.target, 2);
+            return hosts[0].open_snapshot(request, &votes).unwrap();
+        }
+    }
+    panic!("no snapshot requested");
+}
+
+async fn arrival(network: &mut Network) -> Arrival {
+    loop {
+        if let Some(item) = network.try_recv_transfer() {
+            return item;
+        }
+        network.notifier().notified().await;
+    }
+}
+
+#[tokio::test]
+async fn verified_proof_private_offer_pull_chunks_and_receipt_share_one_generation() {
+    let sender = snapshot();
+    let ticket = sender.ticket();
+    let (mut left, mut right) = rolling_pair().await;
+    let (l, r) = (left.routes[0].clone(), right.routes[0].clone());
+    let (s, t) = sessions(&l, &r, Lane::CatchUp, FIRST).await;
+    let (x,y,())=timeout(SHORT,async {
+        tokio::join!(l.serve(Some(s)),r.serve(Some(t)),async {
+            while right.generation(1,Lane::CatchUp).is_none() || left.generation(2,Lane::CatchUp).is_none(){
+                tokio::task::yield_now().await;
+            }
+            left.try_send_proof(2,claim(1)).unwrap();
+            let a=arrival(&mut right).await;
+            let reverse=a.session;
+            assert_eq!(reverse.launch(),3);
+            assert_eq!(reverse.source(),identity(1));
+            assert_eq!(reverse.generation(),FIRST);
+            assert!(matches!(a.event,Transfer::Proof(p) if p==claim(1)));
+            assert!(left.try_send_proof(2,claim(2)).is_err());
+            let session=left.try_send_snapshot(&sender).unwrap();
+            assert_eq!(right.try_send_snapshot(&sender),Err(Error::Identity));
+            assert_eq!(right.try_send_fragment(session,&sender,ticket,0),Err(Error::Identity));
+            assert_eq!(left.try_pull(reverse,ticket,0),Err(Error::Identity));
+            assert_eq!(left.try_send_receipt(reverse,receipt(ticket)),Err(Error::Identity));
+            let mut s=claim(1).statement(); s.group.group=id(101);
+            let foreign=raft::Proof::authenticated(identity(1),s).unwrap();
+            assert_eq!(left.try_send_proof(2,foreign),Err(Error::Identity));
+            assert!(left.transfer_active(session));
+            let offered=arrival(&mut right).await;
+            assert!(matches!(offered.event,Transfer::Offer(t) if t==ticket));
+            assert_eq!(offered.session,reverse);
+            for wrong in [1,ticket.length] {
+                assert!(right.try_pull(reverse,ticket,wrong).is_err());
+                assert!(left.try_send_fragment(session,&sender,ticket,wrong).is_err());
+            }
+            let other=raft::Ticket{sequence:ticket.sequence+1,..ticket};
+            assert_eq!(left.try_send_fragment(session,&sender,other,0),Err(Error::Identity));
+            for expected in sender.fragments(){
+                right.try_pull(reverse,ticket,expected.offset).unwrap();
+                let a=arrival(&mut left).await;
+                assert_eq!(a.session,session);
+                let Transfer::Pull{ticket:t,offset}=a.event else {panic!()};
+                assert_eq!(t,ticket);
+                left.try_send_fragment(session,&sender,t,offset).unwrap();
+                let b=arrival(&mut right).await;
+                assert_eq!(b.session,reverse);
+                let Transfer::Chunk(chunk)=b.event else {panic!()};
+                let got=chunk.fragment();
+                assert_eq!((got.offset,got.ticket,got.bytes,got.checksum),(expected.offset,ticket,expected.bytes,expected.checksum));
+            }
+            right.try_send_receipt(reverse,receipt(ticket)).unwrap();
+            let ack=arrival(&mut left).await;
+            assert_eq!(ack.session,session);
+            assert!(matches!(ack.event,Transfer::Receipt(r) if r.statement()==receipt(ticket).statement()));
+            assert!(left.try_recv().is_none()&&right.try_recv().is_none());
+            for _ in 0..Lane::CatchUp.queue_slots(){left.try_send_proof(2,claim(1)).unwrap();}
+            assert_eq!(left.try_send_proof(2,claim(1)),Err(Error::Stream(streams::Error::Full)));
+            left.reset(2).unwrap();
+            assert!(!left.transfer_active(session));
+        })
+    }).await.unwrap();
+    assert!(x && y);
+}
+
+#[tokio::test]
+async fn startup_eof_stale_lease_and_foreign_groups_discard_catchup_frames() {
+    let (left, right) = rolling_pair().await;
+    let l = &left.routes[0];
+    let r = &right.routes[0];
+    assert_eq!(left.remote_launch(1), None);
+    assert_eq!(left.try_send_proof(5, claim(1)), Err(Error::Identity));
+    assert!(l.channel(Lane::CatchUp).is_err());
+    assert!(Network::start_rolling(identity(1), &[], peers(), roster(3)).is_err());
+    let foreign = Binding {
+        group: Group {
+            group: id(900),
+            ..A.group
+        },
+        ..A
+    };
+    let (different, _) = Route::build(
+        identity(1),
+        &[foreign],
+        dial(2, keys(1, 2).0),
+        Arc::new(Notify::new()),
+        Some(roster(3)),
+    )
+    .unwrap();
+    let (mut a, _b) = sessions(l, r, Lane::Control, FIRST).await;
+    assert_eq!(
+        different.negotiate(&mut a).await,
+        Err(Error::Stream(streams::Error::Identity))
+    );
+
+    let (mut a, mut b) = sessions(l, r, Lane::Replication, FIRST).await;
+    let (eof, ()) = timeout(SHORT, async {
+        tokio::join!(l.negotiate(&mut a), async {
+            b.receiver.recv().await.unwrap();
+            drop(b);
+        })
+    })
+    .await
+    .unwrap();
+    assert!(matches!(eof, Err(Error::Stream(_))));
+    for failure in 0..3 {
+        let (left, right) = rolling_pair().await;
+        let (l, r) = (&left.routes[0], &right.routes[0]);
+        let (a, mut b) = sessions(l, r, Lane::CatchUp, FIRST).await;
+        let (lease, _stop) = l.admit(3, Lane::CatchUp, FIRST, a.sender).unwrap();
+        let key = PeerSession::admitted(r, 3, FIRST).unwrap();
+        let (_, mut bytes) = codec::Outbound::Proof(claim(2)).encode(key).unwrap();
+        let (receiver, reason) = match failure {
+            0 => (different.as_ref(), Error::Identity),
+            1 => {
+                bytes.truncate(3);
+                (l.as_ref(), Error::Protocol)
+            }
+            _ => {
+                left.reset(2).unwrap();
+                (l.as_ref(), Error::Stream(streams::Error::Stale))
+            }
+        };
+        b.sender.try_send(wire::group(A.group), &bytes).unwrap();
+        assert_eq!(
+            timeout(SHORT, receiver.receive(lease, a.receiver))
+                .await
+                .unwrap(),
+            Err(reason)
+        );
+        assert!(left.routes[0].catchup.pop().is_none());
+    }
 }

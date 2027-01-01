@@ -585,3 +585,42 @@ async fn client_checks_the_server_greeting_and_fences_invalid_responses() {
         peer.abort();
     }
 }
+
+#[tokio::test]
+async fn rolling_and_legacy_cannot_share_one_authenticated_lane() {
+    for rolling_dialer in [false, true] {
+        let (l, r) = keys();
+        let one = if rolling_dialer {
+            Peer::new_rolling(LEFT, &[A], l)
+        } else {
+            Peer::new(LEFT, &[A], l)
+        }
+        .unwrap();
+        let two = if rolling_dialer {
+            Peer::new(RIGHT, &[A], r)
+        } else {
+            Peer::new_rolling(RIGHT, &[A], r)
+        }
+        .unwrap();
+        let (a, b) = tokio::io::duplex(8192);
+        let (x, y) = tokio::join!(one.connect(a, Lane::Replication, 7), two.accept(b));
+        assert!(x.is_err() && y.is_err());
+        assert_eq!(two.occupancy(Lane::Replication).0, 0);
+    }
+    let (l, r) = keys();
+    let one = Peer::new_rolling(LEFT, &[A], l).unwrap();
+    let two = Peer::new_rolling(RIGHT, &[A], r).unwrap();
+    let (a, b) = tokio::io::duplex(8192);
+    let (x, y) = tokio::join!(one.connect(a, Lane::CatchUp, 9), two.accept(b));
+    let (mut sender, mut reader) = (x.unwrap(), y.unwrap());
+    sender.sender.try_send(A, b"hello").unwrap();
+    assert_eq!(reader.receiver.recv().await.unwrap().payload(), b"hello");
+}
+
+#[test]
+fn rolling_requires_a_real_binding_before_using_credentials() {
+    assert!(matches!(
+        Peer::new_rolling(LEFT, &[], keys().0),
+        Err(Error::Identity)
+    ));
+}
