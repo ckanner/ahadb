@@ -1016,3 +1016,194 @@ fn disabled_tenants_retain_their_slot_and_overflow_closes_service() {
     assert_eq!(cat.pending_barriers(id(2)), Err(History));
     assert_eq!(cat.pending_barriers(id(3)), Err(History));
 }
+fn start_mount(people: &std::collections::BTreeMap<Id, (NonZeroU64, Rights)>) -> Mount<'_> {
+    Mount {
+        plan: Plan {
+            weight: units(1),
+            scopes: 2.try_into().unwrap(),
+            subjects_per_scope: 2.try_into().unwrap(),
+        },
+        creation: id(19),
+        authority: Authority {
+            owner: id(1),
+            acl_version: 1,
+            ..authority(3, 4)
+        },
+        subjects: people,
+    }
+}
+
+#[test]
+fn invalid_fixed_deployments_cannot_publish_a_partial_view() {
+    let people = std::collections::BTreeMap::from([(id(10), (nz(1), RIGHTS))]);
+    let empty = std::collections::BTreeMap::new();
+    let many = std::collections::BTreeMap::from([
+        (id(10), (nz(1), RIGHTS)),
+        (id(11), (nz(1), RIGHTS)),
+        (id(12), (nz(1), RIGHTS)),
+    ]);
+    let m = start_mount(&people);
+    let a = m.authority;
+    let mut second = m;
+    second.creation = id(21);
+    second.authority.group = id(8);
+    let mut mismatch = second;
+    mismatch.plan.weight = units(2);
+    let check = |mounts: &[Mount<'_>]| Catalog::fixed(id(1), id(1), limits(), mounts);
+    assert!(check(&[]).is_err());
+    assert!(Catalog::fixed(id(1), id(4), limits(), &[m]).is_err());
+    assert!(Catalog::fixed(id(2), id(1), limits(), &[m]).is_err());
+    assert!(check(&[m, m]).is_err());
+    assert!(check(&[m, second]).is_err());
+    second.authority.scope.branch = id(9);
+    mismatch.authority.scope.branch = id(10);
+    assert!(check(&[m, mismatch]).is_err());
+    check(&[m, second]).unwrap();
+    for bad in [
+        Mount {
+            subjects: &empty,
+            ..m
+        },
+        Mount {
+            subjects: &many,
+            authority: Authority {
+                acl_version: 3,
+                ..a
+            },
+            ..m
+        },
+        Mount {
+            authority: Authority {
+                acl_version: 2,
+                ..a
+            },
+            ..m
+        },
+        Mount {
+            authority: Authority {
+                policy_epoch: 0,
+                ..a
+            },
+            ..m
+        },
+        Mount {
+            authority: Authority { owner: id(9), ..a },
+            ..m
+        },
+        Mount {
+            authority: Authority {
+                owner_epoch: 0,
+                ..a
+            },
+            ..m
+        },
+    ] {
+        assert!(check(&[bad]).is_err());
+    }
+    let mut broken = limits();
+    broken.tenants = 1.try_into().unwrap();
+    second.authority.scope.tenant = id(10);
+    assert!(matches!(
+        Catalog::fixed(id(1), id(1), broken, &[m, second]),
+        Err(Full)
+    ));
+    let mut broken = limits();
+    broken.query.running = cap(2, 1, 1);
+    broken.query.outstanding = cap(1, 1, 1);
+    assert!(matches!(
+        Catalog::fixed(id(1), id(1), broken, &[m]),
+        Err(Invalid)
+    ));
+}
+
+#[tokio::test]
+async fn only_local_active_views_admit_and_each_handoff_invalidates_prior_work() {
+    let people = std::collections::BTreeMap::from([(id(10), (nz(1), RIGHTS))]);
+    let m = start_mount(&people);
+    let a = m.authority;
+    let cat = Catalog::fixed(id(1), id(2), limits(), &[m]).unwrap();
+    let permit = || cat.authorize(credential(a, 10), a.scope, Write, deadline());
+    assert!(matches!(permit(), Err(Stale)));
+    assert_eq!(cat.confirm_local(a), Err(Denied));
+    let b = Authority { owner: id(2), ..a };
+    assert_eq!(cat.confirm_local(b), Err(Stale));
+    let mut unknown = b;
+    unknown.scope.database = id(7);
+    assert_eq!(cat.confirm_local(unknown), Err(Stale));
+    unknown.scope.tenant = id(5);
+    assert_eq!(cat.confirm_local(unknown), Err(Denied));
+    let current = Authority {
+        owner_epoch: 2,
+        ..b
+    };
+    for bad in [
+        Authority {
+            acl_version: 2,
+            ..current
+        },
+        Authority {
+            policy_epoch: 2,
+            ..current
+        },
+        Authority {
+            placement_epoch: 2,
+            ..current
+        },
+        Authority {
+            group_incarnation: id(4),
+            ..current
+        },
+        Authority {
+            schema_version: 2,
+            ..current
+        },
+        Authority {
+            scope: Scope {
+                incarnation: id(9),
+                ..b.scope
+            },
+            ..current
+        },
+    ] {
+        assert_eq!(cat.confirm_local(bad), Err(Stale));
+    }
+    assert!(matches!(permit(), Err(Stale)));
+    cat.confirm_local(current).unwrap();
+    cat.confirm_local(current).unwrap();
+    assert_eq!(cat.observe(nz(1), tenant(5, 1, 1)), Err(History));
+    let previous = permit().unwrap();
+    let work = permit()
+        .unwrap()
+        .admit(a.scope, request(10), Write, units(1))
+        .await
+        .unwrap();
+    assert_eq!(work.current(), Ok(current));
+    assert_eq!(
+        cat.confirm_local(Authority {
+            owner_epoch: 3,
+            ..current
+        }),
+        Err(Stale)
+    );
+    let latest = Authority {
+        owner_epoch: 4,
+        ..current
+    };
+    cat.confirm_local(latest).unwrap();
+    assert_eq!(work.current(), Err(Stale));
+    assert_eq!(previous.current(), Err(Stale));
+    assert_eq!(cat.confirm_local(current), Err(Stale));
+    assert_eq!(permit().unwrap().current(), Ok(latest));
+    cat.invalidate();
+    assert_eq!(cat.confirm_local(latest), Err(History));
+    assert_eq!(
+        Catalog::new(id(1), 0, limits())
+            .unwrap()
+            .confirm_local(current),
+        Err(Denied)
+    );
+    let local = Catalog::fixed(id(1), id(1), limits(), &[m]).unwrap();
+    local.confirm_local(a).unwrap();
+    local.require(1);
+    assert_eq!(local.confirm_local(a), Err(History));
+}

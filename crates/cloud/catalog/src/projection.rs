@@ -276,6 +276,7 @@ impl Tenant {
 }
 
 pub(crate) struct View {
+    local: Option<Id>,
     deployment: Id,
     revision: u64,
     required: u64,
@@ -290,6 +291,7 @@ impl View {
         Self {
             deployment,
             revision: 0,
+            local: None,
             required,
             previous: None,
             invalidated: false,
@@ -307,6 +309,9 @@ impl View {
     }
 
     pub(crate) fn observe(&mut self, index: NonZeroU64, fact: Fact) -> Result<(), Reject> {
+        if self.local.is_some() {
+            return Err(Reject::History);
+        }
         let index = index.get();
         self.require(index);
         if self.invalidated {
@@ -455,5 +460,102 @@ impl View {
             return Err(Reject::Denied);
         }
         Ok((row.authority, tenant.plan.weight))
+    }
+}
+
+/// A trusted fixed installation, including the rights of every live subject.
+/// The installer must authenticate this structure and the SQL installation
+/// together. Feed-based catalogs and fixed installations are disjoint.
+#[derive(Clone, Copy)]
+pub struct Mount<'a> {
+    pub authority: Authority,
+    pub creation: Id,
+    pub plan: Plan,
+    pub subjects: &'a BTreeMap<Id, (NonZeroU64, Rights)>,
+}
+
+impl View {
+    pub(crate) fn install(&mut self, local: Id, mounts: &[Mount<'_>]) -> Result<(), Reject> {
+        if !matches!(local.get(), 1..=3) || mounts.is_empty() {
+            return Err(Reject::Invalid);
+        }
+        let mut groups = BTreeSet::new();
+        for &Mount {
+            authority,
+            creation,
+            plan,
+            subjects,
+        } in mounts
+        {
+            let group = Group {
+                id: authority.group,
+                incarnation: authority.group_incarnation,
+            };
+            if !groups.insert(group)
+                || !matches!(authority.owner.get(), 1..=3)
+                || subjects.is_empty()
+                || subjects.len() > usize::from(plan.subjects_per_scope.get())
+                || authority.acl_version != subjects.len() as u64
+            {
+                return Err(Reject::Invalid);
+            }
+            let tenant = authority.scope.tenant;
+            let policy = NonZeroU64::new(authority.policy_epoch).ok_or(Reject::Invalid)?;
+            match self.tenants.get(&tenant) {
+                Some(t) if t.plan != plan => return Err(Reject::Invalid),
+                Some(_) => {}
+                None => self.apply(Fact::Tenant {
+                    tenant,
+                    policy,
+                    plan,
+                })?,
+            }
+            let t = self.active_tenant(authority.scope)?;
+            t.reserve(authority, creation)?;
+            let key = (authority.scope.database, authority.scope.branch);
+            let row = t.rows.get_mut(&key).expect("just reserved");
+            row.members = subjects
+                .iter()
+                .map(|(&id, &grant)| (id, Some(grant)))
+                .collect();
+            // No admission before the first approved view from the local replica.
+            row.phase = Phase::Inactive;
+        }
+        self.local = Some(local);
+        Ok(())
+    }
+
+    pub(crate) fn confirm(&mut self, approved: Authority) -> Result<(), Reject> {
+        self.ready()?;
+        if self.local != Some(approved.owner) {
+            return Err(Reject::Denied);
+        }
+        let scope = approved.scope;
+        let tenant = self.active_tenant(scope)?;
+        let row = tenant
+            .rows
+            .get_mut(&(scope.database, scope.branch))
+            .ok_or(Reject::Stale)?;
+        let previous = row.authority;
+        // The replica may have been offline during several successful handoffs.
+        // An activated owner cannot change without advancing the epoch, nor
+        // return to the same node after just one fence.
+        let advance = approved
+            .owner_epoch
+            .checked_sub(previous.owner_epoch)
+            .ok_or(Reject::Stale)?;
+        if (advance == 0 && approved.owner != previous.owner)
+            || (advance == 1 && approved.owner == previous.owner)
+            || (Authority {
+                owner: approved.owner,
+                owner_epoch: approved.owner_epoch,
+                ..previous
+            }) != approved
+        {
+            return Err(Reject::Stale);
+        }
+        row.authority = approved;
+        row.phase = Phase::Active;
+        Ok(())
     }
 }
