@@ -1,0 +1,224 @@
+{
+  "commit": "10d765015d3f7d49b2e1a1a0c300c049d792c8f7",
+  "oracle_sha256": "f5b715dfbc2400509438254ce1f394033cb8b6f6a15a810de143f9df3cc3d01e",
+  "profile": "short-v1",
+  "rows": [
+    {
+      "drain_ms": 8000.285,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 144.084972,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "off-1",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 4.386489,
+      "s3_proxy_union_ms": 1053.174,
+      "scheduled_ack_success_p99_ms": 144.641636,
+      "scheduled_start_lag_success_p99_ms": 18.360413,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9999
+    },
+    {
+      "drain_ms": 4914.36,
+      "group_histogram": {
+        "1": 61
+      },
+      "head_publishes": 61,
+      "invoke_to_ack_success_p99_ms": 3164.034916,
+      "outcomes": {
+        "rejected": 67,
+        "success": 61
+      },
+      "phase": "contended",
+      "run": "off-1",
+      "s3_methods": {
+        "GET": 736,
+        "PUT": 366
+      },
+      "s3_proxy_single_p99_ms": 8.445923,
+      "s3_proxy_union_ms": 2461.97,
+      "scheduled_ack_success_p99_ms": 3167.235808,
+      "scheduled_start_lag_success_p99_ms": 20.520197,
+      "submitted": 128,
+      "success": 61,
+      "successful_per_s_until_drained": 12.4126
+    },
+    {
+      "drain_ms": 8122.534,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 371.948675,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "on-1",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 3.961336,
+      "s3_proxy_union_ms": 1013.982,
+      "scheduled_ack_success_p99_ms": 372.533532,
+      "scheduled_start_lag_success_p99_ms": 53.959263,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9397
+    },
+    {
+      "drain_ms": 4811.538,
+      "group_histogram": {
+        "1": 1,
+        "8": 7
+      },
+      "head_publishes": 8,
+      "invoke_to_ack_success_p99_ms": 3343.295702,
+      "outcomes": {
+        "rejected": 71,
+        "success": 57
+      },
+      "phase": "contended",
+      "run": "on-1",
+      "s3_methods": {
+        "GET": 590,
+        "PUT": 293
+      },
+      "s3_proxy_single_p99_ms": 12.021816,
+      "s3_proxy_union_ms": 2069.604,
+      "scheduled_ack_success_p99_ms": 3357.645682,
+      "scheduled_start_lag_success_p99_ms": 118.735834,
+      "submitted": 128,
+      "success": 57,
+      "successful_per_s_until_drained": 11.8465
+    },
+    {
+      "drain_ms": 8000.741,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 224.869264,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "on-2",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 3.404555,
+      "s3_proxy_union_ms": 1163.888,
+      "scheduled_ack_success_p99_ms": 226.041205,
+      "scheduled_start_lag_success_p99_ms": 1.744091,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9996
+    },
+    {
+      "drain_ms": 3623.91,
+      "group_histogram": {
+        "1": 1,
+        "5": 1,
+        "8": 7
+      },
+      "head_publishes": 9,
+      "invoke_to_ack_success_p99_ms": 2295.854865,
+      "outcomes": {
+        "rejected": 66,
+        "success": 62
+      },
+      "phase": "contended",
+      "run": "on-2",
+      "s3_methods": {
+        "GET": 642,
+        "PUT": 319
+      },
+      "s3_proxy_single_p99_ms": 9.311472,
+      "s3_proxy_union_ms": 2135.973,
+      "scheduled_ack_success_p99_ms": 2297.125493,
+      "scheduled_start_lag_success_p99_ms": 19.534341,
+      "submitted": 128,
+      "success": 62,
+      "successful_per_s_until_drained": 17.1086
+    },
+    {
+      "drain_ms": 8000.616,
+      "group_histogram": {
+        "1": 32
+      },
+      "head_publishes": 32,
+      "invoke_to_ack_success_p99_ms": 214.3804,
+      "outcomes": {
+        "success": 32
+      },
+      "phase": "low",
+      "run": "off-2",
+      "s3_methods": {
+        "GET": 388,
+        "PUT": 192
+      },
+      "s3_proxy_single_p99_ms": 4.914406,
+      "s3_proxy_union_ms": 1043.92,
+      "scheduled_ack_success_p99_ms": 215.433406,
+      "scheduled_start_lag_success_p99_ms": 75.531136,
+      "submitted": 32,
+      "success": 32,
+      "successful_per_s_until_drained": 3.9997
+    },
+    {
+      "drain_ms": 4748.656,
+      "group_histogram": {
+        "1": 58
+      },
+      "head_publishes": 58,
+      "invoke_to_ack_success_p99_ms": 3040.480502,
+      "outcomes": {
+        "rejected": 70,
+        "success": 58
+      },
+      "phase": "contended",
+      "run": "off-2",
+      "s3_methods": {
+        "GET": 700,
+        "PUT": 348
+      },
+      "s3_proxy_single_p99_ms": 8.987592,
+      "s3_proxy_union_ms": 2461.278,
+      "scheduled_ack_success_p99_ms": 3040.710983,
+      "scheduled_start_lag_success_p99_ms": 123.210216,
+      "submitted": 128,
+      "success": 58,
+      "successful_per_s_until_drained": 12.214
+    }
+  ],
+  "sources": {
+    "off-1": {
+      "s3.jsonl": "8a8990cd42df6bbf624000f21b289fd5fa364cf83349518b959a813d992432fb",
+      "sdk.jsonl": "98519e7f13b20053a642aad9e9cf676881bda805640649a88f0cc1ab6a4f0095"
+    },
+    "off-2": {
+      "s3.jsonl": "df1796728eef02065dd28c4f758fa1e48c92a06bc941bb88744f9a83fe36f767",
+      "sdk.jsonl": "027b08cb39b1b5eb342d118a131087a6cdfe753854b071e32f7220376352ebbd"
+    },
+    "on-1": {
+      "s3.jsonl": "67dc943ded74944d9d7678e8fbd5db2da708db39dc01a9ab4216567946ba2414",
+      "sdk.jsonl": "0067f0ae3c98ef790335f764253814ff648785278bb8cae67e1ceaaba26a0eaa"
+    },
+    "on-2": {
+      "s3.jsonl": "67fb41879fe310d310f82d4c78c7753cf6bab050424c5ef48b75d3cad2e3911d",
+      "sdk.jsonl": "0a9850209f0648d0dea40b5b6d0f1766bf29cf769e2c61a289ba681df7e84760"
+    }
+  }
+}

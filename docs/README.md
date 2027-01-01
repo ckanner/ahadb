@@ -4,7 +4,11 @@
 
 ## ahadb 设计与实测
 
-- [完整提案](ahadb-v1/README.md)从 Agent 工作区、共享事务和故障保证定义产品与研发里程碑。
+- [首版方案](ahadb-v1/README.md)确定共享跨可用区日志与异步归档。[热库持续写入](ahadb-v1/hot-writes.md)列出对象存储短时故障期间的最低服务、容量和故障验收要求。
+- [从 M0 到 M7 的执行表](ahadb-v1/roadmap.md) · [状态](ahadb-v1/progress.md) · [版本与候选](ahadb-v1/versions.md) · [网络多路复用和持久化 I/O](ahadb-v1/network-io.md) · [Kubernetes 与两云](ahadb-v1/kubernetes.md)。
+- [设计评审与验收顺序](ahadb-v1/review.md)汇总关键反例、剩余工程风险和待测参数。[组件选型](ahadb-v1/components.md)追溯早期 raft-rs 与 RocksDB，核对 TiCSE、TiKV 的固定版本。
+- [执行器和事务](ahadb-v1/transactions.md)配套[Turso 双版本实测](ahadb-v1/snapshot-probe.md)。[共享日志状态机](ahadb-v1/quorum.md)定义批准、读屏障、接管和迁移，[协议模型](ahadb-v1/protocol-models.md)可离线复算。
+- [Agent 服务与租户](ahadb-v1/service.md)定义 API、任务、查证、权限和向量。[存储与分支](ahadb-v1/storage-lifecycle.md)及[运维与容量](ahadb-v1/operations.md)规定归档、清理、备份和双云故障处理。
 - [提交协议与故障矩阵](ahadb-v1/commit-protocol.md)比较对象同步确认和共享多数派日志。[反例](ahadb-v1/failure-model.md)可以离线复算。
 - [本次验证](ahadb-v1/verification.md)记录实际编译、故障测试、初次失败和复核范围。[性能](ahadb-v1/performance.md)列出同机成对样本、待测 SLO 与成本计算方法。
 - [Mesh 迁移](ahadb-v1/mesh.md)和[原型实验](ahadb-v1/evidence.md)给出 PG 差异、并行写证据和未解决的兼容问题。

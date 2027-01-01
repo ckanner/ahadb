@@ -1,0 +1,213 @@
+{
+  "date_utc": "2027-01-01",
+  "experiment": "isolated_legacy_raft_replay",
+  "legacy_commit": "4cd99eb3ce404dfa26a8df2536d881f078c9c809",
+  "tree": "9e640fca0eeac3fee8dd6b613f5e70f3c64f2297",
+  "platform": "macOS 27.0.1 arm64",
+  "rust": "1.90.0",
+  "node": "24.22.1",
+  "openssl": "3.6.3",
+  "cloud": "NOT_RUN",
+  "new_ahadb_quorum_service": "NOT_RUN",
+  "variants": {
+    "early": {
+      "commit": "ad13f3d90780f53aea2488c6a4b76c0d334bf136",
+      "case_counts": {
+        "scap_cell": 78,
+        "scap_raft_driver": 48,
+        "scap_raft_runtime": 49,
+        "scap_raft_store": 21,
+        "scap_raft_transport": 16,
+        "scap_raft_wire": 21,
+        "scap_raft_rocks": 19,
+        "cluster": 8,
+        "network": 8
+      },
+      "case_sha256": "95e4474a214471f15f7b7dbdc172ad171ef31df8dc9f302c7ddf9731fb285636",
+      "binary_set_sha256": "90a4250f3491386836d173687c4a5138fa492e3c658ea595b807ff57c23e5604",
+      "binary_list": [
+        "cluster ecb594473f8b6cb446ae58641c0f181da37e4e49afa9bd5f8e54c6aa4c30588b",
+        "network 0dc166fdc1d41b755df703d3e23caed7a9089396c7240a83d964be8cb8d97423",
+        "scap_cell aad8c99ad7dbec57718c7c3e70b9efd5d772084557d93212c46678b20a62b4dc",
+        "scap_raft_driver bc29e2986a2b7392c7538506d8908a0eb07c8a43d05921abf6da49c035f3dc39",
+        "scap_raft_rocks fd78fe104a839c4bdceb63e5cd2a529974d0708351345e0ce1d17fee9b638f31",
+        "scap_raft_runtime a5a319760fd60d8eab6ed5f175a45a9e73f86095375dc0ec1a9ae21e716b0fb8",
+        "scap_raft_store c9c8cad2cf776f57f99edee8e6cdd56e4ec499ded4bdcbcc21a568ca98e83c96",
+        "scap_raft_transport e7381386d07fc2fa0893b370cbab08af460cd3d773bb8760de51ab4fd8225db5",
+        "scap_raft_wire 89810992c17106163fbec55eda3e562bc4ea45facce7d739c56bb543a5e2a032"
+      ],
+      "lock_sha256": {
+        "Cargo.lock": "01d6440ddf3bc0646422adc7a48f22af0d1d7036f629b8562ea60428d7d0c4f3",
+        "experiments/raft-cluster/Cargo.lock": "7e7e8f142c1636cd46742f210299cb1b9db85b190fcfb3160156a8837840c684",
+        "experiments/raft-network/Cargo.lock": "cd79025ebc1d4e16ef657b1215acbf33cbb28e2dd592925723222146b063710f"
+      },
+      "fixed_log_header_matches": true,
+      "ok": 268,
+      "failed": 0,
+      "ignored": 0,
+      "runtime_evidence_count": 16
+    },
+    "comparison-975ce718": {
+      "commit": "975ce718a4116b43a9491d90292bb4183f1c65d4",
+      "case_counts": {
+        "scap_cell": 78,
+        "scap_raft_driver": 48,
+        "scap_raft_rocks": 19,
+        "scap_raft_runtime": 49,
+        "scap_raft_store": 21,
+        "scap_raft_transport": 16,
+        "scap_raft_wire": 21,
+        "cluster": 8,
+        "network": 8
+      },
+      "case_sha256": "95e4474a214471f15f7b7dbdc172ad171ef31df8dc9f302c7ddf9731fb285636",
+      "binary_set_sha256": "90f778349d678dcbce90dd79808a19e211f104f4dee94569ef4667725662c0f9",
+      "binary_list": [
+        "cluster 4fe1495c545f99166a6d4786e04185cdb9f273e57b8d0a6e7885fccbf5c6eb6f",
+        "network cba4372f59c9f26cf0c90081fced8d8e6a091edd1f38e114e4a3909d6774002e",
+        "scap_cell 276f9abbe1f993eb9417bb2d7f0ccefb8ffe4bad656784ac7df0944fcf249aa2",
+        "scap_raft_driver c8a8f786407b1674b2da6cb795c240b6636f8b0c3042dad35ae8761a0e4ce2be",
+        "scap_raft_rocks 45b23eb6bc12626f060b69f9777857f4fa42d156fc98afa68f4693def4f8239b",
+        "scap_raft_runtime 9b22a2ec2250c8f65bb271539d0f74416536186229be67d89859ca9ad123fd77",
+        "scap_raft_store ddbc1afbf8b8f26166925f3fdab9a05efa99f5af02b7f2db3e64b8db1cfeac3b",
+        "scap_raft_transport 851a827cb149c9d7f3af00f3d310e5fe56a9137a3a14b284ff74a9aa6293a7c6",
+        "scap_raft_wire 0751e298c709881bbb0ae6ff2ee2009b8fe30f8397fa59a21393bb4ab694b3e3"
+      ],
+      "lock_sha256": {
+        "Cargo.lock": "257e9af4a84a6dee13706fed27ae8e8bd6300e43451280064e3aec8b68eb0387",
+        "experiments/raft-cluster/Cargo.lock": "4994b917771607668d3b97ecb4c5dede55c31aea2c51d904a875e51e99ac4bcf",
+        "experiments/raft-network/Cargo.lock": "685380f44f018baaedb5ad24eab32a39c69ccd08838194b9f1039d0baaa060e7"
+      },
+      "fixed_log_header_matches": false,
+      "ok": 268,
+      "failed": 0,
+      "ignored": 0,
+      "runtime_evidence_count": 16
+    },
+    "comparison-0d01b203": {
+      "commit": "0d01b20312f74889a5e44ad4180aade5da2f16fa",
+      "case_counts": {
+        "scap_cell": 78,
+        "scap_raft_driver": 48,
+        "scap_raft_rocks": 19,
+        "scap_raft_runtime": 49,
+        "scap_raft_store": 21,
+        "scap_raft_transport": 16,
+        "scap_raft_wire": 21,
+        "cluster": 8,
+        "network": 8
+      },
+      "case_sha256": "95e4474a214471f15f7b7dbdc172ad171ef31df8dc9f302c7ddf9731fb285636",
+      "binary_set_sha256": "8a90963ad049077130464ee4846ead8b4c1e03a3a00f085f7e0eddd6f41efcb0",
+      "binary_list": [
+        "cluster a9629d2d77761d309b3bb174049347c0af2ab76aeb113cf1fc6b4885e368b29f",
+        "network 3bcdef5ed81bd1de8c468a8fa860284656c22258b7b4f888b537d50a70307f6b",
+        "scap_cell 4830281d272da1f1d008276070ab689d6abdfb3b6287f130e0e18000269aaa38",
+        "scap_raft_driver d7dbf691c489f150774a307fad4021024ceff4dbef9ee317109e60819d38b919",
+        "scap_raft_rocks 220d40f0e4bf610049e11369359a7f5e9bb74fd23457d32eb8284590645bd491",
+        "scap_raft_runtime dcaca88518f63a7d0c6962fdffa03472078ed3d7172132bd08348f7b91dc556e",
+        "scap_raft_store f824f4ca8060f56ea73178dfb2b7eb9249a528777c143e71f567fbb63c228c0c",
+        "scap_raft_transport e86c8932e7657ed742c0554b4142310211154180d02a977f73f03728d970a119",
+        "scap_raft_wire 1e5b487c86bda14730eb239465676be81dc2e576aecdfea0a61bac47b987192b"
+      ],
+      "lock_sha256": {
+        "Cargo.lock": "4812d57d7a81d5d4766e0766446a11f93ee5ccff44460143be6eef689faaaed9",
+        "experiments/raft-cluster/Cargo.lock": "54d72089888342930a1363fef1f5b066b5a0d10c66765195e3848f8641318c1c",
+        "experiments/raft-network/Cargo.lock": "c8c0101c99561c1213b7fd6c14513cec97ef6495d4111a6b103288ed67ba4b16"
+      },
+      "fixed_log_header_matches": false,
+      "ok": 268,
+      "failed": 0,
+      "ignored": 0,
+      "runtime_evidence_count": 16
+    }
+  },
+  "membership": {
+    "variant": "early",
+    "binary_sha256": "8c1cc5b29fe9e292870f8f6d80f270a938f6afc5c07c0a23c08611e7ff3aa9e7",
+    "script_sha256": "f3be235b52749ea7e2c00bf638fc81abe4c3cfe6155e0e3ed6a9c29b5783fd72",
+    "sdk_sha256": "6b169ad4141d1725c09ceb2f35a84f7bb82e8aad0faf5aa0ce3cbb157b836356",
+    "results": [
+      {
+        "run": "clean1",
+        "observed_fetch": false,
+        "passed_stages": 7,
+        "stage7_rows": 135,
+        "stage8_summary": false,
+        "at_ms": 18914,
+        "failure": "membership GET after network recovery, run.mjs:508 then :265",
+        "actual_http": 409,
+        "expected_http": 200,
+        "body_code": "NOT_RECORDED"
+      },
+      {
+        "run": "clean2",
+        "observed_fetch": false,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      },
+      {
+        "run": "clean3",
+        "observed_fetch": false,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      },
+      {
+        "run": "diag1",
+        "observed_fetch": true,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      },
+      {
+        "run": "diag2",
+        "observed_fetch": true,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      },
+      {
+        "run": "diag3",
+        "observed_fetch": true,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      },
+      {
+        "run": "diag4",
+        "observed_fetch": true,
+        "passed_stages": 7,
+        "stage7_rows": 135,
+        "stage8_summary": false,
+        "at_ms": 15547,
+        "failure": "membership GET after network recovery, run.mjs:508 then :265",
+        "actual_http": 409,
+        "expected_http": 200,
+        "body_code": "NOT_LEADER"
+      },
+      {
+        "run": "diag5",
+        "observed_fetch": true,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      },
+      {
+        "run": "diag6",
+        "observed_fetch": true,
+        "passed_stages": 8,
+        "stage7_rows": 135,
+        "stage8_summary": true,
+        "final_rows": 135
+      }
+    ]
+  }
+}
