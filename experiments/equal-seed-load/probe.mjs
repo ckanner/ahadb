@@ -2,9 +2,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
+import { until } from '../object-overload/arrival_clock.mjs';
 import { runArrivals } from '../object-overload/schedule.mjs';
 import { now, recorder, sha, stopBeforeExit } from './record.mjs';
+import { observePosts } from './transport.mjs';
 
 const [phase, configPath, directory] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configPath));
@@ -12,11 +13,12 @@ const workload = JSON.parse(readFileSync(directory + '/workload.json'));
 const { Client } = await import(pathToFileURL(config.source_root + '/sdk/node/src/client.js'));
 const { append, save, read } = recorder(directory, phase, workload.plan.bounds);
 const context = new AsyncLocalStorage(), pending = new Set();
+const transport = observePosts(context, append, save);
 const all = new Map(workload.calls.map((call) => [call.id, call]));
 const selected = workload.calls.filter((call) => call.phase === phase);
 let issued = 0, failures = 0;
 
-async function capture(url, options) {
+function capture(url, options) {
   const current = context.getStore();
   if (!current || ++current.posts !== 1) throw new Error('duplicate original POST');
   issued++;
@@ -24,19 +26,7 @@ async function capture(url, options) {
   append('sdk.jsonl', { event: 'http_request', id: current.id, method: options.method,
     url: String(url), redirect: options.redirect, admission: headers.get('x-scap-admission'),
     token_sha256: sha(config.token), request: save(Buffer.from(options.body)) });
-  try {
-    const response = await globalThis.fetch(url, options);
-    const raw = Buffer.from(await response.arrayBuffer());
-    const rejection = response.headers.get('x-scap-rejection');
-    append('sdk.jsonl', { event: 'http_response', id: current.id, status: response.status,
-      response: save(raw), content_type: response.headers.get('content-type'),
-      rejection_header: rejection,
-      rejection_header_bytes: rejection === null ? null : save(Buffer.from(rejection, 'utf8')), complete: true });
-    return new Response(raw, { status: response.status, headers: response.headers });
-  } catch (error) {
-    append('sdk.jsonl', { event: 'http_error', id: current.id, error_name: error.name });
-    throw error;
-  }
+  return transport.capture(url, options);
 }
 const client = new Client({ endpoint: config.endpoint + '/v1', token: config.token,
   scope: workload.plan.scope, principal: '11', allowInsecureHttp: true,
@@ -100,9 +90,6 @@ async function invoke(call, scheduled = now()) {
     return value;
   });
 }
-async function until(target) {
-  while (now() < target) await delay(Math.max(1, Number(target - now()) / 1e6));
-}
 const origin = now();
 append('sdk.jsonl', { event: 'phase_started', origin_ns: origin.toString(), pid: process.pid });
 if (Object.hasOwn(workload.plan.phases, phase)) {
@@ -132,6 +119,7 @@ if (Object.hasOwn(workload.plan.phases, phase)) {
   for (const call of selected) await invoke(call);
 }
 await Promise.allSettled([...pending]);
+transport.close();
 append('sdk.jsonl', { event: 'phase_finished', posts: issued, failures, pid: process.pid });
 console.log(JSON.stringify({ phase, posts: issued, failures }));
 if (failures) process.exitCode = 1;

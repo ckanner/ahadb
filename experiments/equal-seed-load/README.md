@@ -20,6 +20,12 @@ seed 2048 INSERT；最大每库 1280 行、1281 execute 身份。random witness 
 唯一处理变量是 group 开关。两边均启用同版 lifecycle profile 和独立随机诊断凭证。
 每身份最多一次 original SQL POST；核验仅 lookup/UNKNOWN cancel/lookup，绝不重放 SQL。
 
+两套矩阵共用[到达时钟](../object-overload/arrival_clock.mjs)。每个绝对目标到达后
+无条件让出一次事件循环，包括已经过期的目标。旧循环在目标过期时只延续 Promise
+微任务，连续追赶会延后就绪的 I/O 和计时器。新时钟不查容量、不等回复、不移动
+后续目标，也不能保证清空 I/O。实际迟到仍全量计时，超过 1000 ms 仍失败。
+原始反例和验证边界见[同库组宽试验](../group-width-load/README.md#连续逾期到达与未决分母)。
+
 ## 有界观察
 
 全部数字由 `spec.py` 固定：每 cell raw 2 GiB、S3 60000 attempts/240000 rows/384 MiB、
@@ -40,6 +46,32 @@ process sample开始后10 ms内观察到同pid/start_ticks的真实Z；调度或
 也不将缺指标填0。原stat、失败status、操作、每次重读原文和时刻都保留；oracle独立
 解析status缺项/零值并核对数量、时序与终态。成功样本计入原采样总预算；失败探针写入
 `owned_exit_probe_failed`事件，受原event总预算约束，普通异常堆栈仍维持16 KiB内。
+
+### 原始 POST 的失败取证
+
+[传输观察器](transport.mjs)在每个 Node 阶段订阅 [Undici 6.21.2 的诊断事件](https://github.com/nodejs/undici/blob/v6.21.2/docs/docs/api/DiagnosticsChannel.md)。
+只在原有 `http_error` 行中补充字段。它不发第二次请求，不调用 socket 操作，不把
+凭据、业务内容、错误文本或堆栈写入诊断。异常名、错误码和直接原因码复用
+[固定允许清单](../object-service/client_transport.mjs)。字段仍计入每格 SDK 行数和字节总额。
+
+- `transport.version=1` 的 `stage` 区分 `fetch`、`body`、`record` 和 `rebuild`，
+  分别对应等待回复头、读取正文、保存原证据、重建 SDK 消费的 Response。
+- `ordinal` 是本阶段从 1 开始的原 POST 次序。先用异步上下文关联创建事件，再按
+  request 对象核对后续事件。按实际 socket 对象取上一次发送的序号 `previous`。
+  `send_ns`、`previous_end_ns` 和 `end_ns` 是本进程观察发送头及正文结束的单调时间。
+  未观察到就留空。连接关联或事件处理异常时记录 `incomplete`。
+- `created`、`sent`、`headers`、`body_complete` 均只表示看见对应客户端事件。
+  尚未观察到某个事件不能说明网络端没有发生相应操作。`request_code` 仅记录诊断
+  通道允许的错误码。任何字段都不能证明服务端已获取 intake 配额、拒绝或提交。
+
+缺原始回复仍保留 SDK 的实际终态。包含此类请求的 load 继续由
+[`expected_cohort`](oracle.py) 以 `cohort-acquire-unresolved` 拒绝，即使随后查到
+终态也不能反推原 acquire。新旧两版失败证据分别按各自冻结源码复核。
+
+[受控测试](test_transport.mjs)在回环连接上分别让旧连接在复用时断开、让服务端
+完整读入请求后断开、在收到回复头后截断正文。前两种断链在客户端都能观察到
+`TypeError` 和 SDK `UNKNOWN`。另有专用连接对照、并发关联、写证据失败和异常脱敏测试。
+测试监听器不执行 SQL。可运行 `node --test experiments/equal-seed-load/test_transport.mjs`。
 
 ### 四个后端进程的受控停止
 

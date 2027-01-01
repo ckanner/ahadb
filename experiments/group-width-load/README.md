@@ -43,6 +43,31 @@ inserts、2048 个 seed inserts，另有 8 个 DDL。SQL、payload、随机 witn
 实验源码、诊断和构建的真实依赖及先行设计。fixture manifest/source archive
 与正式 release build receipt 是两项独立来源核对，不能互相替代。
 
+## 连续逾期到达与未决分母
+
+[原作业](https://github.com/ckanner/ahadb/actions/runs/53127308134/job/164516130963)
+使用 `add07aeb1fc220efc53b6dbaa312694fd6993c1d`。`rate-32-cap4-1` 的 1024 笔
+load 写入包含 212 笔原始成功、810 笔有明确 `intake_data_requests_tenant` 拒绝和
+2 笔原始 `UNKNOWN`。8 笔 control 均成功。`load-838` 和 `load-839` 都只发起一次
+原始 POST，记录为 `TypeError`，SDK 报 `UNKNOWN / TRANSPORT`。随后按原身份
+lookup 得到 unknown，取消后两次终态记录均为 cancelled。不能把这两笔改记为
+原始明确拒绝，也不能由总量反推每一笔是否获取过名额。原审计继续以
+`cohort-acquire-unresolved` 失败。外层 cap8 是[统一异常类型](oracle.py)，实际来自 cap4。
+
+原 `sdk.jsonl` 中，`load-802` 结束后连续 150 行是 `load-803` 至 `load-852`
+各自的 offer、开始和原始 POST 记录。中间没有一条 HTTP 终态，offer 前活跃数从
+40 逐项升至 89。这 50 次计划到达均已过期，最大迟到 995.146879 ms。旧等待函数
+在这种情况下不会主动把执行权交还给事件循环。原证据没有请求与 socket 的关联，
+无法确定这两笔传输异常的直接原因，亦不能认定当时有已就绪的回调。
+
+修订沿用[已有到达时钟](../object-overload/arrival_clock.mjs)，每个绝对期限后固定
+让出一次事件循环。[回归](../equal-seed-load/test_transport.mjs)只取原 50 项相对时间，
+用 40 个未决 Promise 模拟起始占用。完成回调已可运行时，旧等待循环仍把占用推到
+89，新循环允许这些回调推进。若所有完成回调都被阻塞，新循环仍发出全部请求，
+占用也会到 89。未改变实测连接策略、原始输入、配额、时限或验收条件。
+[有界失败诊断](../equal-seed-load/README.md#原始-post-的失败取证)只供故障定位。
+验证新候选须重新冻结并独立执行全部八格。不得重跑覆盖原失败或以局部试验替代。
+
 ## 运行
 
 要求 Linux、本地可丢弃目录、固定 Rust 1.90.0、Node 22.16.0、SeaweedFS 4.51
