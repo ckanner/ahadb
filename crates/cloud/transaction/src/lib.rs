@@ -3,19 +3,26 @@
 //! A trusted process injects verified identities, a common, externally
 //! authenticated installation and ordered transport events. Never expose
 //! proposals, administrative actions or the replica channel as a client API.
+mod event;
 mod projection;
 mod wire;
 
 use ahadb_consensus as raft;
 use ahadb_decision as state;
+use ahadb_events as events;
 use ahadb_owner as sql;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
+pub use event::{EventAnswer, EventHit, EventQuery, EventWrite};
+pub use events::{
+    Access, CURSOR_BYTES, Change, Delivery, Error as EventError, Event as Record, Position,
+};
 pub use projection::{Node, Open};
 pub use raft::{Group, Identity, Packet, Progress, ReadId};
 pub use sql::{Baseline, Row};
 pub use state::{Authority, Digest, Head, Id, Key, Limits, Reject, Request, Scope};
+pub use state::{Operation, Resolution};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -264,4 +271,6 @@ pub struct Output {
     pub admission: Option<Ticket>,
     pub read: Option<ReadId>,
     pub answer: Option<(ReadId, std::result::Result<Answer, Reject>)>,
+    /// Exactly one response channel can complete a particular read barrier.
+    pub events: Option<(ReadId, events::Result<EventAnswer>)>,
 }

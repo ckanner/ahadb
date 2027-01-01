@@ -185,6 +185,7 @@ version = "0.1.0"
 dependencies = [
  "ahadb-consensus",
  "ahadb-decision",
+ "ahadb-events",
  "ahadb-owner",
  "sha2",
  "tempfile",

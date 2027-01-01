@@ -37,6 +37,7 @@ COPY experiments/streams-network/Cargo.toml experiments/streams-network/Cargo.lo
 COPY experiments/catalog-fairness/Cargo.toml experiments/catalog-fairness/Cargo.lock /tmp/scap-source/experiments/catalog-fairness/
 COPY experiments/event-outbox/Cargo.toml experiments/event-outbox/Cargo.lock /tmp/scap-source/experiments/event-outbox/
 COPY experiments/peer-network/Cargo.toml experiments/peer-network/Cargo.lock /tmp/scap-source/experiments/peer-network/
+COPY experiments/events-restart/Cargo.toml experiments/events-restart/Cargo.lock /tmp/scap-source/experiments/events-restart/
 # prepare installs checksum-pinned Node 22.16.0 plus its bundled npm under
 # /opt/scap/node; enter.sh exposes them without relying on host Node packages.
 RUN python3 /usr/local/lib/scap-environment/bootstrap.py prepare \

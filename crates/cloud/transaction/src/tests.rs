@@ -974,3 +974,600 @@ fn logical_head_ahead_of_intact_engine_cannot_authorize_rows() {
         Err(Reject::Denied)
     );
 }
+
+fn private_change(task: u16) -> Change {
+    let mut embedding = vec![0_u8; 6144];
+    embedding[..4].copy_from_slice(&f32::from(task).to_le_bytes());
+    embedding[6140..].copy_from_slice(&(-1.0f32).to_le_bytes());
+    Change::Put {
+        project: id(200),
+        model: id(201),
+        tag: id(202),
+        content: format!("记忆-{task}").into_bytes().into(),
+        embedding: embedding.into(),
+        payload: task.to_be_bytes().into(),
+    }
+}
+
+fn attached(n: u128, task: u16, expected: u32) -> EventWrite {
+    let w = write(n, task, expected);
+    EventWrite::new(w.request.key, w.claim, private_change(task)).unwrap()
+}
+
+fn access(head: Head) -> Access {
+    Access {
+        head,
+        subject: id(90),
+        project: id(200),
+        dispatch: true,
+    }
+}
+
+fn event_lookup(w: &EventWrite) -> Query {
+    Query::Lookup {
+        scope: authority().scope,
+        subject: w.request().key.subject,
+        request: w.request(),
+    }
+}
+
+fn watch(a: Access, previous: Option<[u8; CURSOR_BYTES]>, limit: u16) -> EventQuery {
+    EventQuery::Watch {
+        access: a,
+        previous,
+        limit,
+    }
+}
+
+fn find(a: Access, k: u16, bytes: usize) -> EventQuery {
+    let mut embedding = vec![0; bytes];
+    embedding[..4].copy_from_slice(&1f32.to_le_bytes());
+    EventQuery::Search {
+        access: a,
+        model: id(201),
+        tag: Some(id(202)),
+        embedding: embedding.into(),
+        k,
+    }
+}
+
+impl Cluster {
+    fn event(&mut self, q: EventQuery) -> events::Result<EventAnswer> {
+        let out = self.node(1).read_events(q).unwrap();
+        let id = out.read.unwrap();
+        assert!(out.answer.is_none() && out.events.is_none());
+        assert!(matches!(
+            self.node(1).read(Query::Inspect),
+            Err(Error::Raft(raft::Error::Busy))
+        ));
+        let mut queue = VecDeque::from(out.packets);
+        let mut result = None;
+        let mut hops = 0;
+        while let Some(p) = queue.pop_front() {
+            hops += 1;
+            assert!(hops <= 256);
+            let (source, to) = (p.packet.message.from, p.packet.message.to);
+            let next = self.node(to).receive(source, p).unwrap();
+            assert!(next.answer.is_none());
+            if let Some((got, reply)) = next.events {
+                assert_eq!((to, got), (1, id));
+                assert!(result.replace(reply).is_none());
+            }
+            queue.extend(next.packets);
+        }
+        result.unwrap()
+    }
+}
+
+#[test]
+fn event_request_and_wire_are_canonical_bounded_and_version_separated() {
+    let old = write(1, 1, 0);
+    let cmd = attached(1, 1, 0);
+    assert_eq!(cmd.claim(), old.claim);
+    assert_eq!(cmd.request().key, old.request.key);
+    assert_ne!(cmd.request().fingerprint, old.request.fingerprint);
+    assert_eq!(
+        cmd.request().fingerprint,
+        private_change(1).fingerprint(1, 0, id(1001)).unwrap()
+    );
+    let body = cmd.bytes();
+    assert_eq!(&body[0..2], &1u16.to_be_bytes());
+    assert_eq!(&body[2..6], &0u32.to_be_bytes());
+    assert_eq!(&body[6..22], &1001u128.to_be_bytes());
+    assert_eq!(&body[22..], &*private_change(1).encode().unwrap());
+    assert!(EventWrite::parse(old.request.key, body).unwrap() == cmd);
+    for n in [0, 21, 22, body.len() - 1] {
+        assert!(EventWrite::parse(old.request.key, &body[..n]).is_err());
+    }
+    for range in [0..2, 6..22] {
+        let mut bad = body.to_vec();
+        bad[range].fill(0);
+        assert!(EventWrite::parse(old.request.key, &bad).is_err());
+    }
+    assert!(EventWrite::parse(old.request.key, &[body, &[0]].concat()).is_err());
+    let malformed = Change::Delete {
+        project: id(1),
+        payload: Box::default(),
+    };
+    assert!(EventWrite::new(old.request.key, old.claim, malformed).is_err());
+    let s = seed();
+    let p = Projection::open(s.clone()).unwrap();
+    let data = p
+        .prepare_events(Id::MIN, 1, p.head(), &[cmd, attached(2, 2, 99)])
+        .unwrap();
+    assert_eq!(&data[..8], b"AHATXN02");
+    let (basis, action) = wire::decode(&data, s.digest()).unwrap();
+    assert_eq!(basis, action.basis(p.head()));
+    assert_eq!(action.encode(s.digest(), p.head()), data);
+    let Action::Events(items, candidate) = action else {
+        panic!()
+    };
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].bytes(), attached(2, 2, 99).bytes());
+    assert!(matches!(candidate.members[1].reply, sql::Reply::Miss(_)));
+    let first = 114 + 40 + 2 + 4 + 16 + 15 + 8 + 4 + candidate.members[0].delta.len();
+    for n in [first, first + 1, first + 2, data.len() - 1] {
+        assert!(wire::decode(&data[..n], s.digest()).is_err());
+    }
+    for (i, v) in [(7, b'1'), (72, 2), (first, 255), (first + 2, 0)] {
+        let mut broken = data.clone();
+        broken[i] = v;
+        assert!(wire::decode(&broken, s.digest()).is_err());
+    }
+    let mut large = data;
+    large.resize(raft::MAX_COMMAND + 1, 0);
+    assert!(wire::decode(&large, s.digest()).is_err());
+}
+
+#[test]
+fn event_group_capacity_and_permission_checks_precede_any_private_sql() {
+    let mut c = Cluster::new(seed());
+    let base = c.view(1).0;
+    let group: Vec<_> = (1..=16).map(|n| attached(n, n as u16, 0)).collect();
+    let before = c.node(1).status().unwrap().progress;
+    assert!(matches!(
+        c.node(2).write_events(base, &group[..1]),
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(
+        c.node(1).write_events(base, &[]),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        c.node(1).write_events(base, &group),
+        Err(Error::Rejected(Reject::Capacity))
+    ));
+    assert_eq!(before, c.node(1).status().unwrap().progress);
+    let out = c.node(1).write_events(base, &group[..2]).unwrap();
+    c.commit(out);
+    let h = c.view(1).0;
+    let a = access(h);
+    assert_eq!(h.cut, 1);
+    let mut foreign = write(4, 1, 1);
+    foreign.request.key.subject = id(91);
+    foreign.request.key.epoch = 2;
+    let peer = EventWrite::new(foreign.request.key, foreign.claim, private_change(1)).unwrap();
+    assert!(matches!(
+        c.node(1).write_events(h, &[peer]),
+        Err(Error::Rejected(Reject::Denied))
+    ));
+    assert!(matches!(
+        c.node(1).write(h, &[write(3, 1, 1)]),
+        Err(Error::Rejected(Reject::Denied))
+    ));
+    assert_eq!(
+        c.check(
+            1,
+            Query::Task {
+                scope: h.authority.scope,
+                subject: a.subject,
+                task: 1
+            }
+        ),
+        Err(Reject::Denied)
+    );
+    assert!(matches!(
+        c.node(1).write_events(h, &group[..1]),
+        Err(Error::LookupRequired)
+    ));
+    assert!(matches!(
+        c.node(1).write_events(base, &group[..1]),
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(c.view(1).0, h);
+}
+
+#[test]
+fn event_barrier_gates_private_vectors_misses_lookup_and_complete_snapshots() {
+    let mut c = Cluster::new(seed());
+    let base = c.view(1).0;
+    let old = write(9, 1, 0);
+    let out = c.node(1).write(base, &[old]).unwrap();
+    c.commit(out);
+    let h = c.view(1).0;
+    let attempted = [attached(1, 1, 1), attached(2, 2, 0), attached(3, 3, 11)];
+    let out = c.node(1).write_events(h, &attempted).unwrap();
+    c.commit(out);
+    let h = c.view(1).0;
+    assert_eq!(h.cut, 2);
+    let a = access(h);
+    for (i, w) in attempted.iter().enumerate() {
+        let Ok(Answer::Committed(receipt)) = c.check(1, event_lookup(w)) else {
+            panic!()
+        };
+        assert_eq!(receipt.cut, 2);
+        assert_eq!(receipt.ordinal, i as u32);
+        assert_eq!(receipt.result.len(), if i == 2 { 9 } else { 15 });
+        assert_eq!(
+            c.event(EventQuery::Resolve {
+                access: a,
+                write: w.clone()
+            }),
+            Ok(EventAnswer::Operation(Resolution::Existing {
+                cut: 2,
+                ordinal: i as u32
+            }))
+        );
+        assert_eq!(
+            c.check(
+                1,
+                lookup(write(
+                    w.request().key.request.get(),
+                    w.claim().task,
+                    w.claim().expected
+                ))
+            ),
+            Err(Reject::IdentityMismatch)
+        );
+    }
+    let w = &attempted[0];
+    let EventAnswer::Row(Some(item)) = c.event(EventQuery::Row { access: a, task: 1 }).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (item.revision, item.operation, item.change.clone()),
+        (2, w.operation(), private_change(1))
+    );
+    let EventAnswer::Hits(hits) = c.event(find(a, 2, 6144)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        hits.iter().map(|hit| hit.task).collect::<Vec<_>>(),
+        vec![2, 1]
+    );
+    assert_eq!(hits[1].revision, 2);
+    assert_eq!(hits[1].stamp, item.stamp);
+    assert_eq!(hits[1].score, 1.0 / 2.0f64.sqrt());
+    assert_eq!(c.event(find(a, 0, 6144)), Err(EventError::Invalid));
+    assert!(matches!(
+        c.node(1).read_events(find(a, 1, 4096)),
+        Err(Error::Invalid)
+    ));
+    let EventAnswer::Page {
+        resume,
+        covered_through,
+        events,
+        ..
+    } = c.event(watch(a, None, 1)).unwrap()
+    else {
+        panic!()
+    };
+    assert!(!covered_through.is_end());
+    assert_eq!(events.as_ref(), std::slice::from_ref(&*item));
+    let EventAnswer::Page {
+        events,
+        covered_through,
+        snapshot_cut,
+        ..
+    } = c.event(watch(a, Some(resume), 2)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].task, 2);
+    assert_eq!(snapshot_cut, 2);
+    assert!(covered_through.is_end());
+    assert_eq!(c.event(watch(a, Some([0; 56]), 1)), Err(EventError::Cursor));
+    for grant in [
+        Access {
+            subject: id(91),
+            ..a
+        },
+        Access {
+            project: id(999),
+            ..a
+        },
+    ] {
+        assert_eq!(
+            c.event(EventQuery::Row {
+                access: grant,
+                task: 1
+            }),
+            Ok(EventAnswer::Row(None))
+        );
+        assert_eq!(
+            c.event(EventQuery::Resolve {
+                access: grant,
+                write: w.clone()
+            }),
+            Err(EventError::Denied)
+        );
+    }
+    let conflict = attached(1, 1, 4);
+    assert_eq!(
+        c.event(EventQuery::Resolve {
+            access: a,
+            write: conflict
+        }),
+        Err(EventError::Decision(Reject::OperationConflict))
+    );
+    let out = c.node(1).control(h, Control::Revoke(a.subject)).unwrap();
+    c.commit(out);
+    assert_eq!(
+        c.event(EventQuery::Row { access: a, task: 1 }),
+        Err(EventError::Decision(Reject::Fenced))
+    );
+    assert_eq!(
+        c.event(EventQuery::Resolve {
+            access: a,
+            write: w.clone()
+        }),
+        Err(EventError::Decision(Reject::Fenced))
+    );
+    let revoked = access(c.view(1).0);
+    assert_eq!(
+        c.event(watch(revoked, None, 1)),
+        Err(EventError::Decision(Reject::Denied))
+    );
+    assert_eq!(c.check(1, event_lookup(w)), Err(Reject::Denied));
+}
+
+#[test]
+fn event_delivery_requires_a_new_barrier_and_durable_recipient_position() {
+    use std::fs;
+    let mut c = Cluster::new(seed());
+    let base = c.view(1).0;
+    let writes = [attached(1, 1, 0), attached(2, 2, 0)];
+    let out = c.node(1).write_events(base, &writes).unwrap();
+    c.commit(out);
+    let a = access(c.view(1).0);
+    let path = c.dir.path().join("sink");
+    let install = |path| EventQuery::Install { access: a, path };
+    for bad in ["relative".into(), format!("/{}", "x".repeat(4097)).into()] {
+        assert!(matches!(
+            c.node(1).read_events(install(bad)),
+            Err(Error::Invalid)
+        ));
+    }
+    assert!(matches!(
+        c.node(2).read_events(install(path.clone())),
+        Err(Error::Unavailable)
+    ));
+    assert!(!path.exists());
+    let EventAnswer::Installed(genesis) = c.event(install(path.clone())).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        c.event(install(path.clone())),
+        Err(EventError::Storage(std::io::ErrorKind::AlreadyExists))
+    );
+    let deliver = |minimum, limit| EventQuery::Deliver {
+        access: a,
+        path: path.clone(),
+        minimum,
+        limit,
+    };
+    assert_eq!(c.event(deliver([0; 32], 1)), Err(EventError::Inconsistent));
+    assert_eq!(c.event(deliver(genesis, 0)), Err(EventError::Invalid));
+    let EventAnswer::Delivered {
+        receipt: Delivery::Applied(one),
+        resume,
+        count,
+    } = c.event(deliver(genesis, 1)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(count, 1);
+    let EventAnswer::Page {
+        resume: expected, ..
+    } = c.event(watch(a, None, 1)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(resume, expected);
+    let pristine = fs::read(&path).unwrap();
+    // A trusted-file fault preserved the framing checksum but inserted an
+    // effect belonging to the next page. Dispatch must surface the conflict.
+    let mut damaged = pristine.clone();
+    let start = 32 + 4 + CURSOR_BYTES + 2;
+    damaged[start..start + 16].copy_from_slice(&writes[1].claim().operation.get().to_be_bytes());
+    let end = damaged.len() - 32;
+    let hash = Sha256::new()
+        .chain_update(b"ahadb/inbox/1\0")
+        .chain_update(&damaged[..end])
+        .finalize();
+    damaged[end..].copy_from_slice(&hash);
+    fs::write(&path, &damaged).unwrap();
+    assert_eq!(c.event(deliver(genesis, 1)), Err(EventError::Conflict));
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    fs::write(&path, &pristine).unwrap();
+    let EventAnswer::Delivered {
+        receipt: Delivery::Applied(two),
+        count,
+        ..
+    } = c.event(deliver(genesis, 1)).unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(one, two);
+    assert_eq!(count, 2);
+    assert!(
+        matches!(c.event(deliver(two,1)),Ok(EventAnswer::Delivered{receipt:Delivery::Duplicate(hash),count:2,..}) if hash==two)
+    );
+    let before = fs::read(&path).unwrap();
+    let out = c.node(1).read_events(deliver(two, 1)).unwrap();
+    assert!(out.events.is_none() && out.answer.is_none() && out.read.is_some());
+    assert!(!out.packets.is_empty());
+    // No packets returned to the pending dispatcher. A second request cannot
+    // steal its read, and no effect is accepted without the original barrier.
+    assert!(matches!(
+        c.node(1).read_events(deliver(two, 1)),
+        Err(Error::Raft(raft::Error::Busy))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn event_reject_releases_only_exact_sql_pending_slot_and_replays_nothing() {
+    let mut c = Cluster::new(seed());
+    let base = c.view(1).0;
+    let first = write(1, 1, 0);
+    let bad_delete = EventWrite::new(
+        first.request.key,
+        first.claim,
+        Change::Delete {
+            project: id(200),
+            payload: vec![1].into(),
+        },
+    )
+    .unwrap();
+    let output = c
+        .node(1)
+        .write_events(base, &[attached(2, 2, 0), bad_delete])
+        .unwrap();
+    let ticket = c.commit(output);
+    assert_eq!(
+        c.check(1, Query::Outcome(ticket)),
+        Ok(Answer::Applied(Err(Reject::OperationConflict)))
+    );
+    assert_eq!(
+        c.check(1, event_lookup(&attached(2, 2, 0))),
+        Ok(Answer::Unknown)
+    );
+    assert_eq!(c.view(1).0, base);
+    let old = attached(3, 2, 0);
+    let cancel = c
+        .node(1)
+        .cancel(base.authority, id(90), old.request())
+        .unwrap();
+    c.commit(cancel);
+    assert_eq!(c.check(1, event_lookup(&old)), Ok(Answer::Cancelled));
+    assert!(matches!(
+        c.node(1).write_events(base, &[old]),
+        Err(Error::LookupRequired)
+    ));
+    let update = c.node(1).write_events(base, &[attached(4, 2, 0)]).unwrap();
+    c.commit(update);
+    let h = c.view(1).0;
+    let delete = write(5, 2, 1);
+    let delete = EventWrite::new(
+        delete.request.key,
+        delete.claim,
+        Change::Delete {
+            project: id(200),
+            payload: vec![7].into(),
+        },
+    )
+    .unwrap();
+    let op = c.node(1).write_events(h, &[delete]).unwrap();
+    c.commit(op);
+    let h = c.view(1).0;
+    assert_eq!(h.cut, 2);
+    assert_eq!(
+        c.event(EventQuery::Row {
+            access: access(h),
+            task: 2
+        }),
+        Ok(EventAnswer::Row(None))
+    );
+    assert!(matches!(
+        c.node(1).write(h, &[write(6, 2, 2)]),
+        Err(Error::Rejected(Reject::Denied))
+    ));
+    let EventAnswer::Page { events, .. } = c.event(watch(access(h), None, 15)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].revision, 1);
+    assert_eq!(events[1].revision, 2);
+    assert!(matches!(events[1].change, Change::Delete { .. }));
+}
+
+#[test]
+fn event_projection_rejects_capacity_but_isolates_an_invalid_physical_command() {
+    let s = seed();
+    let limited =
+        Seed::from_baseline(s.authority, s.windows.clone(), lim(1), s.baseline.clone()).unwrap();
+    let mut p = Projection::open(limited).unwrap();
+    let first = p
+        .prepare_events(Id::MIN, 1, p.head(), &[attached(1, 1, 0)])
+        .unwrap();
+    p.apply_entry(p.group, &entry(1, first)).unwrap();
+    let head = p.head();
+    let other = p
+        .prepare_events(Id::MIN, 2, head, &[attached(2, 2, 0)])
+        .unwrap();
+    p.apply_entry(p.group, &entry(2, other)).unwrap();
+    assert_eq!(p.head(), head);
+    assert_eq!(p.outcomes[&2].1, Err(Reject::Capacity));
+    p.adopted.cut = 0;
+    assert_eq!(
+        p.read_events(watch(access(head), None, 1)),
+        Err(EventError::Inconsistent)
+    );
+
+    let mut p = Projection::open(s.clone()).unwrap();
+    let first = p
+        .prepare_events(Id::MIN, 1, p.head(), &[attached(1, 1, 0)])
+        .unwrap();
+    p.apply_entry(p.group, &entry(1, first)).unwrap();
+    let head = p.head();
+    let second = p
+        .prepare_events(Id::MIN, 2, head, &[attached(2, 1, 1)])
+        .unwrap();
+    let (basis, Action::Events(items, mut candidate)) = wire::decode(&second, s.digest()).unwrap()
+    else {
+        panic!()
+    };
+    let mut key = items[0].request().key;
+    key.subject = id(91);
+    key.epoch = 2;
+    let foreign = EventWrite::new(key, items[0].claim(), private_change(1)).unwrap();
+    assert!(matches!(
+        p.decide(basis, Action::Events(vec![foreign], candidate.clone())),
+        Err(Error::Rejected(Reject::Denied))
+    ));
+    let mut too_large = candidate.clone();
+    too_large.base.cut = sql::MAX_CUT;
+    assert!(matches!(
+        p.decide(basis, Action::Events(items.clone(), too_large)),
+        Err(Error::Sql(sql::Error::Limit))
+    ));
+    candidate.members[0].offset += 1;
+    assert!(matches!(
+        p.decide(basis, Action::Events(items, candidate)),
+        Err(Error::Inconsistent)
+    ));
+    assert_eq!(p.head(), head);
+}
+
+#[test]
+fn event_missing_prefix_cannot_ack_an_otherwise_recovered_sql_row() {
+    let seed = seed();
+    let mut replica = Projection::open(seed.clone()).unwrap();
+    let write = attached(7, 1, 0);
+    let data = replica
+        .prepare_events(Id::MIN, 1, replica.head(), std::slice::from_ref(&write))
+        .unwrap();
+    replica.apply_entry(replica.group, &entry(1, data)).unwrap();
+    let head = replica.head();
+    assert_eq!(replica.adopted_head(), Some(head));
+    replica.events = Projection::open(seed).unwrap().events;
+    assert_eq!(replica.adopted_head(), None);
+    assert_eq!(replica.read(event_lookup(&write)), Ok(Answer::PendingApply));
+    assert_eq!(
+        replica.read_events(watch(access(head), None, 2)),
+        Err(EventError::Inconsistent)
+    );
+}

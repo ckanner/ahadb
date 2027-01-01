@@ -255,7 +255,9 @@ fn malformed_scalars_lengths_tags_and_nonfinite_or_zero_vectors_are_denied() {
 fn bootstrap_and_exact_ledger_root_are_required_on_every_operation() {
     let mut d = Data::new();
     let mut bad = d.l.head();
+    assert!(d.p.at_head(bad));
     bad.cut = 1;
+    assert!(!d.p.at_head(bad));
     assert_eq!(Projection::new(bad, limits()).err(), Some(Inconsistent));
     bad = d.l.head();
     bad.authority.scope.generation = id(66);
@@ -402,6 +404,11 @@ fn legacy_upgrade_tombstone_and_private_subject_project_invariants() {
         assert_eq!(d.p.row(&d.l, other, 1).unwrap(), None);
     }
     d.apply(vec![update(1, 3, 23, 2, Some(delete()))]).unwrap();
+    assert!(d.p.allows_claim(2, id(10), None));
+    assert!(d.p.allows_claim(1, id(10), Some(id(11))));
+    assert!(!d.p.allows_claim(1, id(20), Some(id(11))));
+    assert!(!d.p.allows_claim(1, id(10), None));
+    assert!(!d.p.allows_claim(1, id(10), Some(id(12))));
     assert!(d.p.row(&d.l, d.grant(), 1).unwrap().is_none());
     d.reject(vec![update(1, 4, 24, 3, None)], Conflict);
     d.reject(vec![update(1, 4, 24, 3, Some(delete()))], Conflict);

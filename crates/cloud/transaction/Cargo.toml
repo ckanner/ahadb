@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ahadb-events = { path = "../events" }
 ahadb-decision = { path = "../decision" }
 ahadb-consensus = { path = "../consensus" }
 ahadb-owner = { path = "../owner" }

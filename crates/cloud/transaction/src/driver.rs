@@ -3,12 +3,17 @@
 use super::*;
 use std::path::Path;
 
+enum Pending {
+    Ordinary(Query),
+    Events(Box<EventQuery>),
+}
+
 pub struct Node {
     host: raft::Host<Projection>,
     group: Group,
     seed: Digest,
     node: Id,
-    pending: Option<(ReadId, Query)>,
+    pending: Option<(ReadId, Pending)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,13 +81,43 @@ impl Node {
     /// One outstanding read per group. Disconnected callers must not rebind
     /// the response to a new request. A new term disposes of the waiter.
     pub fn read(&mut self, query: Query) -> Result<Output> {
-        self.step(raft::Event::Read, Some(query))
+        self.step(raft::Event::Read, Some(Pending::Ordinary(query)))
+    }
+
+    /// Shares the same single outstanding read and quorum barrier as read().
+    /// Reject unbounded buffers before reserving the waiter.
+    pub fn read_events(&mut self, query: EventQuery) -> Result<Output> {
+        if !query.bounded() {
+            return Err(Error::Invalid);
+        }
+        // Election alone cannot activate dispatch. The immutable grant must
+        // name this owner and still match the adopted head at the barrier.
+        if let EventQuery::Install { access, .. } | EventQuery::Deliver { access, .. } = &query
+            && access.head.authority.owner != self.node
+        {
+            return Err(Error::Unavailable);
+        }
+        self.step(raft::Event::Read, Some(Pending::Events(Box::new(query))))
     }
 
     /// Caller must have verified the subject, scope, request epoch, and
     /// write permission for each key. Only the designated elected executor
     /// may stage SQL, with no earlier undecided slot in front of it.
     pub fn write(&mut self, base: Head, writes: &[Write]) -> Result<Output> {
+        let (index, machine) = self.executor()?;
+        let data = machine.prepare(self.node, index, base, writes)?;
+        self.step(raft::Event::Propose(data), None)
+    }
+
+    /// The host checks each subject's project permission before admission.
+    /// All event inputs, even missed updates, are bound in the proposal.
+    pub fn write_events(&mut self, base: Head, writes: &[EventWrite]) -> Result<Output> {
+        let (index, machine) = self.executor()?;
+        let data = machine.prepare_events(self.node, index, base, writes)?;
+        self.step(raft::Event::Propose(data), None)
+    }
+
+    fn executor(&self) -> Result<(u64, &Projection)> {
         let (status, machine) = self.host.inspect(self.group)?;
         if !status.ready
             || status.applied != status.progress.last_index
@@ -90,8 +125,7 @@ impl Node {
         {
             return Err(Error::Unavailable);
         }
-        let data = machine.prepare(self.node, status.applied + 1, base, writes)?;
-        self.step(raft::Event::Propose(data), None)
+        Ok((status.applied + 1, machine))
     }
 
     pub fn cancel(
@@ -128,7 +162,7 @@ impl Node {
         self.step(raft::Event::Propose(action.encode(self.seed, base)), None)
     }
 
-    fn step(&mut self, event: raft::Event, query: Option<Query>) -> Result<Output> {
+    fn step(&mut self, event: raft::Event, query: Option<Pending>) -> Result<Output> {
         let digest = match &event {
             raft::Event::Propose(bytes) => Some(Ticket::new(0, bytes).digest),
             _ => None,
@@ -141,7 +175,7 @@ impl Node {
         &mut self,
         result: raft::Output,
         digest: Option<Digest>,
-        query: Option<Query>,
+        query: Option<Pending>,
     ) -> Result<Output> {
         let (status, machine) = self.host.inspect(self.group)?;
         if let Some(read) = result.read {
@@ -154,15 +188,18 @@ impl Node {
             }),
             None => None,
         };
-        let answer = if let Some(barrier) = result.barrier {
+        let mut answer = None;
+        let mut events = None;
+        if let Some(barrier) = result.barrier {
             let (id, query) = self.pending.take().ok_or(Error::Inconsistent)?;
             if id != barrier.read {
                 return Err(Error::Inconsistent);
             }
-            Some((id, machine.read(query)))
-        } else {
-            None
-        };
+            match query {
+                Pending::Ordinary(q) => answer = Some((id, machine.read(q))),
+                Pending::Events(q) => events = Some((id, machine.read_events(*q))),
+            }
+        }
         if !status.ready {
             self.pending = None;
         }
@@ -179,6 +216,7 @@ impl Node {
             read: result.read,
             admission,
             answer,
+            events,
         })
     }
 }
