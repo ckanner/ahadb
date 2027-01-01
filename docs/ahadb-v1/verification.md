@@ -2,6 +2,8 @@
 
 2027-01-01 UTC · [代码 5ac52ab](https://github.com/ckanner/ahadb/commit/5ac52abd8a7ce56c121afb53f60f73eeeaaa11d4) · [原始导入](../upstream/README.md) · [设计](README.md) · [性能](performance.md)
 
+以下命令和报告针对当时提交，保留原样。M1 起新增独立 Rust 工作区，当前候选请按[双报告流程](../engineering/cloud-coverage.md)采集及验收，禁止以原有单报告放行。
+
 ## 验证范围
 
 本轮对现有对象协议改名，更新编译边界、服务/SDK 命令、验证工具调用和文档。没有把新事务内核、共享 Raft 日志、TOS 适配、独立注册中心或 Mesh 写入流量引入运行时。所有数据库和请求为合成数据。以下是本地结果，不继承历史 GitHub Actions 成绩，也不代表真实 AWS 或火山引擎验收。

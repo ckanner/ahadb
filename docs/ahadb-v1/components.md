@@ -8,7 +8,7 @@
 
 最早设计考虑 OpenRaft。[ADR-0006](https://github.com/ckanner/ahadb/blob/4cd99eb3ce404dfa26a8df2536d881f078c9c809/docs/adr/0006-raft-rs-consensus-library.md) 改选 `tikv/raft-rs`。随后[实际锁文件](https://github.com/ckanner/ahadb/blob/4cd99eb3ce404dfa26a8df2536d881f078c9c809/Cargo.lock#L1589-L1610)的 `raft` 和 `raft-proto` 均为 `0.7.0`，源提交 `ad13f3d90780f53aea2488c6a4b76c0d334bf136`，与 [TiKV v8.5.8](https://github.com/tikv/tikv/blob/a1fdd6a59bb9c8a282c15677e1894501a52425cf/Cargo.lock#L6027-L6044) 一致。**早期做过真正的多进程复制、SQL 持久回执、快照追赶和投票成员更换。** 见[本机隔离复核与三个 revision 的对照](raft-replay.md)。
 
-最后同时保留这些实现和新对象路线设计的主线树是 [4cd99eb](https://github.com/ckanner/ahadb/tree/4cd99eb3ce404dfa26a8df2536d881f078c9c809/crates)。[ADR-0020](https://github.com/ckanner/ahadb/blob/4cd99eb3ce404dfa26a8df2536d881f078c9c809/docs/adr/0020-object-storage-native-authority.md) 改变了持久性目标，[fa3866c](https://github.com/ckanner/ahadb/commit/fa3866ca0f88deefee949b532ac09209b852b195) 随后以对象权威原型替换运行时。当前 [workspace](../../Cargo.toml) 只有五个生产 crate。当前 [原生 SQLite 适配](../../crates/ahadb-object-sqlite/Cargo.toml) 链接 `libsql-sys@d8bc862`。现行 A 的代码、PR 和验证继续保留。
+最后同时保留这些实现和新对象路线设计的主线树是 [4cd99eb](https://github.com/ckanner/ahadb/tree/4cd99eb3ce404dfa26a8df2536d881f078c9c809/crates)。[ADR-0020](https://github.com/ckanner/ahadb/blob/4cd99eb3ce404dfa26a8df2536d881f078c9c809/docs/adr/0020-object-storage-native-authority.md) 改变了持久性目标，[fa3866c](https://github.com/ckanner/ahadb/commit/fa3866ca0f88deefee949b532ac09209b852b195) 随后以对象权威原型替换运行时。[对象工作区](../../Cargo.toml) 保留五个生产 crate。独立的 [cloud 工作区](../../crates/cloud/Cargo.toml) 从[决策账本](decision.md)开始。当前 [原生 SQLite 适配](../../crates/ahadb-object-sqlite/Cargo.toml) 链接 `libsql-sys@d8bc862`。现行 A 的代码、PR 和验证继续保留。
 
 | 上游 PR 与主线节点 | 能找回的资产 | 对新实现的处置 |
 |---|---|---|

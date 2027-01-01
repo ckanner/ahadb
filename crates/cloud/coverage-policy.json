@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "test_tier": "unit",
+  "required_percent": 100,
+  "rust_metrics": ["lines", "functions", "regions", "branches"],
+  "rust_test_sources": ["decision/src/tests.rs"],
+  "research_harness_roots": []
+}

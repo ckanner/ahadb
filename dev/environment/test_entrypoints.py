@@ -20,13 +20,16 @@ class EntrypointTests(unittest.TestCase):
     def layout(self, root):
         repo, native = checkout(root)
         prefix = root / 'prefix'
-        for sub in ('cargo', 'offline-cargo'):
+        for sub in ('cargo', 'offline-cargo', 'cloud-offline'):
             (prefix / sub).mkdir(parents=True)
             (prefix / sub / 'config.toml').write_text('[source.vendored]\ndirectory="/fixture-only"\n')
         fake_node_install(None, prefix / 'node')
         record = {
             'status': 'environment_ready', 'prefix': str(prefix),
             'dependencies': bootstrap.dependency_inputs(repo),
+            'cloud': {'rust': bootstrap.CLOUD_STABLE,'nightly':bootstrap.CLOUD_NIGHTLY,
+                      'llvm_cov':bootstrap.CLOUD_LLVM_COV,
+                      'config_sha256':bootstrap.sha(prefix/'cloud-offline/config.toml')},
             'vendor_config_sha256': bootstrap.sha(prefix / 'cargo/config.toml'),
             'pinned_node': bootstrap.NODE, 'node_archive_sha256': bootstrap.NODE_SHA256,
             'node_executable_sha256': bootstrap.sha(prefix / 'node/bin/node'),

@@ -26,6 +26,10 @@ import tomllib
 
 RUST = "1.90.0"
 NIGHTLY = "nightly-2025-09-18"
+CLOUD_STABLE = "1.101.0"
+CLOUD_NIGHTLY = "nightly-2027-01-01"
+CLOUD_LLVM_COV = "0.9.4"
+CLOUD_LOCK = "crates/cloud/Cargo.lock"
 RUSTUP = "1.28.2"
 LLVM_COV = "0.6.21"
 COVERAGE = "7.10.6"
@@ -91,13 +95,17 @@ def exclusive_json(path, value):
 def dependency_inputs(repo):
     repo = Path(repo).resolve()
     required = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+                "crates/cloud/Cargo.toml", CLOUD_LOCK, "crates/cloud/rust-toolchain.toml",
                 "experiments/object-network/Cargo.toml", "experiments/object-network/Cargo.lock")
     for name in required:
         need((repo / name).is_file(), "Incomplete checkout: " + name)
-    for name in (".cargo/config", ".cargo/config.toml"):
+    for name in (".cargo/config", ".cargo/config.toml", "crates/.cargo/config", "crates/.cargo/config.toml",
+                 "crates/cloud/.cargo/config", "crates/cloud/.cargo/config.toml"):
         need(not (repo / name).exists(), "Custom Cargo source/wrapper configuration is not supported by this offline image: " + name)
     toolchain = tomllib.loads((repo / "rust-toolchain.toml").read_text())
     need(toolchain["toolchain"]["channel"] == RUST, "Unexpected pinned Rust toolchain")
+    cloud = tomllib.loads((repo / "crates/cloud/rust-toolchain.toml").read_text())
+    need(cloud["toolchain"]["channel"] == CLOUD_STABLE, "Unexpected cloud Rust toolchain")
     inventory = {}
     for directory, dirs, files in os.walk(repo, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in SKIP)
@@ -233,6 +241,37 @@ def smoke(prefix, libclang, commands, env):
             "scope": "Compiler/linker/native-library smoke only; NOT project acceptance"}
 
 
+def prepare_cloud(repo, prefix, commands, env):
+    """Keep the cloud toolchain, vendored sources and runtime Cargo home independent."""
+    manifest = repo / "crates/cloud/Cargo.toml"
+    tools, runtime = prefix / "cloud-tools", prefix / "cloud-offline"
+    commands.run("cloud-stable", ["rustup", "toolchain", "install", CLOUD_STABLE, "--profile", "minimal",
+                 "--component", "rustfmt,clippy"], env=env)
+    commands.run("cloud-nightly", ["rustup", "toolchain", "install", CLOUD_NIGHTLY, "--profile", "minimal",
+                 "--component", "llvm-tools-preview"], env=env)
+    commands.run("cloud-llvm-cov", ["cargo", "+" + CLOUD_STABLE, "install", "cargo-llvm-cov", "--version",
+                 CLOUD_LLVM_COV, "--locked", "--root", tools], env=env)
+    config = commands.run("cloud-vendor", ["cargo", "+" + CLOUD_STABLE, "vendor", "--locked",
+                          "--versioned-dirs", "--manifest-path", manifest, prefix / "cloud-vendor"],
+                          env=env, cwd=repo)
+    need("source" in tomllib.loads(config), "Missing cloud vendor source replacement")
+    runtime.mkdir()
+    (runtime / "config.toml").write_text(config)
+    isolated = env | {"CARGO_HOME": str(runtime), "CARGO_NET_OFFLINE": "true",
+                      "CARGO_TARGET_DIR": str(prefix / "cloud-compile"),
+                      "PATH": str(tools / "bin") + os.pathsep + env["PATH"]}
+    commands.run("cloud-offline-metadata", ["cargo", "+" + CLOUD_STABLE, "metadata", "--frozen",
+                 "--format-version", "1", "--manifest-path", manifest], env=isolated, cwd=repo)
+    commands.run("cloud-offline-compile", ["cargo", "+" + CLOUD_STABLE, "test", "--frozen",
+                 "--manifest-path", manifest, "--workspace", "--all-features", "--lib", "--bins", "--no-run"],
+                 env=isolated, cwd=repo)
+    version = commands.run("cloud-llvm-smoke", ["cargo", "+" + CLOUD_NIGHTLY, "llvm-cov", "--version"],
+                           env=isolated, cwd=repo)
+    need(version.strip() == "cargo-llvm-cov " + CLOUD_LLVM_COV, "Wrong cloud coverage tool")
+    return {"rust": CLOUD_STABLE, "nightly": CLOUD_NIGHTLY, "llvm_cov": CLOUD_LLVM_COV,
+            "config_sha256": sha(runtime / "config.toml")}
+
+
 def prepare(repo, prefix, libclang, commands):
     repo, prefix, libclang = Path(repo).resolve(), Path(prefix).resolve(), Path(libclang).resolve()
     need(platform.system() == "Linux" and platform.machine() in {"x86_64", "amd64"},
@@ -276,9 +315,10 @@ def prepare(repo, prefix, libclang, commands):
         state["node_archive_sha256"] = NODE_SHA256
         state["node_executable_sha256"] = sha(prefix / "node/bin/node")
         state["npm_cli_sha256"] = sha(prefix / "node/bin/npm")
+        state["cloud"] = prepare_cloud(repo, prefix, commands, env)
         vendor = ["cargo", "+" + RUST, "vendor", "--locked", "--versioned-dirs",
                   "--manifest-path", repo / "Cargo.toml"]
-        locks = [name for name in before if Path(name).name == "Cargo.lock" and name not in PROBE_LOCKS]
+        locks = [name for name in before if Path(name).name == "Cargo.lock" and name not in PROBE_LOCKS and name != CLOUD_LOCK]
         state["independent_probes"] = sorted(PROBE_LOCKS.intersection(before))
         for name in locks:
             if name != "Cargo.lock":
@@ -338,6 +378,8 @@ def check_ready(repo, prefix):
     need(state["dependencies"] == dependency_inputs(repo), "Dependency manifests changed; rebuild the offline environment")
     need(state["vendor_config_sha256"] == sha(prefix / "cargo/config.toml"), "Offline source configuration changed")
     need(state["vendor_config_sha256"] == sha(prefix / "offline-cargo/config.toml"), "Offline runtime configuration changed")
+    need(state.get("cloud") == {"rust": CLOUD_STABLE, "nightly": CLOUD_NIGHTLY, "llvm_cov": CLOUD_LLVM_COV,
+         "config_sha256": sha(prefix / "cloud-offline/config.toml")}, "Cloud runtime configuration changed")
     return state
 
 

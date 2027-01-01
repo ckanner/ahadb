@@ -4,6 +4,10 @@
 
 四个 M1 原生比较使用 Rust 1.101.0，分别有自己的 Cargo.lock。它们的清单与锁仍参与 READY 前后及离线重用时的摘要校验，路径由 `independent_probes` 明示。两个 Raft Engine Git 来源同名同版本，`cargo vendor --versioned-dirs` 无法把二者放在同一个目录，因而不纳入对象协议 A 的离线编译范围。请使用[独立 CI](../../.github/workflows/cloud-native.yml)，分别执行 `cargo +1.101.0 fetch --locked` 再 `test --frozen`。Node 对照也单独使用 npm 锁。READY 不证明这些项目已编译或可离线运行。
 
+## 两份生产依赖
+
+[cloud 工作区](../../crates/cloud/Cargo.toml)单独准备 Rust 1.101.0、nightly-2027-01-01、cargo-llvm-cov 0.9.4，单独生成 cloud-vendor 和空缓存的 cloud-offline。准备阶段编译链接单元目标但不运行。校验时重新复制固定配置到私有 Cargo home，采集[独立单元图](../../docs/engineering/cloud-coverage.md)，两个工作区的图在同一源码清单上逐文件比较。两个 Cargo home 的摘要及 toolchain 版本任一变化都使旧的 READY 失效。开发工具验证与实际 Docker 构建分别记账。
+
 ## 固定组件
 
 Linux x86_64、Rustup 1.28.2、Rust 1.90.0（rustfmt/clippy）、nightly-2025-09-18（llvm-tools-preview）、cargo-llvm-cov 0.6.21、coverage.py 7.10.6、libclang 18、SeaweedFS 4.51、Node 22.16.0 与随包 npm 10.9.2。S3 后端沿用仓库发布包 SHA-256；安装器从官方 HTTPS 下载并校验官方同源 SHA-256。Node 使用官方 Linux x64 `.tar.xz` 发布包，固定 SHA-256 为 `f4cb75bb036f0d0eddf6b79d9596df1aaab9ddccd6a20bf489be5abe9467e84e`。只写私有新前缀，不改系统 Node、用户 shell 或既有 Rust。

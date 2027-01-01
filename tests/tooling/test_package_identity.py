@@ -21,16 +21,24 @@ class PackageIdentityTests(unittest.TestCase):
         self.assertEqual(members, {ROOT / "crates" / ("ahadb-" + name) for name in (
             "sql", "object", "object-store", "object-sqlite", "service"
         )})
+        cloud_root = ROOT / "crates/cloud"
+        cloud_workspace = manifest(cloud_root / "Cargo.toml")["workspace"]
+        cloud_members = {cloud_root / name for name in cloud_workspace["members"]}
+        self.assertEqual(cloud_members, {p.parent for p in cloud_root.glob("*/Cargo.toml")})
+        self.assertIn(cloud_root / "decision", cloud_members)
         standalone = {path.parent for path in (ROOT / "experiments").glob("*/Cargo.lock")}
         self.assertTrue(standalone)
-        for directory in sorted(members | standalone):
+        for directory in sorted(members | standalone | cloud_members):
             with self.subTest(directory=directory.name):
                 crate = manifest(directory / "Cargo.toml")
                 package = crate["package"]["name"]
                 self.assertTrue(package.startswith("ahadb-"))
                 if directory in members:
                     self.assertEqual(package, directory.name)
-                lock = (ROOT if directory in members else directory) / "Cargo.lock"
+                if directory in cloud_members:
+                    self.assertEqual(package, "ahadb-" + directory.name)
+                lock_root = ROOT if directory in members else cloud_root if directory in cloud_members else directory
+                lock = lock_root / "Cargo.lock"
                 local = {p["name"] for p in manifest(lock)["package"] if "source" not in p}
                 self.assertIn(package, local)
                 self.assertFalse(any(p.startswith("scap-") for p in local))
@@ -39,7 +47,7 @@ class PackageIdentityTests(unittest.TestCase):
                     for name, spec in crate.get(section, {}).items():
                         if isinstance(spec, dict) and "path" in spec:
                             target = (directory / spec["path"]).resolve()
-                            self.assertIn(target, members)
+                            self.assertIn(target, members | cloud_members)
                             package = spec.get("package", name)
                             self.assertEqual(package, manifest(target / "Cargo.toml")["package"]["name"])
                             self.assertIn(package, local)
