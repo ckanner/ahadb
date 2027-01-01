@@ -604,7 +604,7 @@ fn only_the_exact_pending_read_may_change_the_known_owner() {
 
 #[tokio::test]
 async fn no_disclosure_from_invalid_batch_positions_inactive_installations_or_new_terms() {
-    for test in 0..8 {
+    for test in 0..9 {
         let (_, svc, mut inbox) = installed();
         let one = enqueue(&svc, inbox.notifier(), Action::Transaction, 1).await;
         let two = enqueue(&svc, inbox.notifier(), Action::Transaction, 2).await;
@@ -642,12 +642,18 @@ async fn no_disclosure_from_invalid_batch_positions_inactive_installations_or_ne
                 set.decisions[1].lookup.request.fingerprint[0] ^= 1;
                 f.finish(false, output(Some(set)), st)
             }
+            7 => {
+                // The catalog and items still agree, but this replica is
+                // no longer the approved owner. Catalog checks alone pass.
+                f.local = id(2);
+                f.finish(false, output(Some(set)), st)
+            }
             _ => {
                 set.decisions[1].lookup.subject = id(11);
                 f.finish(false, output(Some(set)), st)
             }
         };
-        assert_eq!(result.is_ok(), matches!(test, 3 | 4));
+        assert_eq!(result.is_ok(), matches!(test, 3 | 4 | 7));
         drop(f);
         for waiter in [one, two] {
             assert_eq!(waiter.await.unwrap(), Err(Outcome::Unknown));
