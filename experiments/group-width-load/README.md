@@ -88,3 +88,7 @@ cap8-2 对 cap4-2，以 cap8 为分母，每对必须同时满足：
 每 offered/ACK 成本、实际组宽、CPU/RSS/FD/tasks、磁盘和 orphan。GC 关闭，
 资源采样能漏过短时峰值。本实验不证明稳态、AWS Standard、跨 AZ 或生产 SLO，
 不据此自动开启组提交。
+
+本矩阵与等种子矩阵共用 [Node 停止、完整采样和自然回收](../equal-seed-load/README.md#sdk-退出与最后一次观察)。
+`rate-32-cap4-1` 第 189 次读取 fd 的 EACCES 保持失败。不得用原子进程最终退出码重判，
+不得因修订重启原矩阵或替换单格。新候选重新取得整套证据。

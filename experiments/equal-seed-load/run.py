@@ -239,14 +239,14 @@ class Cell:
         self.proxy.set_phase(phase)
         self.events.emit('phase_started', phase=phase)
         command = [str(self.args.node), str(shared.HERE / 'probe.mjs'), phase,
-                   str(self.client), str(self.directory)]
+                   str(self.client), str(self.directory), '--owned-exit']
         requested = time.monotonic_ns()
         self.child, proc, identity, proof = resources.spawn_owned(command, dict(os.environ), shared.HERE,
             self.directory / (phase + '.stdout'), self.events.emit)
         self.monitor.add('node', self.child, proc, identity, proof, self.args.node, requested)
         self.events.emit('node_started', phase=phase, identity=identity, spawn_requested_ns=requested,
                          binary_sha256=sha(self.args.node))
-        status, usage = self.monitor.wait(self.child, self.remaining(until))
+        status, usage = self.monitor.wait_node(self.child, phase, min(self.until, until))
         self.events.emit('node_stopped', phase=phase, identity=identity, status=status, usage=usage)
         self.child = None
         if status != 0:

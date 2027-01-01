@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runArrivals } from '../object-overload/schedule.mjs';
-import { now, recorder, sha } from './record.mjs';
+import { now, recorder, sha, stopBeforeExit } from './record.mjs';
 
 const [phase, configPath, directory] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configPath));
@@ -135,3 +135,4 @@ await Promise.allSettled([...pending]);
 append('sdk.jsonl', { event: 'phase_finished', posts: issued, failures, pid: process.pid });
 console.log(JSON.stringify({ phase, posts: issued, failures }));
 if (failures) process.exitCode = 1;
+if (process.argv[5] === '--owned-exit') stopBeforeExit(phase);
