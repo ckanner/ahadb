@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -16,6 +17,7 @@ from unittest import mock
 import lifecycle
 import observer
 import oracle
+import shared
 import spec
 
 
@@ -49,6 +51,26 @@ def synthetic_snapshot(data=0, control=0, recovery=0):
 
 
 class ContractTests(unittest.TestCase):
+    def test_original_http_observation_and_loopback_disconnects(self):
+        files = shared.fixture_files()
+        for source in (shared.HERE / 'transport.mjs', shared.HERE / 'test_transport.mjs',
+                       shared.ROOT / 'experiments/object-overload/arrival_clock.mjs',
+                       shared.ROOT / 'experiments/object-service/client_transport.mjs'):
+            self.assertIn(source, files)
+        subprocess.run(['node', '--test', 'test_transport.mjs'], cwd=shared.HERE,
+                       check=True, timeout=30)
+
+    def test_transport_diagnostics_never_resolve_an_acquisition(self):
+        for operation in ('execute', 'status'):
+            planned = {'load-0': {'phase': 'load', 'operation': operation}}
+            for stage in ('fetch', 'body', 'record', 'rebuild'):
+                terminal = {'event': 'http_error', 'transport': {'stage': stage, 'sent': True,
+                            'headers': True, 'body_complete': True, 'incomplete': False}}
+                calls = {'load-0': {'reply': None, 'terminal': terminal, 'rejection': None}}
+                with self.subTest(operation=operation, stage=stage):
+                    with self.assertRaisesRegex(oracle.Rejected, 'cohort-acquire-unresolved'):
+                        oracle.expected_cohort(planned, calls)
+
     def test_fixed_counts_and_original_profiles(self):
         plan = spec.matrix_plan()
         self.assertEqual((plan['measured_inserts'], plan['seed_inserts'], len(plan['cells'])), (5632, 2048, 8))

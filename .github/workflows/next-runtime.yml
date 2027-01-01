@@ -72,6 +72,9 @@ jobs:
           if [ "$SCAP_CONTRACT" = object-overload ]; then
             node --test experiments/object-overload/test_schedule.mjs
           fi
+          if [ "$SCAP_CONTRACT" = equal-seed-load ] || [ "$SCAP_CONTRACT" = group-width-load ]; then
+            node --test experiments/equal-seed-load/test_transport.mjs
+          fi
           if [ "$SCAP_CONTRACT" = group-commit ]; then
             python3 -B experiments/group-commit/model.py
           fi
