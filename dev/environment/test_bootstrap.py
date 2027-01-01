@@ -19,6 +19,11 @@ def checkout(root):
     (repo / 'Cargo.toml').write_text('[workspace]\nmembers=[]\n')
     (repo / 'Cargo.lock').write_text('version=4\n')
     (repo / 'rust-toolchain.toml').write_text('[toolchain]\nchannel="1.90.0"\n')
+    cloud = repo/'crates/cloud'
+    cloud.mkdir(parents=True)
+    (cloud/'rust-toolchain.toml').write_text('[toolchain]\nchannel="1.101.0"\n')
+    for name in ('Cargo.toml', 'Cargo.lock'):
+        (cloud/name).write_text('version=4\n')
     (repo / 'experiments/object-network').mkdir(parents=True)
     for name in ('Cargo.toml', 'Cargo.lock'):
         (repo / 'experiments/object-network' / name).write_text('version=4\n')
@@ -54,6 +59,10 @@ class FakeCommands:
         if self.failure == name: raise b.Blocked('fixture stage failure')
         if name == 'install-rustup':
             (self.prefix / 'cargo').mkdir()
+        if name == 'cloud-llvm-smoke':
+            return 'cargo-llvm-cov 0.9.4\n'
+        if name == 'cloud-vendor':
+            return '[source.crates-io]\nreplace-with="cloud"\n[source.cloud]\ndirectory="/fixture-only/cloud-vendor"\n'
         if name == 'vendor-locked-dependencies':
             if self.drift: self.drift.write_text('changed during prepare')
             return '[source.crates-io]\nreplace-with="vendored"\n[source.vendored]\ndirectory="/fixture-only/vendor"\n'
@@ -72,12 +81,12 @@ class UtilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo, _ = checkout(Path(tmp))
             first = b.dependency_inputs(repo)
-            self.assertEqual(len(first), 5)
+            self.assertEqual(len(first), 8)
             (repo/'target').mkdir(); (repo/'target/Cargo.toml').write_text('junk')
             (repo/'README.md').write_text('new docs')
             self.assertEqual(first, b.dependency_inputs(repo))
-            (repo/'crates').mkdir(); (repo/'crates/Cargo.toml').write_text('extra')
-            self.assertEqual(len(b.dependency_inputs(repo)), 6)
+            (repo/'crates/Cargo.toml').write_text('extra')
+            self.assertEqual(len(b.dependency_inputs(repo)), 9)
     def test_inventory_rejects_missing_wrong_pin_and_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, _ = checkout(Path(tmp))
@@ -85,7 +94,7 @@ class UtilityTests(unittest.TestCase):
             pin.write_text('[toolchain]\nchannel="stable"\n')
             with self.assertRaises(b.Blocked): b.dependency_inputs(repo)
             pin.write_text('[toolchain]\nchannel="1.90.0"\n')
-            extra = repo/'crates'; extra.mkdir()
+            extra = repo/'crates'
             (extra/'Cargo.toml').symlink_to(repo/'Cargo.toml')
             with self.assertRaises(b.Blocked): b.dependency_inputs(repo)
             (extra/'Cargo.toml').unlink(); (repo/'Cargo.lock').unlink()
@@ -254,6 +263,42 @@ class PreparationTests(unittest.TestCase):
             self.assertEqual(result['node_archive_sha256'], b.NODE_SHA256)
             vendor = next(r for r in commands.records if r['stage']=='vendor-locked-dependencies')['argv']
             self.assertIn('--locked',vendor); self.assertIn('--sync',vendor)
+    def test_cloud_uses_a_distinct_toolchain_and_offline_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo,prefix,commands,state = self.execute(Path(tmp))
+            self.assertEqual(state['cloud']['rust'], '1.101.0')
+            recorded = {r['stage']:r.get('argv') for r in commands.records}
+            cloud = str(repo/'crates/cloud/Cargo.toml')
+            self.assertNotIn(cloud, recorded['vendor-locked-dependencies'])
+            self.assertIn(cloud, recorded['cloud-vendor'])
+            for stage in ('cloud-offline-metadata','cloud-offline-compile'):
+                argv, env = recorded[stage], dict(commands.environments)[stage]
+                self.assertIn('--frozen',argv)
+                self.assertIn(cloud,argv)
+                self.assertEqual(env['CARGO_HOME'], str(prefix/'cloud-offline'))
+                self.assertTrue(env['PATH'].startswith(str(prefix/'cloud-tools/bin')+':'))
+                self.assertEqual(env['CARGO_NET_OFFLINE'],'true')
+            self.assertIn('--no-run',recorded['cloud-offline-compile'])
+            config = prefix/'cloud-offline/config.toml'
+            config.write_text('changed')
+            with self.assertRaisesRegex(b.Blocked,'Cloud runtime configuration changed'):
+                b.check_ready(repo,prefix)
+            (repo/'crates/cloud/rust-toolchain.toml').write_text('[toolchain]\nchannel="stable"\n')
+            with self.assertRaisesRegex(b.Blocked,'Unexpected cloud Rust toolchain'):
+                b.dependency_inputs(repo)
+
+    def test_cloud_rejects_bad_source_or_old_tool(self):
+        for stage in ('cloud-vendor','cloud-llvm-smoke'):
+            with self.subTest(stage=stage),tempfile.TemporaryDirectory() as tmp:
+                before = FakeCommands.run
+                def run(commands,name,argv,**kwargs):
+                    return '' if name==stage else before(commands,name,argv,**kwargs)
+                with mock.patch.object(FakeCommands,'run',run):
+                    _,prefix,_,state = self.execute(Path(tmp))
+                self.assertIsNone(state)
+                self.assertTrue((prefix/'BLOCKED.json').is_file())
+                self.assertFalse((prefix/'READY.json').exists())
+
     def test_isolate_only_the_four_exact_native_probe_locks_and_retain_drift_protection(self):
         probes = ('raft-durability','rocks-durability','slate-readiness','turso-boundary')
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,6 +320,8 @@ class PreparationTests(unittest.TestCase):
     def test_every_downstream_failure_never_writes_ready(self):
         stages = ('download-rustup','download-rustup-checksum','install-rustup','install-stable','install-nightly',
                   'install-llvm-cov','create-venv','install-coverage','download-seaweed','download-node',
+                  'cloud-stable','cloud-nightly','cloud-llvm-cov','cloud-vendor',
+                  'cloud-offline-metadata','cloud-offline-compile','cloud-llvm-smoke',
                   'vendor-locked-dependencies','offline-metadata-0','offline-metadata-1','native-compile-probe')
         for stage in stages:
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as tmp:

@@ -32,7 +32,7 @@ RUN python3 /usr/local/lib/scap-environment/bootstrap.py prepare \
       --evidence /opt/scap-build-evidence \
  && chmod 755 /usr/local/bin/scap-enter /usr/local/bin/scap-validate \
  && rm -rf /tmp/scap-source /opt/scap/cargo/registry /opt/scap/cargo/git \
-           /opt/scap/rustup/downloads /opt/scap/rustup/tmp /opt/scap/smoke/target /opt/scap/native-probe-target
+           /opt/scap/rustup/downloads /opt/scap/rustup/tmp /opt/scap/smoke/target /opt/scap/native-probe-target /opt/scap/cloud-compile
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/scap-enter"]
 CMD ["bash"]

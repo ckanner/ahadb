@@ -6,7 +6,7 @@
 
 [执行路线图](docs/ahadb-v1/roadmap.md) · [阶段状态](docs/ahadb-v1/progress.md) · [版本锁定依据](docs/ahadb-v1/versions.md) · [网络与 I/O](docs/ahadb-v1/network-io.md) · [Kubernetes 双云部署](docs/ahadb-v1/kubernetes.md)
 
-**产品路线 A，提交协议 B。** 优先保证热库低延迟与可用性。多个工作区共享跨可用区的多数派日志，后台将连续日志和检查点归档到 S3 或 TOS。对象存储短时不可用时，[已就绪热库必须在安全容量内继续写](docs/ahadb-v1/hot-writes.md)。目前代码仍在每笔提交时等待对象存储，暂不具备这项能力。
+**产品路线 A，提交协议 B。** 优先保证热库低延迟与可用性。多个工作区共享跨可用区的多数派日志，后台将连续日志和检查点归档到 S3 或 TOS。对象存储短时不可用时，[已就绪热库必须在安全容量内继续写](docs/ahadb-v1/hot-writes.md)。当前可运行的服务仍在每笔提交时等待对象存储。新工作区已实现[单库决策账本](docs/ahadb-v1/decision.md)，尚未提供多数派服务或断桶写入。
 
 **执行与复制分工。** 先用 [Turso Database 验证同库并行事务](docs/ahadb-v1/transactions.md)，用 [TiKV raft-rs 驱动共享日志](docs/ahadb-v1/quorum.md)，首选 Raft Engine 做持久化验证。每个活跃库由一台执行节点并行处理多个事务，另一可用区预热接管。当前 [双版本实验](docs/ahadb-v1/snapshot-probe.md) 已发现快照时机差异。新内核和日志路径尚未接入服务。
 

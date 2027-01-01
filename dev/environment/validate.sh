@@ -27,7 +27,7 @@ finish() {
   exit "$code"
 }
 trap finish EXIT
-unset LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+unset LLVM_PROFILE_FILE CARGO_LLVM_COV_TARGET_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 unset NODE_OPTIONS NODE_PATH NODE_V8_COVERAGE
 # Validate the evidence boundary first, then record missing/wrong tools as a
 # failed run. A missing executable must not make path-boundary tests pass.
@@ -52,10 +52,35 @@ cargo +1.90.0 clippy --workspace --all-targets --all-features --frozen -- -D war
 cargo +1.90.0 test --workspace --lib --bins --all-features --frozen -- --test-threads=1 \
   2>&1 | tee "$SCAP_EVIDENCE/stable-unit.log"
 export CARGO_TARGET_DIR="$target_root/coverage-unit"
+export CARGO_LLVM_COV_TARGET_DIR="$target_root/root-instrumented"
+cargo +nightly-2025-09-18 llvm-cov clean --workspace
 cargo +nightly-2025-09-18 llvm-cov --workspace --lib --bins --all-features --frozen \
   --branch --no-cfg-coverage --no-cfg-coverage-nightly --json \
   --output-path "$SCAP_EVIDENCE/unit.json" -- --test-threads=1 2>&1 | tee "$SCAP_EVIDENCE/unit.log"
-python3 scripts/check_unit_coverage.py "$SCAP_EVIDENCE/unit.json" 2>&1 | tee "$SCAP_EVIDENCE/unit-counters.log"
+(
+  cd "$repo/crates/cloud"
+  prefix=${SCAP_ENV_PREFIX:-/opt/scap}
+  if [ -f "$prefix/cloud-offline/config.toml" ]; then
+    export CARGO_HOME="$target_root/cloud-cargo"
+    mkdir "$CARGO_HOME"
+    cp "$prefix/cloud-offline/config.toml" "$CARGO_HOME/config.toml"
+    export PATH="$prefix/cloud-tools/bin:$PATH"
+  fi
+  cargo +nightly-2027-01-01 llvm-cov --version | grep -Fx 'cargo-llvm-cov 0.9.4'
+  export CARGO_TARGET_DIR="$target_root/cloud-stable"
+  cargo +1.101.0 fmt --all -- --check
+  cargo +1.101.0 clippy --workspace --all-targets --all-features --frozen -- -D warnings
+  cargo +1.101.0 test --workspace --lib --bins --all-features --frozen -- --test-threads=1
+  export CARGO_TARGET_DIR="$target_root/cloud-unit"
+  export CARGO_LLVM_COV_TARGET_DIR="$target_root/cloud-instrumented"
+  cargo +nightly-2027-01-01 llvm-cov clean --workspace
+  cargo +nightly-2027-01-01 llvm-cov --workspace --lib --bins --all-features --frozen \
+    --branch --no-cfg-coverage --no-cfg-coverage-nightly --json \
+    --output-path "$SCAP_EVIDENCE/cloud-unit.json" -- --test-threads=1
+) >"$SCAP_EVIDENCE/cloud-unit.log" 2>&1
+cat "$SCAP_EVIDENCE/cloud-unit.log"
+python3 scripts/check_unit_coverage.py "$SCAP_EVIDENCE/unit.json" \
+  --cloud-report "$SCAP_EVIDENCE/cloud-unit.json" 2>&1 | tee "$SCAP_EVIDENCE/unit-counters.log"
 "$SCAP_PYTHON" -m coverage erase
 "$SCAP_PYTHON" -m coverage run --branch --source=scripts -m unittest discover -s tests/tooling 2>&1 | tee "$SCAP_EVIDENCE/tooling.log"
 "$SCAP_PYTHON" -m coverage report --show-missing --fail-under=100 2>&1 | tee "$SCAP_EVIDENCE/tooling-counters.log"
@@ -78,7 +103,7 @@ python3 -m unittest discover -s experiments/resource-limits -p 'test_*.py' -v \
   2>&1 | tee "$SCAP_EVIDENCE/resource-fixture-tests.log"
 python3 -m unittest discover -s experiments/bounded-transport -p 'test_*.py' -v \
   2>&1 | tee "$SCAP_EVIDENCE/transport-fixture-tests.log"
-unset LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+unset LLVM_PROFILE_FILE CARGO_LLVM_COV_TARGET_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export CARGO_TARGET_DIR="$target_root/network-release"
 cargo +1.90.0 fmt --manifest-path experiments/object-network/Cargo.toml --all -- --check
 cargo +1.90.0 clippy --manifest-path experiments/object-network/Cargo.toml --all-targets --frozen -- -D warnings
