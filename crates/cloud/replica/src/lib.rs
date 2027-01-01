@@ -126,7 +126,7 @@ impl Replica {
     pub fn drive(
         &mut self,
         input: Input,
-        publish: &mut impl FnMut(Authority) -> bool,
+        publish: &mut dyn FnMut(Authority) -> bool,
     ) -> Result<Turn> {
         let Some(mut inbox) = self.inbox.take() else {
             return Err(Error::Unavailable);
@@ -143,7 +143,7 @@ impl Replica {
     fn step(
         &mut self,
         input: Input,
-        publish: &mut impl FnMut(Authority) -> bool,
+        publish: &mut dyn FnMut(Authority) -> bool,
         inbox: &mut Inbox,
     ) -> Result<Turn> {
         let plan = match input {

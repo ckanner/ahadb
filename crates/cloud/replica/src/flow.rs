@@ -49,7 +49,7 @@ impl Flow {
         &mut self,
         status: Status,
         inbox: &mut Inbox,
-        publish: &mut impl FnMut(Authority) -> bool,
+        publish: &mut dyn FnMut(Authority) -> bool,
     ) -> Step {
         if !self.align(status) {
             return refuse(inbox.take(self.width));
