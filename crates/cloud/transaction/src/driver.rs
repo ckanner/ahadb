@@ -5,6 +5,7 @@ use std::path::Path;
 
 enum Pending {
     Ordinary(Query),
+    Receipts(Box<[Lookup]>),
     Events(Box<EventQuery>),
 }
 
@@ -82,6 +83,15 @@ impl Node {
     /// the response to a new request. A new term disposes of the waiter.
     pub fn read(&mut self, query: Query) -> Result<Output> {
         self.step(raft::Event::Read, Some(Pending::Ordinary(query)))
+    }
+
+    /// Freeze the complete set before starting ReadIndex. Later arrivals must
+    /// use a new barrier, even when the current confirmation has not arrived.
+    pub fn read_receipts(&mut self, lookups: &[Lookup]) -> Result<Output> {
+        if !(1..=sql::MAX_MEMBERS).contains(&lookups.len()) {
+            return Err(Error::Invalid);
+        }
+        self.step(raft::Event::Read, Some(Pending::Receipts(lookups.into())))
     }
 
     /// Shares the same single outstanding read and quorum barrier as read().
@@ -188,6 +198,7 @@ impl Node {
             }),
             None => None,
         };
+        let mut receipts = None;
         let mut answer = None;
         let mut events = None;
         if let Some(barrier) = result.barrier {
@@ -197,6 +208,30 @@ impl Node {
             }
             match query {
                 Pending::Ordinary(q) => answer = Some((id, machine.read(q))),
+                Pending::Receipts(items) => {
+                    let decisions = items
+                        .iter()
+                        .map(|&lookup| {
+                            let Lookup {
+                                scope,
+                                subject,
+                                request,
+                            } = lookup;
+                            let result = machine.read(Query::Lookup {
+                                scope,
+                                subject,
+                                request,
+                            });
+                            Decision { lookup, result }
+                        })
+                        .collect();
+                    receipts = Some(Receipts {
+                        read: id,
+                        head: machine.head(),
+                        active: machine.active,
+                        decisions,
+                    });
+                }
                 Pending::Events(q) => events = Some((id, machine.read_events(*q))),
             }
         }
@@ -217,6 +252,7 @@ impl Node {
             admission,
             answer,
             events,
+            receipts,
         })
     }
 }

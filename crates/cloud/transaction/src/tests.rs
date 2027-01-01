@@ -1571,3 +1571,137 @@ fn event_missing_prefix_cannot_ack_an_otherwise_recovered_sql_row() {
         Err(EventError::Inconsistent)
     );
 }
+
+impl Cluster {
+    fn batch_result(&mut self, mut start: Output) -> Option<Receipts> {
+        assert!(start.answer.is_none() && start.events.is_none());
+        let mut answer = start.receipts.take();
+        let mut q = VecDeque::from(start.packets);
+        let mut bound = 0;
+        while let Some(p) = q.pop_front() {
+            bound += 1;
+            assert!(bound < 512);
+            let m = &p.packet.message;
+            let next = self.node(m.to).receive(m.from, p).unwrap();
+            assert!(next.answer.is_none() && next.events.is_none());
+            if let Some(got) = next.receipts {
+                assert!(answer.replace(got).is_none());
+            }
+            q.extend(next.packets);
+        }
+        answer
+    }
+}
+
+#[test]
+fn receipts_share_one_new_barrier_but_not_authentication_or_results() {
+    let mut c = Cluster::new(seed());
+    let before = c.view(1).0;
+    let one = write(1, 1, 0);
+    let two = write(2, 2, 0);
+    let o = c.node(1).write(before, &[one, two]).unwrap();
+    c.commit(o);
+    let head = c.view(1).0;
+    let first = c.check(1, lookup(one));
+    let second = c.check(1, lookup(two));
+    assert!(matches!(first, Ok(Answer::Committed(_))) && first != second);
+    let a = Lookup {
+        scope: head.authority.scope,
+        subject: id(90),
+        request: one.request,
+    };
+    let b = Lookup {
+        request: two.request,
+        ..a
+    };
+    let wrong = Lookup {
+        scope: Scope {
+            tenant: id(99),
+            ..a.scope
+        },
+        ..a
+    };
+    let other = Lookup {
+        subject: id(91),
+        ..a
+    };
+    let update = Lookup {
+        request: Request {
+            fingerprint: [6; 32],
+            ..a.request
+        },
+        ..a
+    };
+    let future = Lookup {
+        request: write(3, 3, 0).request,
+        ..a
+    };
+    let mut requests = vec![b, wrong, a, other, update, future];
+    requests.resize(16, b);
+    assert!(matches!(c.node(1).read_receipts(&[]), Err(Error::Invalid)));
+    assert!(matches!(
+        c.node(1).read_receipts(&[a; 17]),
+        Err(Error::Invalid)
+    ));
+    let out = c.node(1).read_receipts(&requests).unwrap();
+    let read = out.read.unwrap();
+    assert!(out.receipts.is_none());
+    assert!(matches!(
+        c.node(1).read_receipts(&[future]),
+        Err(Error::Raft(raft::Error::Busy))
+    ));
+    let snapshot = requests.clone();
+    requests.fill(future);
+    let answers = c.batch_result(out).unwrap();
+    assert_eq!(answers.read, read);
+    assert_eq!(answers.head, head);
+    assert!(answers.active);
+    assert_eq!(answers.decisions.len(), 16);
+    for (d, expected) in answers.decisions.iter().zip(&snapshot) {
+        assert_eq!(&d.lookup, expected);
+    }
+    let got: Vec<_> = answers
+        .decisions
+        .into_vec()
+        .into_iter()
+        .map(|d| d.result)
+        .collect();
+    assert_eq!(got[0], second);
+    assert_eq!(got[1], Err(Reject::Denied));
+    assert_eq!(got[2], first);
+    assert_eq!(got[3], Err(Reject::Denied));
+    assert_eq!(got[4], Err(Reject::IdentityMismatch));
+    assert_eq!(got[5], Ok(Answer::Unknown));
+    assert!(got[6..].iter().all(|row| row == &second));
+    let out = c.node(1).control(head, Control::Revoke(id(90))).unwrap();
+    c.commit(out);
+    let out = c.node(1).read_receipts(&[a]).unwrap();
+    let next = c.batch_result(out).unwrap();
+    assert_ne!(next.read, read);
+    assert_ne!(next.head.authority, head.authority);
+    assert_eq!(next.decisions[0].result, Err(Reject::Denied));
+}
+
+#[test]
+fn isolated_receipt_set_has_no_success_without_a_new_majority() {
+    let mut c = Cluster::new(seed());
+    let a = Lookup {
+        scope: authority().scope,
+        subject: id(90),
+        request: write(1, 1, 0).request,
+    };
+    let out = c.node(1).read_receipts(&[a]).unwrap();
+    assert!(out.read.is_some() && out.receipts.is_none());
+    let dropped = out.packets;
+    for _ in 0..40 {
+        let o = c.node(1).tick().unwrap();
+        assert!(o.receipts.is_none());
+    }
+    assert!(!c.node(1).status().unwrap().ready);
+    assert!(c.node(1).pending.is_none());
+    for p in dropped {
+        let m = &p.packet.message;
+        let out = c.node(m.to).receive(m.from, p).unwrap();
+        assert!(c.batch_result(out).is_none());
+    }
+}
