@@ -595,3 +595,470 @@ fn missing_prior_or_foreign_path_during_publication_freezes_both_groups() {
         rejected(&root);
     }
 }
+
+fn cut(p: Progress, bytes: &[u8]) -> Anchor {
+    Anchor {
+        index: p.last_index,
+        term: p.last_term,
+        digest: p.digest,
+        state: image_digest(bytes),
+        voters: [ID.volume_incarnation; 3],
+    }
+}
+
+fn next(v: &mut Volume, index: u64, bytes: &[u8]) -> (Progress, Anchor) {
+    let p = v
+        .persist(A, &[entry(index, index)], Some(&state(index, index)))
+        .unwrap();
+    (p, cut(p, bytes))
+}
+
+fn interrupt(v: &mut Volume, anchor: Anchor, image: &[u8], phase: RollPhase) {
+    let mut observed = Vec::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        v.compact(A, anchor, image, &mut |s| {
+            observed.push(s);
+            assert_ne!(s, phase, "stop before returning");
+        })
+    }));
+    assert!(result.is_err());
+    assert_eq!(observed.last(), Some(&phase));
+    frozen(v);
+}
+
+#[test]
+fn old_and_new_witnesses_select_only_the_exact_durable_generation() {
+    let first = b"snapshot 1";
+    let second = b"snapshot 2";
+    for rolled in [false, true] {
+        for phase in [
+            RollPhase::GenerationDurable,
+            RollPhase::PointerStaged,
+            RollPhase::PointerDurable,
+        ] {
+            let (_tmp, root) = path();
+            let mut v = Volume::create(&root, ID, &[A]).unwrap();
+            let (_, old) = next(&mut v, 1, first);
+            let previous = rolled.then(|| {
+                v.compact(A, old, first, &mut |_| {}).unwrap();
+                old
+            });
+            let (_, a) = next(&mut v, 2, second);
+            let (tip, _) = next(&mut v, 3, b"latest");
+            interrupt(&mut v, a, second, phase);
+            drop(v);
+            assert!(Volume::recover_exact(&root, ID, &[(A, tip)]).is_err());
+            assert!(Volume::recover_roll(&root, ID, (A, tip), a, Recovery::Strict).is_err());
+            let mode = Recovery::Transition { previous };
+            let after = phase == RollPhase::PointerDurable;
+            let established = if after { Some(a) } else { previous };
+            let stale = Progress {
+                term: tip.term + 1,
+                ..tip
+            };
+            assert!(Volume::recover_roll(&root, ID, (A, stale), a, mode).is_err());
+            if phase == RollPhase::PointerStaged {
+                // A torn, unreferenced file isn't an authoritative witness.
+                fs::write(root.join("roll.pending"), b"short").unwrap();
+            }
+            let (mut ready, image) = Volume::recover_roll(&root, ID, (A, tip), a, mode).unwrap();
+            assert_eq!(ready.anchor(), established);
+            assert_eq!(image.as_ref().map(|i| i.anchor), established);
+            assert_eq!(
+                image.map(|i| i.bytes),
+                established.map(|_| if after { second } else { first }.to_vec())
+            );
+            assert_eq!(ready.entry(A, 3).unwrap().unwrap(), entry(3, 3));
+            assert_eq!(ready.progress(A).unwrap(), tip);
+            let (current, latest) = next(&mut ready, 4, &[7]);
+            ready.compact(A, latest, &[7], &mut |_| {}).unwrap();
+            assert_eq!(ready.entry(A, 3).unwrap(), None);
+            drop(ready);
+            let (ready, _) =
+                Volume::recover_roll(&root, ID, (A, current), latest, Recovery::Strict).unwrap();
+            assert_eq!(ready.anchor(), Some(latest));
+            assert_eq!(root.read_dir().unwrap().count(), 2);
+        }
+    }
+}
+
+#[test]
+fn missing_or_damaged_selected_generation_never_falls_back() {
+    let (_tmp, root) = path();
+    let mut v = Volume::create(&root, ID, &[A]).unwrap();
+    let (p, a) = next(&mut v, 1, b"abc");
+    interrupt(&mut v, a, b"abc", RollPhase::PointerDurable);
+    drop(v);
+    let fresh = root.join("roll-0000000000000001");
+    let file = fresh.join("image");
+    let open = || {
+        Volume::recover_roll(
+            &root,
+            ID,
+            (A, p),
+            a,
+            Recovery::Transition { previous: None },
+        )
+    };
+    fs::write(&file, b"wrong").unwrap();
+    assert!(open().is_err());
+    fs::remove_file(&file).unwrap();
+    assert!(open().is_err());
+    symlink(root.join("checkpoint"), &file).unwrap();
+    assert!(open().is_err());
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, b"abc").unwrap();
+    // Put the alias outside the private root to exercise the inode check
+    // independently of the unknown-name rejection.
+    fs::hard_link(&file, root.with_extension("copy")).unwrap();
+    assert!(open().is_err());
+    fs::remove_file(root.with_extension("copy")).unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(MAX_SNAPSHOT_BYTES as u64 + 1)
+        .unwrap();
+    assert!(open().is_err());
+    fs::write(&file, b"abc").unwrap();
+    let extra = fresh.join("unknown");
+    fs::write(&extra, []).unwrap();
+    assert!(open().is_err());
+    fs::remove_file(extra).unwrap();
+    fs::rename(fresh.join("log"), fresh.join("lost")).unwrap();
+    fs::write(fresh.join("log"), []).unwrap();
+    assert!(open().is_err());
+    fs::remove_file(fresh.join("log")).unwrap();
+    fs::rename(fresh.join("lost"), fresh.join("log")).unwrap();
+    assert!(root.join("log").is_dir());
+    assert!(open().is_ok());
+    assert!(!root.join("log").exists());
+}
+
+#[test]
+fn unknown_artifacts_are_never_interpreted_as_disposable_roll_files() {
+    let (_tmp, root) = path();
+    let mut v = Volume::create(&root, ID, &[A]).unwrap();
+    let (p, a) = next(&mut v, 1, b"abc");
+    interrupt(&mut v, a, b"abc", RollPhase::PointerStaged);
+    drop(v);
+    let fresh = root.join("roll-0000000000000001");
+    let pending = root.join("roll.pending");
+    let open = || {
+        Volume::recover_roll(
+            &root,
+            ID,
+            (A, p),
+            a,
+            Recovery::Transition { previous: None },
+        )
+    };
+    for extra in [
+        root.join("pending"),
+        root.join("roll-00000000000000ff"),
+        fresh.join("unknown"),
+        fresh.join("log/unexpected"),
+        fresh.join("log/1234567890123456.notraft"),
+        fresh.join("log/123z567890123456.raftlog"),
+    ] {
+        fs::write(&extra, b"private").unwrap();
+        assert!(open().is_err());
+        assert_eq!(fs::read(&extra).unwrap(), b"private");
+        assert!(pending.exists());
+        fs::remove_file(extra).unwrap();
+    }
+    fs::remove_dir_all(fresh.join("log")).unwrap();
+    fs::write(fresh.join("log"), b"wrong").unwrap();
+    assert!(open().is_err());
+    fs::remove_file(fresh.join("log")).unwrap();
+    fs::remove_file(fresh.join("image")).unwrap();
+    assert!(open().is_ok());
+    assert!(!fresh.exists());
+    assert!(!pending.exists());
+    // An explicit retry after successful cleanup must also be harmless.
+    assert!(open().is_ok());
+}
+
+#[test]
+fn candidate_must_match_single_group_tip_and_image_before_io() {
+    for groups in [&[A, B][..], &[A][..]] {
+        let (_tmp, root) = path();
+        let mut v = Volume::create(&root, ID, groups).unwrap();
+        let (p, a) = next(&mut v, 1, b"abc");
+        let mut install = |anchor, bytes: &[u8]| v.compact(A, anchor, bytes, &mut |_| {});
+        if groups.len() > 1 {
+            assert!(matches!(install(a, b"abc"), Err(Error::Roster)));
+            continue;
+        }
+        assert!(matches!(
+            install(Anchor { index: 0, ..a }, b"abc"),
+            Err(Error::Mismatch)
+        ));
+        assert!(matches!(
+            install(Anchor { index: 2, ..a }, b"abc"),
+            Err(Error::Mismatch)
+        ));
+        assert!(matches!(install(a, b"a"), Err(Error::Mismatch)));
+        assert!(matches!(
+            install(a, &vec![0; MAX_SNAPSHOT_BYTES + 1]),
+            Err(Error::Capacity)
+        ));
+        install(a, b"abc").unwrap();
+        assert_eq!(v.progress(A).unwrap(), p);
+        assert!(v.compact(A, a, b"abc", &mut |_| {}).is_err());
+        let (_, new) = next(&mut v, 2, b"after");
+        let base = root.join("roll-0000000000000001");
+        let check = || v.directory.check_layout();
+        fs::write(base.join("extra"), []).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(base.join("extra")).unwrap();
+        fs::rename(base.join("log"), root.with_extension("moved")).unwrap();
+        fs::write(base.join("log"), []).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(base.join("log")).unwrap();
+        fs::rename(root.with_extension("moved"), base.join("log")).unwrap();
+        fs::write(base.join("image"), b"abc!").unwrap();
+        assert!(v.compact(A, new, b"after", &mut |_| {}).is_err());
+        frozen(&mut v);
+    }
+}
+
+#[test]
+fn every_roll_and_recovery_sync_is_a_fail_stop_boundary() {
+    for stop in 1..=6 {
+        let (_tmp, root) = path();
+        let mut v = Volume::create(&root, ID, &[A]).unwrap();
+        let (p, a) = next(&mut v, 1, b"x");
+        let mut calls = 0;
+        let result = v.compact_with(A, a, b"x", &mut |_| {}, &mut |file| {
+            calls += 1;
+            if calls == stop {
+                return Err(io::Error::other("media barrier failed"));
+            }
+            file.sync_all()
+        });
+        assert!(
+            matches!(result, Err(Error::Io(_))),
+            "sync {stop} of {calls}"
+        );
+        assert_eq!(calls, stop);
+        frozen(&mut v);
+        drop(v);
+        let mode = Recovery::Transition { previous: None };
+        assert!(
+            Volume::recover_with(&root, ID, (A, p), a, mode, &mut |_| Err(io::Error::other(
+                "seal failed"
+            )))
+            .is_err()
+        );
+        let (v, image) = Volume::recover_roll(&root, ID, (A, p), a, mode).unwrap();
+        assert_eq!(v.progress(A).unwrap(), p);
+        assert_eq!(image.is_some(), stop >= 5);
+    }
+}
+
+#[test]
+fn prior_damage_reread_failures_and_retirement_errors_isolate_the_handle() {
+    for problem in [
+        "layout",
+        "old head",
+        "chain",
+        "image",
+        "log",
+        "staged",
+        "bad staged",
+        "rename",
+        "unexpected",
+        "root alias",
+        "retired",
+        "late image",
+        "late log",
+        "bad head",
+    ] {
+        let (_tmp, root) = path();
+        let mut v = Volume::create(&root, ID, &[A]).unwrap();
+        let (_, mut a) = next(&mut v, 1, b"x");
+        assert!(matches!(
+            v.compact(B, a, b"x", &mut |_| {}),
+            Err(Error::UnknownGroup)
+        ));
+        let head = root.join("checkpoint");
+        let pending = root.join("roll.pending");
+        let base = root.join("roll-0000000000000001");
+        let backup = root.with_extension("backup");
+        match problem {
+            "layout" => fs::write(root.join("extra"), []).unwrap(),
+            "old head" => fs::write(&head, b"torn").unwrap(),
+            "chain" => a.digest = [0; 32],
+            _ => {}
+        }
+        let mut count = 0;
+        let result = v.compact_with(
+            A,
+            a,
+            b"x",
+            &mut |phase| match (problem, phase) {
+                ("staged", RollPhase::GenerationDurable) => {
+                    fs::write(&pending, b"occupied").unwrap()
+                }
+                ("bad staged", RollPhase::PointerStaged) => fs::write(&pending, b"torn").unwrap(),
+                ("rename", RollPhase::PointerStaged) => {
+                    fs::remove_file(&head).unwrap();
+                    fs::create_dir(&head).unwrap();
+                }
+                ("unexpected", RollPhase::PointerStaged) => {
+                    fs::write(root.join("extra"), []).unwrap()
+                }
+                ("root alias", RollPhase::PointerStaged) => {
+                    fs::rename(&root, &backup).unwrap();
+                    symlink(&backup, &root).unwrap();
+                }
+                ("bad head", RollPhase::PointerDurable) => fs::write(&head, b"torn").unwrap(),
+                ("retired", RollPhase::PointerDurable) => {
+                    fs::write(root.join("log/unowned"), []).unwrap()
+                }
+                ("late image", RollPhase::PointerDurable) => {
+                    fs::write(base.join("image"), b"z").unwrap()
+                }
+                ("late log", RollPhase::PointerDurable) => {
+                    fs::remove_file(base.join("log/LOCK")).unwrap()
+                }
+                _ => {}
+            },
+            &mut |file| {
+                count += 1;
+                file.sync_all()?;
+                match (problem, count) {
+                    ("image", 3) => fs::write(base.join("image"), b"torn")?,
+                    ("log", 3) => fs::remove_file(base.join("log/LOCK"))?,
+                    _ => {}
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err(), "{problem}");
+        frozen(&mut v);
+    }
+}
+
+#[test]
+fn reconciliation_checks_expected_paths_before_removing_any_artifacts() {
+    let (_tmp, root) = path();
+    let mut v = Volume::create(&root, ID, &[A]).unwrap();
+    let (p, a) = next(&mut v, 1, b"x");
+    let mode = Recovery::Transition { previous: None };
+    let open = || Volume::recover_roll(&root, ID, (A, p), a, mode);
+    assert!(open().is_err()); // exclusive root
+    interrupt(&mut v, a, b"x", RollPhase::PointerStaged);
+    drop(v);
+    let pending = root.join("roll.pending");
+    let head = root.join("checkpoint");
+    let fresh = root.join("roll-0000000000000001");
+    let parked = root.with_extension("parked");
+    fs::rename(&head, &parked).unwrap();
+    assert!(open().is_err());
+    fs::rename(&parked, &head).unwrap();
+    assert!(
+        Volume::recover_roll(
+            &root,
+            ID,
+            (A, p),
+            a,
+            Recovery::Transition { previous: Some(a) }
+        )
+        .is_err()
+    );
+    for file in [
+        fresh.clone(),
+        fresh.join("image"),
+        fresh.join("log/LOCK"),
+        pending.clone(),
+    ] {
+        fs::rename(&file, &parked).unwrap();
+        symlink(&parked, &file).unwrap();
+        assert!(open().is_err(), "{}", file.display());
+        fs::remove_file(&file).unwrap();
+        fs::rename(&parked, &file).unwrap();
+        assert!(fresh.exists());
+        assert!(pending.exists());
+    }
+    fs::rename(root.join("log/LOCK"), &parked).unwrap();
+    assert!(open().is_err());
+    fs::rename(&parked, root.join("log/LOCK")).unwrap();
+    let mut count = 0;
+    assert!(
+        Volume::recover_with(&root, ID, (A, p), a, mode, &mut |file| {
+            count += 1;
+            if count == 3 {
+                fs::remove_file(&pending)?;
+            }
+            file.sync_all()
+        })
+        .is_err()
+    );
+    assert!(fresh.exists());
+    assert!(!pending.exists());
+    let (mut v, _) = open().unwrap();
+    v.compact(A, a, b"x", &mut |_| {}).unwrap();
+    let backup = root.with_extension("prev");
+    fs::rename(&root, &backup).unwrap();
+    assert!(v.directory.check_layout().is_err());
+    fs::rename(&backup, &root).unwrap();
+    fs::rename(&fresh, &parked).unwrap();
+    symlink(&parked, &fresh).unwrap();
+    assert!(v.directory.check_layout().is_err());
+    fs::remove_file(&fresh).unwrap();
+    fs::rename(&parked, &fresh).unwrap();
+    drop(v);
+    fs::remove_file(fresh.join("log/LOCK")).unwrap();
+    assert!(Volume::recover_roll(&root, ID, (A, p), a, Recovery::Strict).is_err());
+}
+
+#[test]
+fn candidate_basis_requires_an_intact_root_and_exact_local_prefix() {
+    for damage in [false, true] {
+        let (_tmp, root) = path();
+        let mut v = Volume::create(&root, ID, &[A]).unwrap();
+        let (_, first) = next(&mut v, 1, b"first");
+        assert!(v.basis(A, first).unwrap().is_none());
+        v.compact(A, first, b"first", &mut |_| {}).unwrap();
+        let (_, mut second) = next(&mut v, 2, b"second");
+        let (tip, _) = next(&mut v, 3, b"third");
+        let basis = v.basis(A, second).unwrap().unwrap();
+        assert_eq!(basis.anchor, first);
+        assert_eq!(basis.bytes, b"first");
+        assert_eq!(v.progress(A).unwrap(), tip);
+        if damage {
+            fs::write(root.join("checkpoint"), b"torn").unwrap();
+        } else {
+            second.digest = [0; 32];
+        }
+        assert!(v.basis(A, second).is_err());
+        assert!(matches!(v.basis(A, second), Err(Error::Quarantined)));
+        frozen(&mut v);
+    }
+}
+
+#[test]
+fn interruption_while_retiring_old_generation_requires_another_verified_open() {
+    let (_tmp, root) = path();
+    let mut v = Volume::create(&root, ID, &[A]).unwrap();
+    let (p, a) = next(&mut v, 1, b"x");
+    interrupt(&mut v, a, b"x", RollPhase::PointerDurable);
+    drop(v);
+    let mode = Recovery::Transition { previous: None };
+    let mut calls = 0;
+    assert!(
+        Volume::recover_with(&root, ID, (A, p), a, mode, &mut |file| {
+            calls += 1;
+            if calls == 3 {
+                fs::remove_dir_all(root.join("log"))?;
+            }
+            file.sync_all()
+        })
+        .is_err()
+    );
+    let (v, image) = Volume::recover_roll(&root, ID, (A, p), a, mode).unwrap();
+    assert_eq!(v.progress(A).unwrap(), p);
+    assert_eq!(image.unwrap().bytes, b"x");
+}

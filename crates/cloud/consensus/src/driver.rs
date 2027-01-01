@@ -1,9 +1,12 @@
 use crate::*;
-use ahadb_checkpoint::HardState;
-use raft::{Config, RawNode, ReadOnlyOption, ReadState, StateRole, storage::MemStorage};
+use ahadb_checkpoint::{Anchor, HardState};
+use raft::{
+    Config, GetEntriesContext, RawNode, ReadOnlyOption, ReadState, StateRole, Storage,
+    eraftpb::Snapshot, storage::MemStorage,
+};
 
 pub(super) struct Peer {
-    identity: Identity,
+    pub(super) identity: Identity,
     group: Group,
     node: RawNode<MemStorage>,
     progress: Progress,
@@ -11,7 +14,8 @@ pub(super) struct Peer {
     applied_term: u64,
     boot: Id,
     sequence: u64,
-    pending: Option<ReadId>,
+    pub(super) pending: Option<ReadId>,
+    pub(super) floor: u64,
 }
 
 impl ReadId {
@@ -33,9 +37,15 @@ impl Peer {
         machine: &mut dyn Machine,
     ) -> Result<Self> {
         let progress = volume.progress(group)?;
-        Self::replay(identity, group, boot, machine, progress, &mut |index| {
-            volume.entry(group, index)
-        })
+        Self::replay(
+            identity,
+            group,
+            boot,
+            machine,
+            progress,
+            volume.anchor(),
+            &mut |index| volume.entry(group, index),
+        )
     }
 
     fn replay(
@@ -44,19 +54,25 @@ impl Peer {
         boot: Id,
         machine: &mut dyn Machine,
         progress: Progress,
+        anchor: Option<Anchor>,
         fetch: &mut dyn FnMut(u64) -> ahadb_checkpoint::Result<Option<Entry>>,
     ) -> Result<Self> {
-        if progress.last_index > MAX_SLOTS || progress.vote > 3 {
+        let floor = anchor.map_or(0, |a| a.index);
+        let retained = progress
+            .last_index
+            .checked_sub(floor)
+            .ok_or(Error::Inconsistent)?;
+        if retained > MAX_SLOTS || progress.vote > 3 {
             return Err(Error::Limit);
         }
-        let mut entries = Vec::with_capacity(progress.last_index as usize);
-        let mut applied_term = 0;
-        for index in 1..=progress.last_index {
+        let mut entries = Vec::with_capacity(retained as usize);
+        let mut applied_term = anchor.map_or(0, |a| a.term);
+        for index in floor + 1..=progress.last_index {
             let entry = fetch(index)?.ok_or(Error::Inconsistent)?;
             if entry.index != index {
                 return Err(Error::Inconsistent);
             }
-            policy::entry(&entry)?;
+            policy::entry(&entry, floor)?;
             if index <= progress.commit {
                 machine.apply(group, &entry)?;
                 applied_term = entry.term;
@@ -64,6 +80,9 @@ impl Peer {
             entries.push(entry);
         }
         let storage = MemStorage::new_with_conf_state((vec![1, 2, 3], vec![]));
+        if let Some(cut) = anchor {
+            Self::install(&storage, cut)?;
+        }
         let config = Config {
             election_tick: ELECTION_TICKS,
             heartbeat_tick: HEARTBEAT_TICKS,
@@ -97,7 +116,37 @@ impl Peer {
             boot,
             sequence: 0,
             pending: None,
+            floor,
         })
+    }
+
+    fn install(storage: &MemStorage, cut: Anchor) -> Result<()> {
+        // compact() alone forgets the term at first_index - 1. Persisted
+        // suffix entries and the *current* HardState follow the metadata.
+        let mut snapshot = Snapshot::default();
+        let meta = snapshot.mut_metadata();
+        meta.index = cut.index;
+        meta.term = cut.term;
+        meta.set_conf_state((vec![1, 2, 3], vec![]).into());
+        storage.wl().apply_snapshot(snapshot).map_err(Error::Raft)
+    }
+
+    pub(super) fn roll(&mut self, cut: Anchor) -> Result<()> {
+        let storage = self.node.store();
+        let tail = storage.entries(
+            cut.index + 1,
+            self.progress.last_index + 1,
+            None,
+            GetEntriesContext::empty(false),
+        )?;
+        Self::install(storage, cut)?;
+        Self::mirror(storage, &tail, self.progress)?;
+        self.floor = cut.index;
+        Ok(())
+    }
+
+    pub(super) fn can_propose(&self) -> bool {
+        self.progress.last_index < self.floor.saturating_add(PROPOSAL_LIMIT)
     }
 
     pub(super) fn status(&self) -> Status {
@@ -114,14 +163,16 @@ impl Peer {
         let status = self.status();
         match event {
             Event::Receive { from, packet } => {
-                policy::envelope(self.identity, self.group, *from, packet)
+                policy::envelope(self.identity, self.group, *from, packet)?;
+                if let Some(last) = packet.message.entries.last() {
+                    policy::entry(last, self.floor)?;
+                }
+                Ok(())
             }
             Event::Campaign if status.leader => Err(Error::Unavailable),
             Event::Propose(_) | Event::Read if !status.ready => Err(Error::Unavailable),
             Event::Propose(bytes)
-                if bytes.is_empty()
-                    || bytes.len() > MAX_COMMAND
-                    || self.progress.last_index >= PROPOSAL_LIMIT =>
+                if bytes.is_empty() || bytes.len() > MAX_COMMAND || !self.can_propose() =>
             {
                 Err(Error::Limit)
             }
@@ -188,7 +239,7 @@ impl Peer {
             return Ok(());
         }
         for entry in entries {
-            policy::entry(entry)?;
+            policy::entry(entry, self.floor)?;
         }
         self.progress = volume.persist(self.group, entries, hard)?;
         Self::mirror(self.node.store(), entries, self.progress)

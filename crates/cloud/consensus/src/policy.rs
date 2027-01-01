@@ -14,14 +14,17 @@ pub(super) fn host(identity: Identity, count: usize) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn entry(e: &Entry) -> Result<()> {
+pub(super) fn entry(e: &Entry, floor: u64) -> Result<()> {
     if e.entry_type != EntryType::EntryNormal
         || !e.context.is_empty()
         || e.get_unknown_fields().iter().next().is_some()
     {
         return Err(Error::Invalid);
     }
-    if e.data.len() > MAX_COMMAND || e.index > MAX_SLOTS {
+    if e.data.len() > MAX_COMMAND
+        || e.index == u64::MAX
+        || e.index > floor.saturating_add(MAX_SLOTS)
+    {
         return Err(Error::Limit);
     }
     Ok(())
@@ -64,7 +67,7 @@ pub fn envelope(identity: Identity, group: Group, from: u64, packet: &Packet) ->
     }
     let mut next = m.index;
     for e in &m.entries {
-        entry(e)?;
+        entry(e, m.index)?;
         if next.checked_add(1) != Some(e.index) || e.term == 0 || e.term > m.term {
             return Err(Error::Invalid);
         }

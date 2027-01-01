@@ -3,15 +3,18 @@
 //! A proposal index is not a decision. Only ordered application after durable
 //! Raft commit can create a business receipt. Callers must fence the old
 //! volume, authenticate the envelope and peer, and supply a unique boot ID.
-//! This layer has no object-store fallback, configuration changes or pruning.
+//! Single-group volumes may roll their local log at a cut certified by all
+//! three voters. No remote snapshots, object fallback or membership change.
 mod driver;
 mod policy;
+mod rolling;
 
 use ahadb_checkpoint::Volume;
-pub use ahadb_checkpoint::{Entry, Group, Id, Identity, Progress};
+pub use ahadb_checkpoint::{Entry, Group, Id, Identity, MAX_SNAPSHOT_BYTES, Progress, RollPhase};
 use driver::Peer;
 pub use policy::envelope as verify_packet;
 pub use raft::eraftpb::Message;
+pub use rolling::{Proof, Statement};
 use std::{collections::BTreeMap, path::Path};
 
 pub const ELECTION_TICKS: usize = 10;
@@ -52,6 +55,18 @@ pub enum Error {
 /// able to rebuild from the empty initial state. Empty entries are term fences.
 pub trait Machine {
     fn apply(&mut self, group: Group, entry: &Entry) -> Result<()>;
+
+    /// Complete, deterministic state at this exact applied index. Include
+    /// every decision, receipt and fence needed to interpret any suffix.
+    fn snapshot(&self, _group: Group, _index: u64) -> Result<Vec<u8>> {
+        Err(Error::Application)
+    }
+
+    /// Rebuild from a verified image into a fresh machine. Validate its
+    /// schema, group and index before accepting any subsequent entries.
+    fn restore(&mut self, _group: Group, _index: u64, _bytes: &[u8]) -> Result<()> {
+        Err(Error::Application)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +127,7 @@ pub struct Host<M> {
     peers: BTreeMap<Group, Peer>,
     volume: Volume,
     isolated: bool,
+    candidate: Option<(Proof, Vec<u8>)>,
 }
 
 impl<M: Machine> Host<M> {
@@ -173,6 +189,7 @@ impl<M: Machine> Host<M> {
             peers,
             volume,
             isolated: false,
+            candidate: None,
         })
     }
 
