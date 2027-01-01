@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,7 +14,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select:
+    uses: ./.github/workflows/change-scope.yml
+
   runtime:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Actual ${{ matrix.contract }} ${{ matrix.profile }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (matrix.contract == 'equal-seed-load' || matrix.contract == 'group-width-load') && 150 || 60 }}
