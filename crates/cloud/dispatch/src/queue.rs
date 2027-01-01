@@ -1,0 +1,135 @@
+use super::*;
+
+/// A trusted owner may only answer with the result of this item's own fresh
+/// lookup. Dropping without an answer, including during shutdown, means UNKNOWN.
+pub struct Item {
+    pub(super) route: Authority,
+    pub(super) work: Work,
+    pub(super) claim: Option<Claim>,
+    pub(super) reply: oneshot::Sender<Reply>,
+}
+
+impl Item {
+    pub fn deadline(&self) -> Instant {
+        self.work.deadline()
+    }
+
+    pub fn current(&self) -> Result<Authority, Reject> {
+        self.work.current()
+    }
+
+    pub fn is_cancel(&self) -> bool {
+        self.work.action() == Access::Cancel
+    }
+
+    pub fn write(&self) -> Option<Write> {
+        self.claim.map(|claim| Write {
+            claim,
+            request: self.work.request(),
+        })
+    }
+
+    /// Used for transactions, explicit cancellations and original receipt
+    /// queries alike. No proposal response can substitute for the lookup.
+    pub fn lookup(&self) -> Query {
+        let request = self.work.request();
+        Query::Lookup {
+            scope: self.route.scope,
+            subject: request.key.subject,
+            request,
+        }
+    }
+
+    /// Can only be called while this attempt is known never to have been proposed.
+    pub fn refuse(self) {
+        let _ = self.reply.send(Err(Outcome::NotAdmitted));
+    }
+
+    /// The owner supplies the exact authority and correlated authoritative
+    /// lookup. Re-check policy, owner, generation and deadline at disclosure.
+    pub fn complete(self, authority: Authority, lookup: Result<Answer, Reason>) {
+        let result = match self.current() {
+            Ok(view) if view == authority => match lookup {
+                Ok(Answer::Committed(receipt)) => Ok(receipt.json().into_boxed_slice()),
+                Ok(Answer::Cancelled) => Err(Outcome::Cancelled),
+                Err(Reason::IdentityMismatch) => Err(Outcome::IdentityMismatch),
+                Err(Reason::Denied) => Err(Outcome::Denied),
+                _ => Err(Outcome::Unknown),
+            },
+            Err(Reject::Denied) => Err(Outcome::Denied),
+            _ => Err(Outcome::Unknown),
+        };
+        let _ = self.reply.send(result);
+    }
+}
+
+/// Single consumer. Alternate ready writes with resolution traffic, leaving
+/// each lane its own queue. All buffered items still own their admission slots.
+pub struct Inbox {
+    data: mpsc::Receiver<Item>,
+    control: mpsc::Receiver<Item>,
+    ready: Arc<Notify>,
+    held: Option<Item>,
+    prefer_control: bool,
+}
+
+impl Inbox {
+    pub(super) fn new(
+        data: mpsc::Receiver<Item>,
+        control: mpsc::Receiver<Item>,
+        ready: Arc<Notify>,
+    ) -> Self {
+        Self {
+            data,
+            control,
+            ready,
+            held: None,
+            prefer_control: true,
+        }
+    }
+
+    /// Register before polling. Notifications may coalesce, so always drain
+    /// until None or schedule an immediate continuation after a bounded turn.
+    pub fn notifier(&self) -> Arc<Notify> {
+        self.ready.clone()
+    }
+
+    /// Do not merge two claims on the same task, request or business operation.
+    /// Preserve arrival order on contention. The caller can shrink the limit,
+    /// for example when the remaining tenant quota is smaller than the SQL cap.
+    pub fn take(&mut self, limit: NonZeroU8) -> Vec<Item> {
+        if self.prefer_control
+            && let Ok(item) = self.control.try_recv()
+        {
+            self.prefer_control = false;
+            return vec![item];
+        }
+        self.prefer_control = true;
+        let mut batch = Vec::new();
+        while batch.len() < usize::from(limit.get()).min(ahadb_owner::MAX_MEMBERS) {
+            let Some(next) = self.held.take().or_else(|| self.data.try_recv().ok()) else {
+                break;
+            };
+            if batch.iter().any(|item| conflict(item, &next)) {
+                self.held = Some(next);
+                break;
+            }
+            batch.push(next);
+        }
+        if batch.is_empty()
+            && let Ok(item) = self.control.try_recv()
+        {
+            self.prefer_control = false;
+            batch.push(item);
+        }
+        batch
+    }
+}
+
+fn conflict(left: &Item, right: &Item) -> bool {
+    let a = left.claim.expect("write lane");
+    let b = right.claim.expect("write lane");
+    a.task == b.task
+        || a.operation == b.operation
+        || left.work.request().key == right.work.request().key
+}
