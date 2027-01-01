@@ -265,19 +265,9 @@ if (phase === 'setup') {
   await hot('while_held');
 } else if (phase === 'release_recovered') {
   const client = discovery();
-  let succeeded = false;
-  for (let index = 0; index < 150; index++) {
-    try {
-      const value = await page(client, `after_release_${index}`);
-      normal(value);
-      assert.deepEqual(names([...value.names, ...await remainder(client, 'after_release_resume', value)]), [state.first.name]);
-      succeeded = true; break;
-    } catch (error) {
-      if (error.code !== 'BACKPRESSURE') throw error;
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    }
-  }
-  assert.equal(succeeded, true);
+  const value = await page(client, 'after_release_0');
+  normal(value);
+  assert.deepEqual(names([...value.names, ...await remainder(client, 'after_release_resume', value)]), [state.first.name]);
 } else if (phase === 'cursor_before_loss') {
   const client = discovery();
   const fresh = await page(client, 'fresh_cursor_before_loss');
