@@ -12,7 +12,7 @@ pub use snapshot::Retention;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU128};
 
-pub use batch::{Batch, Member, Operation};
+pub use batch::{Batch, Member, Operation, ReceiptMetadata};
 
 pub type Id = NonZeroU128;
 pub type Digest = [u8; 32];

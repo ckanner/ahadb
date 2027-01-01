@@ -14,7 +14,7 @@ mod tests;
 use execution::{Capture, Engine};
 pub use record::{
     Baseline, Candidate, Claim, Digest, Head, MAX_BASE_BYTES, MAX_BATCH_BYTES, MAX_CUT,
-    MAX_MEMBERS, MAX_RETAINED_BYTES, MAX_TASKS, Member, Reply, Row,
+    MAX_MEMBERS, MAX_RETAINED_BYTES, MAX_TASKS, Member, Reply, Row, batch_charge, generation_due,
 };
 pub use snapshot::MAX_IMAGE_BYTES;
 
@@ -141,6 +141,12 @@ impl Owner {
         Ok((self.closed, self.origin))
     }
 
+    /// Frame and reservation charge of the current physical generation.
+    pub fn generation_bytes(&self) -> Result<usize> {
+        self.head()?;
+        Ok(self.charged)
+    }
+
     /// Absolute offset, including bytes already folded into the base image.
     pub fn offset(&self) -> Result<u64> {
         self.head()?;
@@ -251,8 +257,7 @@ impl Owner {
     }
 
     fn full(&self) -> bool {
-        self.head.cut - self.closed >= MAX_CUT
-            || self.charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES
+        generation_due(self.head.cut - self.closed, self.charged)
     }
 
     // This exact boundary must be reached by every replica during apply.

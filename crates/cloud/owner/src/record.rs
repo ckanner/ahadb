@@ -193,15 +193,24 @@ impl Candidate {
     /// Conservative fixed envelopes cover all non-delta fields. Do not
     /// allocate a second copy or hash a caller-sized group before this check.
     pub(super) fn charge(&self) -> Result<usize> {
-        if !(1..=MAX_MEMBERS).contains(&self.members.len()) {
-            return Err(Error::Limit);
-        }
-        let mut remaining = MAX_BATCH_BYTES - 128 - 96 * self.members.len();
-        for member in &self.members {
-            remaining = remaining
-                .checked_sub(member.delta.len())
-                .ok_or(Error::Limit)?;
-        }
-        Ok(MAX_BATCH_BYTES - remaining)
+        batch_charge(self.members.iter().map(|m| m.delta.len()))
     }
+}
+
+/// The same member and byte limits apply when reconstructing a certified
+/// generation from lengths after its physical frames are already materialized.
+pub fn batch_charge(frames: impl ExactSizeIterator<Item = usize>) -> Result<usize> {
+    if !(1..=MAX_MEMBERS).contains(&frames.len()) {
+        return Err(Error::Limit);
+    }
+    let mut remaining = MAX_BATCH_BYTES - 128 - 96 * frames.len();
+    for bytes in frames {
+        remaining = remaining.checked_sub(bytes).ok_or(Error::Limit)?;
+    }
+    Ok(MAX_BATCH_BYTES - remaining)
+}
+
+/// Generation boundaries are part of the durable projection contract.
+pub fn generation_due(cuts: u64, charged: usize) -> bool {
+    cuts >= MAX_CUT || charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES
 }

@@ -7,7 +7,9 @@ mod inbox;
 mod snapshot;
 mod watch;
 
-use ahadb_decision::{Batch, Digest, Head, Id, Ledger, Operation, Reject, Request, Scope};
+use ahadb_decision::{
+    Batch, Digest, Head, Id, Ledger, Operation, ReceiptMetadata, Reject, Request, Scope,
+};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -163,16 +165,8 @@ impl Projection {
     /// physical root, delta, original reply and exact published member order.
     pub fn apply(&mut self, ledger: &mut Ledger, batch: &Batch) -> Result<Head> {
         let head = ledger.head();
-        self.check(head)?;
         let members = batch.members();
-        if self.roots.len() > self.limits.max_cuts.get() as usize || members.len() > 16 {
-            return Err(Error::Capacity);
-        }
-        let mut next = Staged {
-            offset: self.next_offset,
-            used: self.used,
-            ..Staged::default()
-        };
+        let mut next = self.begin(head, members.len())?;
         let mut physical = None;
         for (ordinal, member) in members.iter().enumerate() {
             ledger.authorize(head, member.request.key.subject)?;
@@ -183,58 +177,13 @@ impl Projection {
             {
                 return Err(Error::Inconsistent);
             }
-            next.offset = next
-                .offset
-                .checked_add(member.delta.len() as u64)
-                .ok_or(Error::Capacity)?;
-            let mut reply = Reader(&member.result);
-            match reply.fixed()? {
-                [0] => {
-                    // A real no-op still has an exact original random nonce.
-                    reply.take(8)?;
-                    reply.finish()?;
-                    input.finish()?;
-                    if !member.delta.is_empty() {
-                        return Err(Error::Inconsistent);
-                    }
-                }
-                [1] => {
-                    let task = u16::from_be_bytes(reply.fixed()?);
-                    let revision = u32::from_be_bytes(reply.fixed()?);
-                    let stamp = i64::from_be_bytes(reply.fixed()?);
-                    reply.finish()?;
-                    let prior = self.versions.get(&task).copied().unwrap_or_default();
-                    if member.delta.is_empty()
-                        || !(1..=256).contains(&task)
-                        || prior.checked_add(1) != Some(revision)
-                        || next.versions.insert(task, revision).is_some()
-                    {
-                        return Err(Error::Inconsistent);
-                    }
-                    if input.0.is_empty() {
-                        // Once attached, even a tombstone owns its task.
-                        if self.latest.contains_key(&task) {
-                            return Err(Error::Conflict);
-                        }
-                        continue;
-                    }
-                    let event = Event {
-                        position: Position {
-                            cut: head.cut + 1,
-                            member: ordinal as u32,
-                            event: 0,
-                        },
-                        request: member.request,
-                        operation: member.operation.ok_or(Error::Invalid)?,
-                        task,
-                        revision,
-                        stamp,
-                        change: Change::decode(input.0)?,
-                    };
-                    self.stage(&mut next, event, input.0)?;
-                }
-                _ => return Err(Error::Invalid),
-            }
+            self.stage_receipt(
+                &mut next,
+                head,
+                ordinal,
+                ReceiptMetadata::from(member),
+                input,
+            )?;
         }
         let approved = ledger.apply(batch)?;
         // No additional protocol failure is possible below this line.
@@ -242,6 +191,81 @@ impl Projection {
         self.physical = physical;
         self.install(next);
         Ok(approved)
+    }
+
+    fn begin(&self, head: Head, count: usize) -> Result<Staged> {
+        self.check(head)?;
+        if self.roots.len() > self.limits.max_cuts.get() as usize || count > 16 {
+            return Err(Error::Capacity);
+        }
+        Ok(Staged {
+            offset: self.next_offset,
+            used: self.used,
+            ..Staged::default()
+        })
+    }
+
+    fn stage_receipt(
+        &self,
+        next: &mut Staged,
+        head: Head,
+        ordinal: usize,
+        member: ReceiptMetadata<'_>,
+        input: Reader<'_>,
+    ) -> Result<()> {
+        next.offset = next
+            .offset
+            .checked_add(member.frame_bytes)
+            .ok_or(Error::Capacity)?;
+        let mut reply = Reader(member.result);
+        match reply.fixed()? {
+            [0] => {
+                // A real no-op still has an exact original random nonce.
+                reply.take(8)?;
+                reply.finish()?;
+                input.finish()?;
+                if member.frame_bytes != 0 {
+                    return Err(Error::Inconsistent);
+                }
+            }
+            [1] => {
+                let task = u16::from_be_bytes(reply.fixed()?);
+                let revision = u32::from_be_bytes(reply.fixed()?);
+                let stamp = i64::from_be_bytes(reply.fixed()?);
+                reply.finish()?;
+                let prior = self.versions.get(&task).copied().unwrap_or_default();
+                if member.frame_bytes == 0
+                    || !(1..=256).contains(&task)
+                    || prior.checked_add(1) != Some(revision)
+                    || next.versions.insert(task, revision).is_some()
+                {
+                    return Err(Error::Inconsistent);
+                }
+                if input.0.is_empty() {
+                    // Once attached, even a tombstone owns its task.
+                    if self.latest.contains_key(&task) {
+                        return Err(Error::Conflict);
+                    }
+                    return Ok(());
+                }
+                let event = Event {
+                    position: Position {
+                        cut: head.cut + 1,
+                        member: ordinal as u32,
+                        event: 0,
+                    },
+                    request: member.request,
+                    operation: member.operation.ok_or(Error::Invalid)?,
+                    task,
+                    revision,
+                    stamp,
+                    change: Change::decode(input.0)?,
+                };
+                self.stage(next, event, input.0)?;
+            }
+            _ => return Err(Error::Invalid),
+        }
+        Ok(())
     }
 
     fn install(&mut self, next: Staged) {
@@ -380,6 +404,74 @@ impl Projection {
         });
         hits.truncate(usize::from(query.k));
         Ok(hits)
+    }
+}
+
+/// An isolated reconstruction of the event index. No row can be read or
+/// delivered while this builder lacks its certified final physical root.
+pub struct Restorer(Projection);
+
+/// A sealed result plus the exact, visible attachment. Miss attachments are
+/// always empty. Request identities still carry their original fingerprint.
+pub struct Recorded<'a> {
+    pub task: u16,
+    pub expected: u32,
+    pub request: Request,
+    pub operation: Operation,
+    pub frame_bytes: u16,
+    pub result: Vec<u8>,
+    pub change: &'a [u8],
+}
+
+impl Restorer {
+    pub fn new(head: Head, limits: Limits) -> Result<Self> {
+        Projection::new(head, limits).map(Self)
+    }
+
+    /// The caller owns a private ledger seeded at the same genesis. It applies
+    /// all intervening controls at their original positions. The outer image
+    /// must independently authenticate each cut root and all receipt metadata.
+    pub fn append(
+        &mut self,
+        ledger: &mut Ledger,
+        root: Digest,
+        records: &[Recorded<'_>],
+    ) -> Result<Head> {
+        let head = ledger.head();
+        let mut next = self.0.begin(head, records.len())?;
+        let mut receipts = Vec::with_capacity(records.len());
+        for (i, r) in records.iter().enumerate() {
+            let current = self.0.versions.get(&r.task).copied().unwrap_or_default();
+            let updated = r.result.first() == Some(&1);
+            if updated != (r.expected == current)
+                || (updated && r.result.get(1..3) != Some(&r.task.to_be_bytes()))
+                || records[..i].iter().any(|prior| prior.task == r.task)
+            {
+                return Err(Error::Inconsistent);
+            }
+            let m = ReceiptMetadata {
+                request: r.request,
+                operation: Some(r.operation),
+                guard: None,
+                frame_bytes: u64::from(r.frame_bytes),
+                result: &r.result,
+                event_bytes: 40 + r.change.len() as u64,
+            };
+            self.0
+                .stage_receipt(&mut next, head, i, m, Reader(r.change))?;
+            receipts.push(m);
+        }
+        let approved = ledger.restore_members(head, root, &receipts)?;
+        self.0.roots.push(root);
+        self.0.install(next);
+        Ok(approved)
+    }
+
+    /// The caller verifies this root against the native image before exposing
+    /// the rebuilt ledger, physical and event state as one atomic projection.
+    pub fn finish(mut self, physical: Digest) -> Projection {
+        self.0.physical = (self.0.roots.len() > 1).then_some(physical);
+        self.0
     }
 }
 

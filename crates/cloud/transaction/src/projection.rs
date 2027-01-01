@@ -7,6 +7,8 @@ use wire::Action;
 #[path = "driver.rs"]
 mod driver;
 pub use driver::{Certified, Installer, Node, Open, Recovery, Transfer};
+#[path = "history.rs"]
+mod history;
 #[path = "snapshot.rs"]
 mod snapshot;
 
@@ -28,6 +30,7 @@ pub(super) struct Projection {
     local: RefCell<Local>,
     outcomes: BTreeMap<u64, (Digest, std::result::Result<Head, Reject>)>,
     applied: u64,
+    history: Option<history::Journal>,
 }
 
 fn op(claim: Claim) -> state::Operation {
@@ -39,12 +42,13 @@ fn op(claim: Claim) -> state::Operation {
 
 fn batch(
     head: Head,
-    keys: Vec<Key>,
+    keys: &[Key],
     candidate: &sql::Candidate,
     physical: sql::Head,
 ) -> state::Batch {
     let items = keys
-        .into_iter()
+        .iter()
+        .copied()
         .zip(&candidate.members)
         .map(|(key, member)| {
             let claim = Claim {
@@ -99,6 +103,7 @@ fn event_error(error: EventError) -> Error {
 impl Projection {
     pub(super) fn open(seed: Seed) -> Result<Self> {
         let group = seed.group();
+        let history = Some(history::Journal::new(&seed));
         let adopted = seed.baseline.head()?;
         let owner = sql::Owner::recover(seed.baseline, &[], adopted)?;
         let control_reserve = snapshot::reserve_controls(seed.windows.len(), seed.limits);
@@ -131,6 +136,7 @@ impl Projection {
             }),
             outcomes: BTreeMap::new(),
             applied: 0,
+            history,
         })
     }
 
@@ -185,7 +191,6 @@ impl Projection {
             .flatten()
             .map(|e| e.change_bytes().len())
             .sum();
-        self.reserve_write(writes.len(), attachments)?;
         let mut claims = Vec::with_capacity(writes.len());
         let mut keys = BTreeSet::new();
         for (ordinal, &Write { request, claim }) in writes.iter().enumerate() {
@@ -221,6 +226,9 @@ impl Projection {
                 expected: claim.expected,
             });
         }
+        // Prior identities and authorization retain their exact semantics
+        // even after the journal has stopped admitting new requests.
+        self.reserve_write(writes.len(), attachments)?;
         let mut local = self.local.borrow_mut();
         let (candidate, physical) = local.owner.prepare_sealed(&claims)?;
         let action = match events {
@@ -259,18 +267,18 @@ impl Projection {
         Ok(())
     }
 
-    fn decide(&mut self, basis: Digest, action: Action) -> Result<Head> {
+    fn decide(&mut self, basis: Digest, action: &Action) -> Result<Head> {
         let head = self.head();
         if action.basis(head) != basis {
             return Err(Reject::Fenced.into());
         }
         match action {
-            Action::Change(Control::Revoke(id)) => self.ledger.revoke(head.authority, id)?,
+            Action::Change(Control::Revoke(id)) => self.ledger.revoke(head.authority, *id)?,
             Action::Change(Control::Fence(id)) => {
                 if !matches!(id.get(), 1..=3) {
                     return Err(Error::Invalid);
                 }
-                self.ledger.fence(head.authority, id)?;
+                self.ledger.fence(head.authority, *id)?;
                 self.active = false;
             }
             Action::Change(Control::Activate) => {
@@ -284,19 +292,19 @@ impl Projection {
                     })
                     .map_err(Error::from);
             }
-            Action::Cancel(subject, r) => self.ledger.cancel(head.authority, subject, r)?,
+            Action::Cancel(subject, r) => self.ledger.cancel(head.authority, *subject, *r)?,
             Action::Write(keys, candidate) => {
                 let approved = candidate.commitment()?;
-                let data = batch(head, keys, &candidate, approved);
-                self.adopt(&candidate, approved, data)?;
+                let data = batch(head, keys, candidate, approved);
+                self.adopt(candidate, approved, data)?;
             }
             Action::Events(writes, candidate) => {
                 let approved = candidate.commitment()?;
                 let items = writes
                     .iter()
                     .map(|w| (w.request(), w.operation(), Some(w.change_bytes())));
-                let data = complete(head, &candidate, approved, items);
-                self.adopt(&candidate, approved, data)?;
+                let data = complete(head, candidate, approved, items);
+                self.adopt(candidate, approved, data)?;
             }
         }
         Ok(self.head())
@@ -323,7 +331,7 @@ impl Projection {
         }
         if !data.is_empty() {
             let (basis, action) = wire::decode(data, self.seed)?;
-            let outcome = match self.decide(basis, action) {
+            let outcome = match self.decide(basis, &action) {
                 Ok(head) => Ok(head),
                 Err(Error::Rejected(reject)) => {
                     if let Some(proof) = pending {
@@ -333,6 +341,9 @@ impl Projection {
                 }
                 Err(error) => return Err(error),
             };
+            if let Some(history) = &mut self.history {
+                history.append(ticket, &action, outcome)?;
+            }
             self.outcomes.insert(entry.index, (ticket.digest, outcome));
         }
         self.applied = entry.index;

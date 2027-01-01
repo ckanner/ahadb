@@ -325,7 +325,8 @@ fn certified_events_survive_two_rolls_and_all_process_loss() {
     let two = c.compact(1, &second);
     // Both cuts end exactly at generation boundaries. This is the actual
     // growth per ordinary successful claim, excluding physical image changes.
-    assert_eq!(two - one[0], 128 * 325);
+    // The intervening election adds one encoded run of term-only slots.
+    assert_eq!(two - one[0], 128 * 116 + 8);
     let tips = [1, 2, 3].map(|n| c.crash(n));
     for (i, p) in tips.into_iter().enumerate() {
         let n = i as u64 + 1;

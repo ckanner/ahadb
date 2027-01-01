@@ -43,6 +43,16 @@ impl Writer {
         }
     }
 
+    /// Preallocate only after sizing a trusted local projection. A decoder
+    /// never uses unverified lengths as an allocation hint.
+    pub fn reserve(&mut self, additional: usize) {
+        if additional > MAX_BYTES - self.bytes.len() {
+            self.overflow = true;
+            return;
+        }
+        self.bytes.reserve_exact(additional);
+    }
+
     pub fn put(&mut self, bytes: &[u8]) {
         if bytes.len() > MAX_BYTES - self.bytes.len() {
             self.overflow = true;
@@ -87,6 +97,20 @@ impl<'a> Reader<'a> {
         let (value, rest) = self.0.split_at_checked(n).ok_or(Error::Invalid)?;
         self.0 = rest;
         Ok(value)
+    }
+
+    /// Borrow a suffix of an already authenticated frame. All fields still
+    /// have to be parsed and finish must succeed before adoption.
+    pub fn remaining(&self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Separate a fixed-length authenticated suffix without copying it.
+    /// The returned prefix remains bounded and must be consumed completely.
+    pub fn split_suffix(self, n: usize) -> Result<(Self, &'a [u8])> {
+        let at = self.0.len().checked_sub(n).ok_or(Error::Invalid)?;
+        let (prefix, suffix) = self.0.split_at(at);
+        Ok((Self(prefix), suffix))
     }
 
     pub fn fixed<const N: usize>(&mut self) -> Result<[u8; N]> {

@@ -7,6 +7,10 @@ const FORMAT: &[u8; 8] = b"AHASNP01";
 #[test]
 fn strict_length_endianness_and_authority() {
     let mut w = Writer::new(FORMAT);
+    w.reserve(usize::MAX);
+    assert_eq!(w.finish(), Err(Error::Capacity));
+    let mut w = Writer::new(FORMAT);
+    w.reserve(40);
     w.put(&7u16.to_be_bytes());
     w.put(&300u32.to_be_bytes());
     w.put(&u64::MAX.to_be_bytes());
@@ -16,6 +20,11 @@ fn strict_length_endianness_and_authority() {
     let bytes = w.finish().unwrap();
     let hash = digest(&bytes);
     let mut r = Reader::open(&bytes, hash, FORMAT).unwrap();
+    assert_eq!(r.remaining(), &bytes[8..]);
+    assert!(Reader(&[1, 2]).split_suffix(3).is_err());
+    let (first, last) = Reader(&[1, 2, 3]).split_suffix(1).unwrap();
+    assert_eq!(first.remaining(), &[1, 2]);
+    assert_eq!(last, &[3]);
     assert_eq!(r.u16(), Ok(7));
     assert_eq!(r.u32(), Ok(300));
     assert_eq!(r.u64(), Ok(u64::MAX));
