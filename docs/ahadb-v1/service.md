@@ -4,7 +4,7 @@
 
 **产品边界。** ahadb 提供远程 SQLite 兼容数据库和面向 Agent 的事务原语。首个接入面是 HTTPS、Node / Python SDK。一个业务调用可以提交多句 SQL，客户端进程不接触可写数据库文件和 Raft 节点。这里是 B 的候选 API，现有 [Node 客户端](../../sdk/node/README.md)仍遵循 A 合同。正式路径、状态码和上限应经 SDK 互操作与实测冻结。
 
-当前 [T22](../../crates/cloud/transaction/README.md) 只支持严格规范的 claim，含任务号、预期版本和业务号。事务、查证和取消必须在接入层绑定已认证主体及作用域。未能证实提交或取消时保留原键。下列多句 SQL 与完整 API 为目标能力。
+当前 [T22](../../crates/cloud/transaction/README.md) 只支持严格规范的 claim，含任务号、预期版本和业务号。事务、查证和取消必须在接入层绑定已认证主体及作用域。未能证实提交或取消时保留原键。[网关线协议](../../crates/cloud/gateway/README.md)提供三个 HTTPS 入口，逐个请求检查头、正文与预算。[传输验收](../../experiments/gateway-network/README.md)使用受控回调，接入 T22 后仍须验证查证、取消和主节点故障。下列多句 SQL 与完整 API 为目标能力。
 
 ## 1. 客户端合同
 

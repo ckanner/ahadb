@@ -1,0 +1,26 @@
+[package]
+name = "ahadb-gateway"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-decision = { path = "../decision" }
+axum = { version = "=0.8.9", default-features = false }
+bytes = "=1.12.2"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "=0.1.23", features = ["server-auto", "service", "tokio"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["std"] }
+tokio = { version = "=1.55.1", features = ["rt", "sync", "time", "macros"] }
+tokio-rustls = { version = "=0.26.6", default-features = false }
+
+[dev-dependencies]
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+h2 = "=0.4.21"
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "=1.55.1", features = ["io-util", "macros", "test-util"] }
+
+[lints]
+workspace = true
