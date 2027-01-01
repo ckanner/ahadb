@@ -38,7 +38,8 @@ inserts、2048 个 seed inserts，另有 8 个 DDL。SQL、payload、随机 witn
 缺失 hook 负控优先使用成功 load 请求；load 没有成功请求时，使用保证全 ACK
 的 seed baseline 并记录来源。这些选择不改变 load 分母、实际组分布或性能判定。
 
-旧 equal-seed/group-commit-load 目录不变。新 fixture inventory 包含完整的新旧
+本实验与 equal-seed 共用[后端受控停止和取证格式](../equal-seed-load/README.md)。
+旧档案由各自的冻结版本审计。现有 group-commit-load 目录不变。fixture inventory 包含完整的新旧
 实验源码、诊断和构建的真实依赖及先行设计。fixture manifest/source archive
 与正式 release build receipt 是两项独立来源核对，不能互相替代。
 
