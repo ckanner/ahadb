@@ -54,6 +54,7 @@ jobs:
               peer-network 1
           - lane: archive
             suites: |
+              archive-spool 1 1
               archive-catchup 1
               bucket-contract 4
               branch-restore 1
@@ -81,6 +82,7 @@ jobs:
         run: |
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
           unset AHADB_ARCHIVE_RECOVERY_CHILD AHADB_ARCHIVE_RECOVERY_DIRECTORY
+          unset AHADB_SPOOL_TEST_STEP AHADB_SPOOL_TEST_TRUST
           unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER
           unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
@@ -142,6 +144,18 @@ jobs:
             test "$(grep -c '^ARCHIVE_CHILD ' "$report")" = 1
             grep -Ex 'ARCHIVE_SOURCE voters=3 restarted=2 base=[1-9][0-9]* suffix=4 snapshot_bytes=[1-9][0-9]* objects=[1-9][0-9]* requests=[1-9][0-9]* offline=closed lost_reply=verified' "$report"
             grep -Ex 'ARCHIVE_CHILD first=[1-9][0-9]* last=[1-9][0-9]* matched=3 revoked=1 corrupt=closed missing=closed replay=verified' "$report"
+          fi
+          if [[ "$PROBE" == archive-spool ]]; then
+            for batch in 8 1; do
+              test "$(grep -c "^SPOOL_WINDOW profile=debug members=96 batch=$batch " "$report")" = 1
+            done
+            test "$(grep -c '^SPOOL_FRONT voters=3 restart=2 additional_members=4 compacted_windows=3 blocked_ms=' "$report")" = 1
+            test "$(grep -Fxc 'SPOOL_CHILD lost BEFORE_INSTALL_ACK slot=0' "$report")" = 1
+            test "$(grep -Fxc 'SPOOL_CHILD resume SPOOL_OK resumed_after_lost_ack' "$report")" = 1
+            test "$(grep -Fxc 'SPOOL_CHILD cold SPOOL_OK terminal=6 sources=0' "$report")" = 1
+            for slot in 0 1 2; do
+              test "$(grep -c "^SPOOL_CHILD cold SPOOL_COLD slot=$slot " "$report")" = 1
+            done
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1

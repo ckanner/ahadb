@@ -55,6 +55,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-archiver"
+version = "0.1.0"
+dependencies = [
+ "ahadb-archive",
+ "ahadb-catchup",
+ "ahadb-checkpoint",
+ "ahadb-consensus",
+ "tempfile",
+]
+
+[[package]]
 name = "ahadb-buckets"
 version = "0.1.0"
 dependencies = [
