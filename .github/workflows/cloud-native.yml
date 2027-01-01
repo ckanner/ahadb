@@ -114,3 +114,66 @@ jobs:
           grep -Fx '# tests 15' "$RUNNER_TEMP/mesh.tap"
           grep -Fx '# pass 15' "$RUNNER_TEMP/mesh.tap"
           git diff --exit-code -- .
+
+  postgres:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    name: Mesh PG ${{ matrix.version }} / Turso comparison
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '18.7'
+            sha: '441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd'
+          - version: '19.0'
+            sha: 'a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.1'
+          package-manager-cache: false
+      - name: Compile a pinned upstream server into an isolated directory
+        shell: bash
+        env:
+          VERSION: ${{ matrix.version }}
+          SOURCE_SHA256: ${{ matrix.sha }}
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="postgresql-$VERSION.tar.bz2"
+          curl --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 150 \
+            "https://ftp.postgresql.org/pub/source/v$VERSION/$archive" --output "$archive"
+          printf '%s  %s\n' "$SOURCE_SHA256" "$archive" | sha256sum --check --strict
+          tar -xjf "$archive"
+          cd "postgresql-$VERSION"
+          ./configure --prefix="$RUNNER_TEMP/pg" --without-readline --without-zlib --without-icu CFLAGS="-O1 -g0"
+          make -s -j 2
+          make -s install
+          "$RUNNER_TEMP/pg/bin/postgres" --version | grep -Fx "postgres (PostgreSQL) $VERSION"
+      - name: Observe real lock waits and compare both commit orders
+        env:
+          PG_BIN: ${{ runner.temp }}/pg/bin
+          MESH_ACCEPTANCE_DIR: ${{ github.workspace }}/experiments/mesh-acceptance
+        shell: bash
+        run: |
+          for suite in mesh-pg-reference mesh-acceptance; do
+            npm ci --prefix "experiments/$suite" --ignore-scripts --no-audit --no-fund
+          done
+          report="$RUNNER_TEMP/pg.tap"
+          timeout 3m npm test --prefix experiments/mesh-pg-reference | tee "$report"
+          grep -Fx '# tests 14' "$report"
+          grep -Fx '# pass 14' "$report"
+          test "$(grep -Fc 'Turso 0.8.4 and PG agree on 3 committed prefixes across 5 tables' "$report")" = 2
+          git diff --exit-code -- .
+      - name: Keep the test report only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pg-${{ matrix.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pg.tap
+          if-no-files-found: warn
+          retention-days: 14
