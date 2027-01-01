@@ -663,7 +663,11 @@ async fn proposal_capacity_is_distinct_from_identity_resolution() {
     f.align(st);
     // Loss of readiness during control, heartbeat or read processing must
     // fail the driver. Only a proposal can be treated as a local refusal.
-    for issue in [Error::Unavailable, Error::LookupRequired, Error::Raft(RaftError::Limit)] {
+    for issue in [
+        Error::Unavailable,
+        Error::LookupRequired,
+        Error::Raft(RaftError::Limit),
+    ] {
         assert!(f.finish(false, Err(issue), st).is_err());
     }
     for issue in [
