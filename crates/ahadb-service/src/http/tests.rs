@@ -12,6 +12,14 @@ use tower::ServiceExt;
 struct Echo;
 impl Worker for Echo {
     fn execute(&mut self, _: &Principal, call: Call, _: Instant) -> Result<Value, Failure> {
+        if matches!(
+            call.action,
+            crate::wire::Action::Status {
+                expected_worker_instance: Some(Decimal(101)),
+            }
+        ) {
+            return Err(Failure::new("TARGET_MISMATCH"));
+        }
         match call.scope.database.0 {
             8 => Err(Failure::new("DENIED")),
             9 => panic!("unit worker response loss"),

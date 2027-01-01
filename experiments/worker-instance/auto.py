@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import http.client
 import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import socket
 import struct
@@ -39,6 +41,9 @@ class Deployment:
         config = BASE.configuration(self.port, self.cache, suite.proxy.endpoint, worker)
         config["s3"]["bucket"] = bucket
         config["credentials"][0]["provision"] = True
+        self.observer = secrets.token_hex(32)
+        config["lifecycle_diagnostics"] = {
+            "version": 1, "token_sha256": hashlib.sha256(self.observer.encode("ascii")).hexdigest()}
         config["admission"]["timeout_ms"] = 5000
         config["admission"]["recovery_timeout_ms"] = 10000
         self.path.write_text(json.dumps(config, indent=2) + "\n")
@@ -90,6 +95,32 @@ class Service(BASE.Service):
         NET.record(self.suite.evidence, "startup_rejected", label=self.label, code=code,
                    identity_records=records, status=status, usage=usage)
         return int(records[0]["worker_instance"]) if claimed else None
+
+    def released_control(self, expected):
+        # A completed client read is not a lease-release barrier. This
+        # independent endpoint never consumes a control slot or reissues API
+        # work. Observe the one original lease, including its final byte.
+        deadline = time.monotonic() + 3
+        while (remaining := deadline - time.monotonic()) > 0:
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=remaining)
+            try:
+                connection.request("GET", "/diagnostics/lifecycle",
+                                   headers={"Authorization": "Bearer " + self.deployment.observer})
+                response = connection.getresponse()
+                report = json.loads(response.read(65537))
+                assert response.status == 200, (response.status, report)
+                assert report["version"] == 1 and report["valid"] is True
+                control, = [lane for lane in report["lanes"] if lane["lane"] == "control"]
+                counts = tuple(control[name] for name in ("acquired", "released", "active"))
+                NET.record(self.suite.evidence, "control_lifetime", label=self.label,
+                           acquired=counts[0], released=counts[1], active=counts[2])
+                if counts == (str(expected), str(expected), "0"):
+                    return
+                assert counts == (str(expected), str(expected - 1), "1"), counts
+            finally:
+                connection.close()
+            time.sleep(.01)
+        raise TimeoutError("control lease still held after response")
 
     def api(self, operation, **fields):
         body = {"version": 1, "scope": {"deployment": "1", "tenant": "1", "database": "1",
@@ -221,6 +252,7 @@ class Suite(BASE.Suite):
         assert restarted.wait_ready() == 103
         stale = restarted.api("status", expected_worker_instance="101")
         assert not stale["ok"] and stale["error"]["code"] == "TARGET_MISMATCH", stale
+        restarted.released_control(1)
         observed = restarted.api("status", expected_worker_instance="103")
         assert observed["ok"] and observed["value"]["owner_instance"] == "101", observed
         self.verified("same-config-crash-restart", (1, 0, 1, 1, 1), configuration_sha256=deployment.sha256,
