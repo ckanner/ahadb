@@ -7,17 +7,16 @@ const EVENT_MAGIC: &[u8; 8] = b"AHATXN02";
 
 // Reserve the entire SQL batch before executing any statement, even if all
 // requests eventually miss. The two-byte change lengths are part of framing.
+const EVENT_HEADER: usize = 8 + 32 + 32 + 1 + 8 + 32 + 1;
+pub(super) const EVENT_MEMBER: usize = 40 + 2 + 4 + 16 + 15 + 8 + 4 + 2;
+pub(super) const EVENT_BUDGET: usize = raft::MAX_COMMAND - sql::MAX_BATCH_BYTES - EVENT_HEADER;
+
 pub(super) fn reserve(writes: &[EventWrite]) -> Result<()> {
-    const HEADER: usize = 8 + 32 + 32 + 1 + 8 + 32 + 1;
-    const MEMBER: usize = 40 + 2 + 4 + 16 + 15 + 8 + 4 + 2;
     if !(1..=sql::MAX_MEMBERS).contains(&writes.len()) {
         return Err(Error::Invalid);
     }
-    let encoded: usize = writes
-        .iter()
-        .map(|item| MEMBER + item.change_bytes().len())
-        .sum();
-    if sql::MAX_BATCH_BYTES + HEADER + encoded > raft::MAX_COMMAND {
+    let encoded: usize = writes.iter().map(EventWrite::batch_bytes).sum();
+    if encoded > EventWrite::BATCH_BYTES {
         return Err(Reject::Capacity.into());
     }
     Ok(())

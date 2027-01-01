@@ -176,12 +176,15 @@ pub struct Permit {
 
 impl Permit {
     fn current(&self) -> Result<Authority, Reject> {
-        let (current, _) = self
-            .catalog
-            .view
-            .read()
-            .expect("catalog view")
-            .resolve(self.credential, self.action)?;
+        self.current_for(self.action)
+    }
+
+    fn current_for(&self, extra: Access) -> Result<Authority, Reject> {
+        let view = self.catalog.view.read().expect("catalog view");
+        let (current, _) = view.resolve(self.credential, self.action)?;
+        if extra != self.action {
+            view.resolve(self.credential, extra)?;
+        }
         if Instant::now() >= self.deadline {
             return Err(Reject::Expired);
         }
@@ -237,6 +240,12 @@ impl Work {
     /// dispatch is not evidence that the operation failed to commit.
     pub fn current(&self) -> Result<Authority, Reject> {
         self.permit.current()
+    }
+
+    /// Check both the admitted right and an additional disclosure right
+    /// against the same live view. Does not acquire or transfer a new slot.
+    pub fn current_for(&self, extra: Access) -> Result<Authority, Reject> {
+        self.permit.current_for(extra)
     }
 
     pub fn request(&self) -> Request {

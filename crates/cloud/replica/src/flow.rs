@@ -92,6 +92,18 @@ impl Flow {
         }
         let plan = if first.is_cancel() {
             Plan::Cancel(route, first.receipt())
+        } else if first.event_write().is_some() {
+            Plan::Events(
+                head,
+                items
+                    .iter()
+                    .map(|item| {
+                        item.event_write()
+                            .expect("single event project per batch")
+                            .clone()
+                    })
+                    .collect(),
+            )
         } else if first.write().is_some() {
             Plan::Write(
                 head,
@@ -194,7 +206,7 @@ impl Round {
             let pending = std::mem::take(&mut self.items);
             if set.active && set.head.authority.owner == local {
                 for (item, decision) in pending.into_iter().zip(set.decisions) {
-                    item.complete(set.head.authority, decision.result);
+                    item.complete(set.head.authority, decision);
                 }
             }
         }

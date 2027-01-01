@@ -353,7 +353,13 @@ impl Node {
                                 subject,
                                 request,
                             });
-                            Decision { lookup, result }
+                            let requires_original = matches!(&result, Ok(Answer::Committed(r))
+                                if machine.requires_original(r.cut));
+                            Decision {
+                                lookup,
+                                result,
+                                requires_original,
+                            }
                         })
                         .collect();
                     receipts = Some(Receipts {

@@ -370,6 +370,16 @@ async fn exact_scope_acl_window_rights_and_retired_subjects() {
             .authorize(credential(b, 11), b.scope, action, deadline());
         assert_eq!(result.is_ok(), matches!(action, Query | Lookup));
     }
+    let reader = f
+        .cat
+        .authorize(credential(b, 11), b.scope, Query, deadline())
+        .unwrap()
+        .admit(b.scope, request(11), Query, units(1))
+        .await
+        .unwrap();
+    assert_eq!(reader.current_for(Lookup), Ok(b));
+    assert_eq!(reader.current_for(Write), Err(Denied));
+    assert_eq!(reader.current_for(Cancel), Err(Denied));
     let held = f
         .permit(b, Write)
         .unwrap()
@@ -378,6 +388,7 @@ async fn exact_scope_acl_window_rights_and_retired_subjects() {
         .unwrap();
     f.push(change(b, Revoked(id(10))));
     assert_eq!(held.current(), Err(Denied));
+    assert_eq!(reader.current_for(Lookup), Err(Denied));
     let revoked = Authority {
         acl_version: 3,
         ..b
@@ -404,6 +415,7 @@ async fn proposal_and_disclosure_recheck_ownership_even_without_a_data_change() 
     f.reject(change(a, Fenced(a.owner)), Invalid);
     f.push(change(a, Fenced(id(10))));
     assert_eq!(work.current(), Err(Stale));
+    assert_eq!(work.current_for(Cancel), Err(Stale));
     let b = Authority {
         owner: id(10),
         owner_epoch: 2,
@@ -428,6 +440,7 @@ async fn proposal_and_disclosure_recheck_ownership_even_without_a_data_change() 
     assert_eq!(new.current(), Ok(b));
     advance(Duration::from_secs(21)).await;
     assert_eq!(new.current(), Err(Expired));
+    assert_eq!(new.current_for(Lookup), Err(Expired));
 }
 
 #[test]

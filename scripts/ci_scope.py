@@ -37,13 +37,13 @@ ATTACHED = re.compile(
     rb"experiments/(?:owner-cost|owner-restart|log-comparison|raft-io-restart|checkpoint-restart"
     rb"|consensus-network|transaction-restart|gateway-network|catalog-fairness|streams-network"
     rb"|peer-network|transfer-network|event-outbox|events-restart|archive-recovery|branch-restore"
-    rb"|rolling-recovery|bucket-contract|service-cluster|archive-catchup|hot-outage|rotation-restart|archive-spool|checkpoint-pages)/(?:Cargo\.(?:toml|lock)|README\.md"
+    rb"|rolling-recovery|bucket-contract|service-cluster|archive-catchup|hot-outage|rotation-restart|archive-spool|checkpoint-pages|event-service|rejoin-network)/(?:Cargo\.(?:toml|lock)|README\.md"
     rb"|tests/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs)"
 )
 REGISTRATION = re.compile(
     rb'    "experiments/(?:raft-io-restart|checkpoint-restart|consensus-network|transaction-restart'
     rb'|gateway-network|catalog-fairness|streams-network|peer-network|transfer-network|event-outbox|events-restart|archive-recovery|branch-restore'
-    rb'|rolling-recovery|bucket-contract|service-cluster|archive-catchup|hot-outage|rotation-restart|archive-spool|checkpoint-pages)/tests",\n'
+    rb'|rolling-recovery|bucket-contract|service-cluster|archive-catchup|hot-outage|rotation-restart|archive-spool|checkpoint-pages|event-service|rejoin-network)/tests",\n'
 )
 ANCHOR = b'    "experiments/turso-boundary/tests"\n'
 ISOLATED = {b"dev/environment/Dockerfile", b"dev/environment/bootstrap.py", b"dev/environment/README.md",

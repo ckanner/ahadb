@@ -56,7 +56,7 @@ pub struct Command {
     pub scope: Scope,
     pub request: Request,
     pub deadline: Instant,
-    /// Opaque, exact transaction envelope. Lookup and cancel carry no body.
+    /// Exact transaction envelope. Resolution may carry the original body as evidence.
     pub body: Box<[u8]>,
 }
 
