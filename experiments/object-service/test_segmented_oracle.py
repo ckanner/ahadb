@@ -6,9 +6,56 @@ import struct
 import tempfile
 import unittest
 
+import segmented_controls as controls
 import segmented_oracle as oracle
 from segmented_spec import CALLS, DEADLINES, PHASES, PLAN, SCOPE
 from segmented_tree_audit import HEAD, PREFIX, SCOPE as NATIVE_SCOPE, Trees, envelope, head, sha
+
+
+class ResidentDownloadControlTests(unittest.TestCase):
+    @staticmethod
+    def response(stamp):
+        return dict(event="object_response", phase="warm", method="GET", path=HEAD,
+                    status=200, monotonic_ns=stamp)
+
+    def test_delivery_may_be_logged_after_client_finished(self):
+        # Relative times from job 164374444435. Shift by one for a positive clock.
+        start, stop = {"monotonic_ns": "1"}, {"monotonic_ns": "7166497"}
+        head = self.response(5569152)
+        for delivered in (5569153, 7166496, 7166497, 7326378):
+            with self.subTest(delivered=delivered):
+                rows = [head, dict(head, event="object_response_delivered", monotonic_ns=delivered)]
+                before = copy.deepcopy(rows)
+                times = controls.extra_download_times(rows, start, stop)
+                self.assertEqual(rows, before)
+                self.assertEqual(len(times), 4)
+                self.assertEqual(times, sorted(set(times)))
+                self.assertNotIn(delivered, times)
+                self.assertLess(head["monotonic_ns"], min(times))
+                self.assertLess(max(times), int(stop["monotonic_ns"]))
+
+    def test_only_the_unique_matching_head_can_anchor_the_exchange(self):
+        start, stop = {"monotonic_ns": 10}, {"monotonic_ns": 40}
+        rows = [self.response(t) for t in (9, 10, 40, 41)]
+        rows += [dict(self.response(13), **change) for change in
+                 ({"method": "PUT"}, {"path": PREFIX + "0"*64}, {"phase": "cold"},
+                  {"status": 404}, {"event": "object_response_delivered"})]
+        with self.assertRaisesRegex(ValueError, "one warm query HEAD"):
+            controls.extra_download_times(rows, start, stop)
+        rows.append(self.response(14))
+        self.assertEqual(controls.extra_download_times(rows, start, stop), [15, 16, 17, 18])
+        rows.append(self.response(20))
+        with self.assertRaisesRegex(ValueError, "one warm query HEAD"):
+            controls.extra_download_times(rows, start, stop)
+
+    def test_never_extend_or_retime_the_original_http_call(self):
+        rows = [self.response(11)]
+        start = {"monotonic_ns": 10}
+        self.assertEqual(controls.extra_download_times(rows, start, {"monotonic_ns": 16}),
+                         [12, 13, 14, 15])
+        rows.append(dict(rows[0], event="object_response_delivered", monotonic_ns=13))
+        with self.assertRaisesRegex(ValueError, "no room for extra download"):
+            controls.extra_download_times(rows, start, {"monotonic_ns": 16})
 
 
 def frame(kind, value, raw=b""):
