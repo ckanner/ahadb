@@ -485,6 +485,56 @@ fn project_restriction_is_pinned_and_never_replaces_catalog_authorization() {
         assert!(policy(a, id(9), id(201), right));
         assert!(!policy(a, id(9), id(200), right));
         assert!(!policy(a, id(10), id(201), right));
+        let next = Authority {
+            owner: id(2),
+            owner_epoch: 2,
+            ..a
+        };
+        assert!(policy(next, id(9), id(201), right));
+        assert!(policy(
+            Authority {
+                owner_epoch: 3,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                owner_epoch: 2,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority { owner: id(2), ..a },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                owner_epoch: 0,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                acl_version: 2,
+                ..next
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(next, id(10), id(201), right));
+        assert!(!policy(next, id(9), id(200), right));
         let mut changed = a;
         changed.scope.tenant = id(20);
         assert!(!policy(changed, id(9), id(201), right));

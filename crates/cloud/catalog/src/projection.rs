@@ -537,25 +537,33 @@ impl View {
             .get_mut(&(scope.database, scope.branch))
             .ok_or(Reject::Stale)?;
         let previous = row.authority;
-        // The replica may have been offline during several successful handoffs.
-        // An activated owner cannot change without advancing the epoch, nor
-        // return to the same node after just one fence.
-        let advance = approved
-            .owner_epoch
-            .checked_sub(previous.owner_epoch)
-            .ok_or(Reject::Stale)?;
-        if (advance == 0 && approved.owner != previous.owner)
-            || (advance == 1 && approved.owner == previous.owner)
-            || (Authority {
-                owner: approved.owner,
-                owner_epoch: approved.owner_epoch,
-                ..previous
-            }) != approved
-        {
-            return Err(Reject::Stale);
-        }
+        validate_handoff(previous, approved)?;
         row.authority = approved;
         row.phase = Phase::Active;
         Ok(())
     }
+}
+
+/// Check the immutable installation and legal owner-epoch relation only.
+/// This does not prove quorum, leadership, freshness, or access. Callers
+/// still require an active view, fresh credentials and the read/write fence.
+pub fn validate_handoff(previous: Authority, approved: Authority) -> Result<(), Reject> {
+    // The replica may have been offline during several successful handoffs.
+    // An activated owner cannot change without advancing the epoch, nor
+    // return to the same node after just one fence.
+    let advance = approved
+        .owner_epoch
+        .checked_sub(previous.owner_epoch)
+        .ok_or(Reject::Stale)?;
+    if (advance == 0 && approved.owner != previous.owner)
+        || (advance == 1 && approved.owner == previous.owner)
+        || (Authority {
+            owner: approved.owner,
+            owner_epoch: approved.owner_epoch,
+            ..previous
+        }) != approved
+    {
+        return Err(Reject::Stale);
+    }
+    Ok(())
 }

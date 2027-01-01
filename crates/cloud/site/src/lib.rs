@@ -138,12 +138,13 @@ type Projects = BTreeMap<(Id, Id), (Authority, BTreeSet<(Id, Id)>)>;
 
 fn project_check(policy: Projects) -> impl Fn(Authority, Id, Id, ahadb_catalog::Access) -> bool {
     // Catalog checks the operation-specific right independently. Static
-    // project grants may only narrow those rights at this exact authority.
+    // project grants follow a fenced handoff, never a change in policy.
     move |authority, subject, project, _| {
         policy
             .get(&(authority.group, authority.group_incarnation))
             .is_some_and(|(route, grants)| {
-                *route == authority && grants.contains(&(subject, project))
+                ahadb_catalog::validate_handoff(*route, authority).is_ok()
+                    && grants.contains(&(subject, project))
             })
     }
 }

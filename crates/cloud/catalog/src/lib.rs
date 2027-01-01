@@ -12,7 +12,9 @@ use tokio::time::{Instant, timeout_at};
 pub use pool::{Budget, Capacity, Usage};
 use pool::{Pool, Ticket};
 use projection::View;
-pub use projection::{Fact, Group, Mount, Movement, Plan, Rights, Transfer, Transition};
+pub use projection::{
+    Fact, Group, Mount, Movement, Plan, Rights, Transfer, Transition, validate_handoff,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
