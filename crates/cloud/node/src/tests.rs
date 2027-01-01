@@ -347,3 +347,33 @@ async fn progress_must_be_absolute_disjoint_and_empty_at_install() {
     std::os::unix::fs::symlink(store.path(), &marker).unwrap();
     assert_eq!(me.outcome().await, Err(Error::Startup));
 }
+
+#[tokio::test]
+async fn unreadable_or_missing_roots_do_not_authorize_fresh_installation() {
+    let me = Setup::new();
+    let bad = tempdir().unwrap();
+    let missing = bad.path().join("absent");
+    let file = bad.path().join("ordinary-file");
+    fs::write(&file, b"keep").unwrap();
+    for data in [&file, &missing] {
+        assert!(matches!(
+            boot::open(&me.cfg, data).await,
+            Err(Error::Startup)
+        ));
+        let mut b = me.boot.clone();
+        b["mode"] = json!({"install":data});
+        me.write(&b);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+        me.write(&me.boot);
+    }
+    let mut b = me.boot.clone();
+    b["mode"] = json!("fenced");
+    me.write(&b);
+    assert!(matches!(
+        boot::open(&me.cfg, &file).await,
+        Err(Error::Startup)
+    ));
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+    assert!(!missing.exists());
+    assert!(me.data.read_dir().unwrap().next().is_none());
+}

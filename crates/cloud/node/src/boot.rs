@@ -35,6 +35,19 @@ struct Mount {
     progress: Option<PathBuf>,
 }
 
+// Keep the empty-witness check and durable layout creation together. A
+// partial installation remains visible and cannot be retried as a fresh one.
+fn install_root(parent: &Path, rotated: &Path, progress: &Path) -> std::io::Result<()> {
+    if progress.read_dir()?.next().is_some() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(rotated)
+        .and_then(|()| File::open(parent))
+        .and_then(|dir| dir.sync_all())
+}
+
 impl Mode {
     fn mount(self, data: &Path) -> std::io::Result<Mount> {
         let invalid = std::io::ErrorKind::InvalidInput;
@@ -70,11 +83,7 @@ impl Mode {
             return Err(invalid.into());
         }
         if create {
-            if progress.read_dir()?.next().is_some() {
-                return Err(invalid.into());
-            }
-            fs::DirBuilder::new().mode(0o700).create(&rotated)?;
-            File::open(&parent)?.sync_all()?;
+            install_root(&parent, &rotated, &progress)?;
         } else if !rotated.symlink_metadata()?.is_dir() {
             return Err(invalid.into());
         }
