@@ -136,6 +136,7 @@
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",
   "tooling_sources": [
     "scripts/check_repo.py",
+    "scripts/ci_scope.py",
     "scripts/check_unit_coverage.py",
     "scripts/source_manifest.py"
   ],

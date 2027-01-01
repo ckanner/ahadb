@@ -7,6 +7,7 @@ Samples can miss an overshoot between observations; timestamps expose lag.
 import hashlib
 import json
 import os
+import signal
 from pathlib import Path
 import stat
 import threading
@@ -20,6 +21,8 @@ resources = shared.resources
 EXIT_PROBE_READS = 8
 EXIT_PROBE_PAUSE_SECONDS = .001
 EXIT_PROBE_WINDOW_NS = 10_000_000
+BACKEND_SHUTDOWN_NS = 1_000_000_000
+NODE_SHUTDOWN_NS = 1_000_000_000
 
 
 def encoded(value):
@@ -276,8 +279,10 @@ class Monitor:
             raise RuntimeError({'monitor_errors': list(self.errors)})
 
     def sample(self):
-        started = time.monotonic_ns()
         with self.lock:
+            # A periodic tick may wait behind a synchronous final sample.
+            # Sequence numbers, start times and the live set share one lock.
+            started = time.monotonic_ns()
             locked = time.monotonic_ns()
             processes = []
             service = None
@@ -344,6 +349,7 @@ class Monitor:
             self.count += 1
             self.bytes += size
             self.previous = started
+            return value
 
     def run(self):
         try:
@@ -352,20 +358,108 @@ class Monitor:
                 self.sample()
                 self.stop.wait(max(0, spec.BOUNDS['sample_interval_ms'] / 1000 - (time.monotonic() - begin)))
         except BaseException as error:
-            failure = error_evidence(error, {**self.sampling_context, 'phase': self.phase(), 'sample': self.count + 1})
-            self.errors.append(failure)
-            if isinstance(error, ExitProbeFailure):
-                try:
-                    self.events.emit('owned_exit_probe_failed', context=failure['context'], process=error.sample)
-                except BaseException as record_error:
-                    self.errors.append(error_evidence(record_error, {'operation': 'exit_probe_failure_record'}))
+            self.record_failure(error)
+
+    def record_failure(self, error):
+        failure = error_evidence(error, {**self.sampling_context, 'phase': self.phase(), 'sample': self.count + 1})
+        self.errors.append(failure)
+        if isinstance(error, ExitProbeFailure):
             try:
-                self.events.emit('monitor_failed', failure=failure)
+                self.events.emit('owned_exit_probe_failed', context=failure['context'], process=error.sample)
             except BaseException as record_error:
-                self.errors.append(error_evidence(record_error, {'operation': 'monitor_failure_record'}))
+                self.errors.append(error_evidence(record_error, {'operation': 'exit_probe_failure_record'}))
+        try:
+            self.events.emit('monitor_failed', failure=failure)
+        except BaseException as record_error:
+            self.errors.append(error_evidence(record_error, {'operation': 'monitor_failure_record'}))
+
+    def retire_backend(self, shutdown):
+        # Finish the in-flight tick *before* the synchronous one. Otherwise a
+        # queued tick could carry a start timestamp older than our final row.
+        self.stop.set()
+        self.thread.join(timeout=5)
+        with self.lock:
+            try:
+                if self.thread.is_alive():
+                    raise RuntimeError('resource monitor did not join')
+                self.check()
+                begin = self.events.emit('backend_shutdown_started', version=1, sample=self.count + 1,
+                                         budget_ns=BACKEND_SHUTDOWN_NS)
+                try:
+                    final = self.sample()
+                except BaseException as error:
+                    self.record_failure(error)
+                    raise
+                children = [row for row in final['processes'] if row['role'] != 'observer']
+                if len(children) != 4 or any(row['role'] != 'backend' or 'metrics' not in row for row in children):
+                    raise ValueError('backend not live at controlled shutdown')
+                self.events.emit('backend_shutdown_signals', sample=self.count,
+                                 pids=[row['identity']['pid'] for row in children])
+            finally:
+                # Never leave children running on a failed sample. Their wait4
+                # results cannot repair a prior monitor failure or missing Z.
+                result = shutdown()
+            end = self.events.emit('backend_shutdown_completed', sample=self.count)
+            if end['monotonic_ns'] - begin['monotonic_ns'] > BACKEND_SHUTDOWN_NS:
+                raise TimeoutError('backend shutdown evidence deadline')
+            return result
 
     def start(self):
         self.thread.start()
+
+    def wait_node(self, process, phase, until):
+        """An owned SDK process stops itself before it tears down procfs."""
+        while time.monotonic() < until:
+            self.check()
+            report = os.waitid(os.P_PID, process.pid,
+                               os.WSTOPPED | os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if report is None:
+                time.sleep(.01)
+                continue
+            if (report.si_pid, report.si_code, report.si_status) != (
+                    process.pid, os.CLD_STOPPED, signal.SIGSTOP):
+                raise RuntimeError('node did not stop before exit')
+            with self.lock:
+                self.check()
+                child = self.owned[process.pid]
+                if child['role'] != 'node' or child['process'] is not process or self.phase() != phase:
+                    raise ValueError('unexpected node phase or identity')
+                identity = child['identity']
+                begin = self.events.emit('node_shutdown_stopped', version=1, phase=phase,
+                                         identity=identity, sample=self.count + 1,
+                                         signal=report.si_status, budget_ns=NODE_SHUTDOWN_NS)
+                path = self.directory / (phase + '.stdout')
+                with path.open('rb') as stream:
+                    data = stream.read(spec.BOUNDS['child_log_bytes'] + 1)
+                prefix = b'AHADB_NODE_STOP '
+                markers = [line[len(prefix):] for line in data.splitlines() if line.startswith(prefix)]
+                if len(data) > spec.BOUNDS['child_log_bytes'] or len(markers) != 1:
+                    raise ValueError('expected one bounded node stop marker')
+                marker = json.loads(markers[0])
+                if (marker['pid'] != process.pid or marker['phase'] != phase or marker['code'] != 0
+                        or not 0 < int(marker['monotonic_ns']) <= begin['monotonic_ns']):
+                    raise ValueError('unexpected node stop marker')
+                try:
+                    final = self.sample()
+                except BaseException as error:
+                    self.record_failure(error)
+                    raise
+                rows = [row for row in final['processes'] if row['role'] == 'node']
+                if (len(rows) != 1 or rows[0]['identity'] != identity or rows[0]['state'] != 'T'
+                        or 'metrics' not in rows[0] or not rows[0]['fd_names'] or not rows[0]['task_names']):
+                    raise ValueError('expected a complete stopped node observation')
+                self.events.emit('node_shutdown_continue', phase=phase, identity=identity, sample=self.count,
+                                 marker=marker, signal=signal.SIGCONT)
+                deadline = min(int(until * 1e9), begin['monotonic_ns'] + NODE_SHUTDOWN_NS)
+                if time.monotonic_ns() >= deadline:
+                    raise TimeoutError('node release deadline')
+                if not resources.signal_owned(process, signal.SIGCONT):
+                    raise RuntimeError('node resume failed')
+                result = self.wait(process, (deadline - time.monotonic_ns()) / 1e9)
+                if time.monotonic_ns() > deadline:
+                    raise TimeoutError('node shutdown evidence deadline')
+                return result
+        raise TimeoutError('node stop deadline')
 
     def wait(self, process, timeout, check=True):
         until = time.monotonic() + timeout

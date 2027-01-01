@@ -4,16 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: quality-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/change-scope.yml
+
   rust-unit:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Rust unit coverage 100 percent
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -85,6 +91,8 @@ jobs:
           if-no-files-found: error
 
   object-authority-model:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: N0 bounded model and independent oracle
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -119,6 +127,8 @@ jobs:
           if-no-files-found: warn
 
   resource-limits:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Actual resource lifetimes and conditional GC transport
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -196,6 +206,8 @@ jobs:
           if-no-files-found: warn
 
   object-network:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Real local S3 HTTP and process recovery
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -545,6 +557,8 @@ jobs:
           if-no-files-found: error
 
   head6-reclamation:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: HEAD6 compaction and durable GC faults
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -616,6 +630,8 @@ jobs:
           if-no-files-found: warn
 
   terminal-retirement:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Deleted terminal retirement and permanent identity faults
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -681,6 +697,8 @@ jobs:
           if-no-files-found: warn
 
   object-load-baseline:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Local throughput and cold recovery baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 90

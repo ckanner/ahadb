@@ -70,15 +70,14 @@ class Backend(network.Backend):
         raise TimeoutError('backend startup deadline')
 
     def stop_owned(self, cell):
-        for process in self.processes:
-            resources.signal_owned(process, signal.SIGKILL)
+        sent = {process.pid: resources.signal_owned(process, signal.SIGKILL) for process in self.processes}
         observed = []
         for (name, _), process in zip(self.commands, self.processes):
             status, usage = cell.monitor.wait(process, 8, check=False)
             observed.append({'role': name, **self.process_metadata[process.pid],
-                             'wait_status': status, 'kernel_usage': usage})
+                             'signal_sent': sent[process.pid], 'wait_status': status, 'kernel_usage': usage})
         self.processes = []
-        if any(row['wait_status'] != -signal.SIGKILL for row in observed):
+        if any(not row['signal_sent'] or row['wait_status'] != -signal.SIGKILL for row in observed):
             raise RuntimeError({'backend_premature_exit': observed})
         return observed
 
@@ -240,14 +239,14 @@ class Cell:
         self.proxy.set_phase(phase)
         self.events.emit('phase_started', phase=phase)
         command = [str(self.args.node), str(shared.HERE / 'probe.mjs'), phase,
-                   str(self.client), str(self.directory)]
+                   str(self.client), str(self.directory), '--owned-exit']
         requested = time.monotonic_ns()
         self.child, proc, identity, proof = resources.spawn_owned(command, dict(os.environ), shared.HERE,
             self.directory / (phase + '.stdout'), self.events.emit)
         self.monitor.add('node', self.child, proc, identity, proof, self.args.node, requested)
         self.events.emit('node_started', phase=phase, identity=identity, spawn_requested_ns=requested,
                          binary_sha256=sha(self.args.node))
-        status, usage = self.monitor.wait(self.child, self.remaining(until))
+        status, usage = self.monitor.wait_node(self.child, phase, min(self.until, until))
         self.events.emit('node_stopped', phase=phase, identity=identity, status=status, usage=usage)
         self.child = None
         if status != 0:
@@ -309,7 +308,11 @@ class Cell:
         if self.backend is not None:
             try:
                 self.events.emit('backend_final_allocation', observed=observer.tree(self.private / 'backend'))
-                self.events.emit('backend_stopped', processes=self.backend.stop_owned(self))
+                if self.finished and not errors:
+                    processes = self.monitor.retire_backend(lambda: self.backend.stop_owned(self))
+                else:
+                    processes = self.backend.stop_owned(self)
+                self.events.emit('backend_stopped', processes=processes)
             except BaseException as error:
                 errors.append(repr(error))
         try:

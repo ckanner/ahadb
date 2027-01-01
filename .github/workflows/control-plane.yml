@@ -4,16 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: control-plane-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: control-plane-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/change-scope.yml
+
   protocol-models:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Independent owner and snapshot models
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -45,6 +51,8 @@ jobs:
           if-no-files-found: warn
 
   owner-snapshot-runtime:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Actual ${{ matrix.fixture }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -153,6 +161,8 @@ jobs:
           if-no-files-found: warn
 
   restore-worker-runtime:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Actual ${{ matrix.contract }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60

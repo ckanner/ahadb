@@ -4,16 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: next-runtime-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: next-runtime-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/change-scope.yml
+
   runtime:
+    needs: select
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
     name: Actual ${{ matrix.contract }} ${{ matrix.profile }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (matrix.contract == 'equal-seed-load' || matrix.contract == 'group-width-load') && 150 || 60 }}
@@ -65,6 +71,9 @@ jobs:
           python3 -B -m unittest discover -s "experiments/$SCAP_CONTRACT" -p 'test_*.py' -v
           if [ "$SCAP_CONTRACT" = object-overload ]; then
             node --test experiments/object-overload/test_schedule.mjs
+          fi
+          if [ "$SCAP_CONTRACT" = equal-seed-load ] || [ "$SCAP_CONTRACT" = group-width-load ]; then
+            node --test experiments/equal-seed-load/test_transport.mjs
           fi
           if [ "$SCAP_CONTRACT" = group-commit ]; then
             python3 -B experiments/group-commit/model.py
