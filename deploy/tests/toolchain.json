@@ -1,0 +1,49 @@
+{
+  "helm": {
+    "version": "4.3.3",
+    "archives": {
+      "darwin-arm64": "f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462",
+      "linux-amd64": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+      "linux-arm64": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"
+    },
+    "binaries": {
+      "darwin-arm64": "d8bc86d729fd64376d03108d6af581beae2b77d579fa5d849b3043ac5f149405",
+      "linux-amd64": "aa3a2a5e06dce2711845f61255956373a7360ab3ce4f961e164d15d4e5485d5a",
+      "linux-arm64": "a75b5d2deddfc9219d80b2e56c224216843d8137ba4e005862072d2c51ba12bb"
+    }
+  },
+  "kubeconform": {
+    "version": "0.8.0",
+    "archives": {
+      "darwin-arm64": "f84f4dfbebf4a6b0b230385fa065a39ea35e02608c2b50d025dcf64775a69d67",
+      "linux-amd64": "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883",
+      "linux-arm64": "1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87"
+    },
+    "binaries": {
+      "darwin-arm64": "858ceb584915c256262090195eda2579299149050c5c6a9788d0985076832313",
+      "linux-amd64": "457722b36e98d7bdbc91525e594951ef5d7ea3a29da2d13b9b28a2fb8a5097b7",
+      "linux-arm64": "7e77b104b3ae696389f91971c60fd58c72f1f3dc218f139df67a1b070959c012"
+    }
+  },
+  "schemaRevision": "d1c4696e4196b30341bd6831f1eaead0585ce936",
+  "schemas": {
+    "1.36.8": {
+      "statefulset-apps-v1.json": "cfa6579916fc2a1be0deb6372a3c67c3747a212131d0cb7b342d645f65639987",
+      "deployment-apps-v1.json": "3725782fb01e3f27d8be2da565e2d653d7b78bf6debe5440804cea993c87b8f9",
+      "service-v1.json": "8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b",
+      "serviceaccount-v1.json": "8193d6c3561475c6d3d5c44e1faedb1df53905373d904bc17015694326d659cf",
+      "networkpolicy-networking-v1.json": "f6324cc464f62228b0418f438d167208e4f86c7e3677ba30f608e79a8b26ba79",
+      "poddisruptionbudget-policy-v1.json": "92b2b2cf7c193b9d10943e7785ebe6eefce439d9e1e34e5fd9e820155a657137",
+      "storageclass-storage-v1.json": "9704bb88ec73ed37f8d565dbd2d2ee1e8ee61b5ec63c96a5a61926d6971ef3c9"
+    },
+    "1.37.4": {
+      "statefulset-apps-v1.json": "05cb2c0c4cb956b1e76ca1b3ecbfc90275b47f210fe5654e084d3c5d4f17eb10",
+      "deployment-apps-v1.json": "0b64451c0b8c36ea06dfebf952718810ae24a07779fb0ed2a6b03f1cc8735a54",
+      "service-v1.json": "8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b",
+      "serviceaccount-v1.json": "8193d6c3561475c6d3d5c44e1faedb1df53905373d904bc17015694326d659cf",
+      "networkpolicy-networking-v1.json": "f6324cc464f62228b0418f438d167208e4f86c7e3677ba30f608e79a8b26ba79",
+      "poddisruptionbudget-policy-v1.json": "0f7e20f2683a2c5a1b890a14f8837d41c70dd0237eb44ba1f4204ae9c2138f4d",
+      "storageclass-storage-v1.json": "9704bb88ec73ed37f8d565dbd2d2ee1e8ee61b5ec63c96a5a61926d6971ef3c9"
+    }
+  }
+}

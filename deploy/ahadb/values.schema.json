@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "deploymentID", "identityPrefix", "attachmentPrefix", "clients", "operators", "storageProxy", "cloud", "region", "zones", "driver", "diskType", "volumeGiB", "resources"],
+  "properties": {
+    "image": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^[a-z0-9]+([.-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$",
+      "not": {"pattern": "@sha256:0{64}$"}
+    },
+    "deploymentID": {"$ref": "#/definitions/prefix"},
+    "identityPrefix": {"$ref": "#/definitions/prefix"},
+    "attachmentPrefix": {"$ref": "#/definitions/prefix"},
+    "diskProject": {"$ref": "#/definitions/label"},
+    "clients": {"$ref": "#/definitions/label"},
+    "operators": {"$ref": "#/definitions/label"},
+    "storageProxy": {"$ref": "#/definitions/label"},
+    "cloud": {"enum": ["eks", "vke"]},
+    "region": {"$ref": "#/definitions/label"},
+    "zones": {
+      "type": "array", "minItems": 3, "maxItems": 3, "uniqueItems": true,
+      "items": {"$ref": "#/definitions/label"}
+    },
+    "driver": {"enum": ["ebs.csi.aws.com", "ebs.csi.volcengine.com"]},
+    "diskType": {"enum": ["gp3", "ESSD_PL0"]},
+    "volumeGiB": {"type": "integer", "minimum": 64, "maximum": 16384},
+    "resources": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gateway", "compute", "log", "archive", "manager"],
+      "properties": {
+        "gateway": {"$ref": "#/definitions/budget"},
+        "compute": {"$ref": "#/definitions/budget"},
+        "log": {"$ref": "#/definitions/budget"},
+        "archive": {"$ref": "#/definitions/budget"},
+        "manager": {"$ref": "#/definitions/budget"}
+      }
+    }
+  },
+  "definitions": {
+    "label": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 63},
+    "prefix": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 24},
+    "budget": {
+      "type": "object", "additionalProperties": false,
+      "required": ["cpuMilli", "memoryMiB", "scratchMiB"],
+      "properties": {
+        "cpuMilli": {"type": "integer", "minimum": 250, "maximum": 32000},
+        "memoryMiB": {"type": "integer", "minimum": 512, "maximum": 131072},
+        "scratchMiB": {"type": "integer", "minimum": 512, "maximum": 262144}
+      }
+    }
+  }
+}

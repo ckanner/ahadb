@@ -1,0 +1,9 @@
+# Supply a cloud profile and installation-specific values. No default image,
+# deployment identity, service certificates or bootstrap authority is shipped.
+volumeGiB: 128
+resources:
+  gateway: {cpuMilli: 1000, memoryMiB: 1024, scratchMiB: 512}
+  compute: {cpuMilli: 4000, memoryMiB: 8192, scratchMiB: 16384}
+  log: {cpuMilli: 2000, memoryMiB: 4096, scratchMiB: 1024}
+  archive: {cpuMilli: 1000, memoryMiB: 2048, scratchMiB: 4096}
+  manager: {cpuMilli: 500, memoryMiB: 512, scratchMiB: 512}

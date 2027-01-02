@@ -2,7 +2,7 @@
 
 2027-01-01 UTC · [总方案](README.md) · [区域容量与值班](operations.md) · [共享日志](quorum.md) · [断桶验收](hot-writes.md) · [归档](storage-lifecycle.md)
 
-**目标架构，尚未完成集群验收。** 产品路线 A 采用每库一个活跃 SQL 负责人、多个并行事务和异区热备。提交采用协议 B，三个可用区的日志组负责持久多数派。Kubernetes 调度进程和卷，ahadb 决定库的放置、写权、成员和提交。现行对象协议 A 的 HEAD 检查及故障合同继续保留。本文描述的 Helm Chart、Operator、探针和故障矩阵是开发要求。
+**目标架构，尚未完成集群验收。** 产品路线 A 采用每库一个活跃 SQL 负责人、多个并行事务和异区热备。提交采用协议 B，三个可用区的日志组负责持久多数派。Kubernetes 调度进程和卷，ahadb 决定库的放置、写权、成员和提交。现行对象协议 A 的 HEAD 检查及故障合同继续保留。[Helm 模板与脱机检查](../../deploy/README.md)已提供，尚无对应的多角色镜像、隔离签发器和 Operator。探针行为和故障矩阵仍待服务验收。
 
 [本地集群验收](local-cluster.md)使用一次性 GitHub 托管虚拟机、三张本地持久卷与合成数据。首轮验证覆盖投票进程生命周期。真实可用区、云盘、对象存储和租户变更分开验证。
 
@@ -18,7 +18,7 @@ AWS 与火山引擎各选一个能提供三个独立可用区的地域，分别�
 | 桶 | 同地域 S3 Standard 通用桶 | 同地域 TOS 标准多 AZ，原生 API 和兼容入口分别验证 |
 | 当前结果 | **NOT_RUN** | **NOT_RUN** |
 
-共同版本取两家维护范围与部署工具的交集。核验日 Kubernetes 上游稳定版为 [v1.38.0](https://github.com/kubernetes/kubernetes/releases/tag/v1.38.0)，1.36 分支参照 [v1.36.8](https://github.com/kubernetes/kubernetes/releases/tag/v1.36.8)。[Helm v4.3.3](https://github.com/helm/helm/releases/tag/v4.3.3) 的[兼容表](https://helm.sh/docs/topics/version_skew/)覆盖 1.34 至 1.37。云上记录服务实际分配的控制平面构建、节点镜像、内核、容器运行时、CNI、CSI、文件系统和挂载选项，不能用上游补丁号代填。升级前刷新两云支持表与地域清单，优先选择仍受支持、兼容且可复现的最新补丁，重新跑受影响的故障集。
+共同版本取两家维护范围与部署工具的交集。核验日 Kubernetes 上游稳定版为 [v1.38.0](https://github.com/kubernetes/kubernetes/releases/tag/v1.38.0)，静态验证分别采用 [v1.36.8](https://github.com/kubernetes/kubernetes/releases/tag/v1.36.8) 和 [v1.37.4](https://github.com/kubernetes/kubernetes/releases/tag/v1.37.4) schema，后者仅限 EKS。[Helm v4.3.3](https://github.com/helm/helm/releases/tag/v4.3.3) 的[兼容表](https://helm.sh/docs/topics/version_skew/)覆盖 1.34 至 1.37。云上记录服务实际分配的控制平面构建、节点镜像、内核、容器运行时、CNI、CSI、文件系统和挂载选项，不能用上游补丁号代填。升级前刷新两云支持表与地域清单，优先选择仍受支持、兼容且可复现的最新补丁，重新跑受影响的故障集。
 
 ## 2. 首个可运行拓扑
 
@@ -36,7 +36,7 @@ AWS 与火山引擎各选一个能提供三个独立可用区的地域，分别�
 
 每区的 StatefulSet 分别创建，首个副本可同时启动。多副本共同引导时使用 `podManagementPolicy: Parallel`，不得让 `OrderedReady` 挡住后续成员。日志节点发现同伴使用单独的 Headless Service，允许[发布未就绪地址](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/)，避免首个节点等待多数派而其他节点等待其 Ready。客户端 Service 只发布就绪入口。首次初始化显式核对部署身份、预配成员清单、新卷和一次性引导记录。重启、DNS 变化、发现空目录或获取目录超时都不得自动创建新集群。
 
-**磁盘。** 每云独立 StorageClass，使用 [`WaitForFirstConsumer`](https://kubernetes.io/docs/concepts/storage/storage-classes/) 随调度选区。PVC 在删除和缩容时保留，PV 回收策略 `Retain`。优先验证 [`ReadWriteOncePod`](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)，驱动只支持 `ReadWriteOnce` 时仍可能有同节点多 Pod 挂载，必须额外证明唯一写进程、卷隔离和失效节点已被阻断。禁止共享可写 SQLite 文件。卷身份、组代、节点 ID、格式和持久进度不符先隔离。不能跨区抢挂故障盘。永久丢盘使用新身份和新卷重建，旧卷经退休和保留审查后另行处置。
+**磁盘。** 每云独立 StorageClass，使用 [`WaitForFirstConsumer`](https://kubernetes.io/docs/concepts/storage/storage-classes/) 随调度选区。PVC 在删除和缩容时保留，PV 回收策略 `Retain`。EKS 模板要求 [`ReadWriteOncePod`](https://kubernetes.io/docs/concepts/storage/persistent-volumes/)，须实测对应 CSI 构建。火山引擎[云盘动态卷说明](https://docs.volcengine.com/docs/vke/using-dynamic-ebs-volumes?lang=zh)的 PVC 仅列 `ReadWriteOnce`，允许同节点多 Pod 挂载。VKE 模板显式采用此模式，单独验收同节点第二个进程被拒和旧节点复活。两云都须由外部服务完成旧节点隔离并签发绑定实际 Pod、节点、卷和成员代的接管证明，日志进程验证后仍需唯一写进程排他锁。未实现、未实测或证明不完整时默认拒绝上线。两种挂载模式均不能产生写权。计算与热备在异区节点各有私有临时盘，禁止共享可写 SQLite 文件或挂载日志盘。卷身份、组代、节点 ID、格式和持久进度不符先隔离。不能跨区抢挂故障盘。永久丢盘使用新身份和新卷重建，旧卷经退休和保留审查后另行处置。
 
 ## 3. 可用性和资源隔离
 
@@ -64,4 +64,4 @@ AWS 与火山引擎各选一个能提供三个独立可用区的地域，分别�
 | EKS 与 VKE 各自 | 实际三 AZ、相应 CSI 和桶。核实 Pod、卷与故障区映射，单盘慢写、节点突然失联、原盘重挂、永久丢盘、节点池更替、身份轮换、入口断连及后台追赶 | 每个故障都恢复并比对数据、原结果、取消、权限与事件游标。覆盖未归档已确认尾段。重新加入的旧盘和旧计算实例不能获得旧写权 |
 | Mesh 放行 | 各云分别运行[业务迁移](mesh.md)、[性能和长稳](operations.md)及[双云断桶矩阵](hot-writes.md)。另断开服务对 Kubernetes API 的访问，保留日志网络，再复验接管 | T1 只断桶仍在预算内持续服务。T2 断桶再失去主计算或一个 AZ，热备无需桶或新 Pod 即可接管。T3 丧失多数派必须拒绝新写和新强读。三者分别计分 |
 
-当前以上各层均为 **NOT_RUN**。首轮热写沿用每秒 64 次、断桶 15 分钟的预排负载。外部见证记录每次到达、原身份、成功、未知和恢复后的查证。按故障时间线记录各组任期与配置、持久和应用水位、最紧张副本剩余窗口、接管中断、尾延迟、实际费用和原始失败。声明故障范围内已确认事务丢失、不同原结果、重复认领、跨租户泄露或任一旧主成功越权写入，均阻止放行。
+[本地静态检查](../../deploy/README.md)已验证两云模板、严格 schema 与反例。服务端校验、集群运行、云盘持久性与业务验收均为 **NOT_RUN**。首轮热写沿用每秒 64 次、断桶 15 分钟的预排负载。外部见证记录每次到达、原身份、成功、未知和恢复后的查证。按故障时间线记录各组任期与配置、持久和应用水位、最紧张副本剩余窗口、接管中断、尾延迟、实际费用和原始失败。声明故障范围内已确认事务丢失、不同原结果、重复认领、跨租户泄露或任一旧主成功越权写入，均阻止放行。

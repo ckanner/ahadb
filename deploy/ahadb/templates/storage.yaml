@@ -1,0 +1,27 @@
+{{- $v := .Values }}
+{{- range $zone := $v.zones }}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: ahadb-{{ $v.deploymentID }}-{{ $zone }}
+provisioner: {{ $v.driver }}
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+allowVolumeExpansion: false
+parameters:
+  encrypted: "true"
+  type: {{ $v.diskType }}
+  {{- if eq $v.cloud "vke" }}
+  ChargeType: PostPaid
+  fsType: ext4
+  projectName: {{ $v.diskProject | quote }}
+  zone: {{ $zone }}
+  {{- else }}
+  csi.storage.k8s.io/fstype: ext4
+allowedTopologies:
+  - matchLabelExpressions:
+      - key: topology.ebs.csi.aws.com/zone
+        values: [{{ $zone }}]
+  {{- end }}
+{{- end }}

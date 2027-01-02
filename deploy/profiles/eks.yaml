@@ -1,0 +1,5 @@
+cloud: eks
+region: us-west-2
+zones: [us-west-2a, us-west-2b, us-west-2c]
+driver: ebs.csi.aws.com
+diskType: gp3

@@ -1,0 +1,6 @@
+cloud: vke
+region: cn-beijing
+zones: [cn-beijing-a, cn-beijing-b, cn-beijing-c]
+driver: ebs.csi.volcengine.com
+diskType: ESSD_PL0
+diskProject: ahadb
