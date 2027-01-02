@@ -26,7 +26,15 @@ fn read_key(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     // symlink must not redirect a private key read into another mount.
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let file = File::from(open(path, flags, rustix::fs::Mode::empty())?);
-    if !private(&file.metadata()?, rustix::process::geteuid().as_raw()) {
+    checked_key(file, File::metadata)
+}
+
+// Keep the descriptor open across both checks and the bounded read.
+pub(crate) fn checked_key(
+    file: File,
+    stat: fn(&File) -> io::Result<fs::Metadata>,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    if !private(&stat(&file)?, rustix::process::geteuid().as_raw()) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     // Reserve once, including the overrun probe. Never reallocate the
@@ -41,7 +49,7 @@ fn read_key(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
 
 // Do not fetch the trusted approval from either writable root. As with
 // volume isolation this path check cannot detect a bind-mount alias.
-fn separate_config(root: &Path, data: &Path, progress: &Path) -> io::Result<()> {
+pub(crate) fn separate_config(root: &Path, data: &Path, progress: &Path) -> io::Result<()> {
     let config = root.canonicalize()?;
     for path in [data, progress] {
         let writable = path.canonicalize()?;

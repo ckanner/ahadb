@@ -643,6 +643,8 @@ async fn private_signer_is_checked_before_bind_and_never_accepted_as_a_tls_key()
     ] {
         let path = me.cfg.join(name);
         let original = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::File));
         fs::write(&path, cert.der()).unwrap();
         assert_eq!(me.outcome().await, Err(Error::Document));
         fs::write(&path, b"invalid").unwrap();
@@ -755,6 +757,17 @@ async fn signed_boot_rejects_config_nested_in_either_writable_root_and_aliases()
     let witness = tempdir().unwrap();
     let signer = Signed::new(&me);
     signer.write(&me);
+    let missing = me.cfg.join("missing");
+    assert!(boot::signing::separate_config(&missing, &me.data, witness.path()).is_err());
+    me.write(&signer.config(&me, &missing, 1));
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    let regular = me.data.parent().unwrap().join("bad-root");
+    fs::write(&regular, b"invalid directory").unwrap();
+    me.write(&signer.config(&me, witness.path(), 2));
+    assert!(matches!(
+        boot::open(&me.cfg, &regular).await,
+        Err(Error::Startup)
+    ));
     let child = me.cfg.join("writable");
     fs::create_dir(&child).unwrap();
     let alias = witness.path().join("alias");
@@ -770,4 +783,24 @@ async fn signed_boot_rejects_config_nested_in_either_writable_root_and_aliases()
     }
     assert_eq!(me.data.read_dir().unwrap().count(), 0);
     assert_eq!(child.read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn open_signer_fails_closed_on_descriptor_stat_and_read_errors() {
+    use std::io::ErrorKind;
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("key");
+    let write_only = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&path, b"temporary").unwrap();
+    let reader = File::open(&path).unwrap();
+    let denied = boot::signing::checked_key(reader, |_| Err(ErrorKind::PermissionDenied.into()));
+    assert_eq!(denied.err().unwrap().kind(), ErrorKind::PermissionDenied);
+    // Reading this still-open descriptor must fail even with valid metadata.
+    assert!(boot::signing::checked_key(write_only, File::metadata).is_err());
 }

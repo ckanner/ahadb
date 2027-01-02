@@ -5,7 +5,9 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -97,6 +99,70 @@ class Attested(Cluster):
         assert done.stderr == f"ahadb-node: {error}\n".encode()
 
 
+class Mixed(Attested):
+    """One common bundle and TLS issuer, three incompatible boot policies."""
+    def config(self, v, install):
+        assert install
+        cfg = super().config(v, True, revision=8 if v == 2 else 7)
+        path = cfg / "boot.json"
+        boot = json.loads(path.read_bytes())
+        boot["tick_ms"] = 10
+        if v == 3:
+            (cfg / "attestation.json").unlink()
+            (cfg / "signer.key").unlink()
+            boot["format"] = "ahadb.boot.1"
+            boot["mode"] = {"install": str(self.root / "witness-3")}
+        path.write_text(json.dumps(boot))
+        return cfg
+
+
+def witness(c, v, group, approved):
+    raw = (c.root / f"witness-{v}/{group}-8/progress").read_bytes()
+    if approved is not None:
+        assert len(raw) == 770 and raw[:8] == b"AHADBRT3" and raw[8:40] == approved
+        assert sha(raw[:738]) == raw[738:]
+        rec = raw[40:354]
+    else:
+        rec = raw
+    assert len(rec) == 314 and rec[:8] == b"AHADBRT1" and sha(rec[:282]) == rec[282:]
+    return rec, raw[354:546]
+
+
+async def mixed(c):
+    c.start(*VOTERS, install=True)
+    clients = [c.client(v) for v in VOTERS]
+    while True:
+        c.check()
+        replies = await asyncio.gather(*(client.lookup(record(1, 1), c.tokens[2], timeout_ms=1000)
+                                         for client in clients))
+        if all(r.code == "DENIED" for r in replies):
+            break
+        await asyncio.sleep(0.04)
+    for turn in range(4):
+        # Pace attempts. Only actual replies, shutdown counters and all six
+        # durable tips count as evidence, never an elapsed timeout.
+        await asyncio.sleep(0.25)
+        for v, client in enumerate(clients, 1):
+            reply = await issue(c, client, 10 * turn + v, 1)
+            assert reply.code == "DENIED", (v, reply.code)
+    c.check()
+    for child in c.children.values():
+        child.send_signal(signal.SIGTERM)
+    for v in VOTERS:
+        child = c.children[v]
+        out, err = child.communicate(timeout=12)
+        assert child.returncode == 0 and not err
+        stats = re.fullmatch(rb"AHADB_STOP ticks=(\d+) received=(\d+) queued=(\d+) skipped=(\d+)\n", out)
+        assert stats
+        ticks, received, queued, skipped = map(int, stats.groups())
+        assert ticks >= 40 and queued + skipped > 0 and received == 0, (v, stats.groups())
+        for group in (102, 112):
+            rec, _ = witness(c, v, group, {1: c.approved, 2: c.approval(8), 3: None}[v])
+            assert rec[64:80] == bytes(16)  # Both commit and last_index.
+        del c.children[v]
+    print("ATTESTED mixed_voters=3 attempts=12 denied=12 received=0 commits=0")
+
+
 @dataclass(frozen=True)
 class Tip:
     term: int
@@ -111,16 +177,12 @@ class Tip:
 
 
 def evidence(c, v, *, group=102, voted_for=None):
-    raw = (c.root / f"witness-{v}/{group}-8/progress").read_bytes()
-    assert len(raw) == 770 and raw[:8] == b"AHADBRT3" and raw[8:40] == c.approved
-    assert sha(raw[:738]) == raw[738:]
-    rec = raw[40:354]
-    assert rec[:8] == b"AHADBRT1" and sha(rec[:282]) == rec[282:]
+    rec, signatures = witness(c, v, group, c.approved)
     term, commit, last, floor = (int.from_bytes(rec[i:i + 8], "big") for i in (48, 64, 72, 121))
     if voted_for is not None:
         assert int.from_bytes(rec[56:64], "big") == voted_for
     assert floor <= commit <= last
-    return Tip(term, commit, last, rec[88:120], floor, rec[201], rec[120], rec[121:201], raw[354:546])
+    return Tip(term, commit, last, rec[88:120], floor, rec[201], rec[120], rec[121:201], signatures)
 
 
 async def converge(c, floor, minimum):
@@ -244,6 +306,9 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("assertions required")
     os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="ahadb-mixed-") as tmp:
+        with closing(Mixed(tmp, sys.argv[1])) as cluster:
+            asyncio.run(asyncio.wait_for(mixed(cluster), timeout=45))
     with tempfile.TemporaryDirectory(prefix="ahadb-attested-") as tmp:
         with closing(Attested(tmp, sys.argv[1])) as cluster:
             asyncio.run(asyncio.wait_for(run(cluster), timeout=480))

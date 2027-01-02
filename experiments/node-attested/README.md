@@ -15,15 +15,20 @@ cargo +1.101.0 build --locked --manifest-path crates/cloud/Cargo.toml --bin ahad
 python3 -B clients/interop/attested.py "$CARGO_TARGET_DIR/debug/ahadb-node"
 ```
 
-必须保留 Python 断言。脚本外层限制为 480 秒，选主、稳定性观察和子进程结束分别有独立期限。每次调用创建全新的安装。成功要求零退出以及以下三行全部出现。
+必须保留 Python 断言。混合策略负例的协程时限为 45 秒，追赶验收为 480 秒，选主、稳定性观察和子进程结束分别有独立期限。每个场景创建全新的安装。成功要求零退出以及以下四行全部出现。
 
 ```text
+ATTESTED mixed_voters=3 attempts=12 denied=12 received=0 commits=0
 ATTESTED rejected=4 wrong_approval=1 wrong_signer=1 wrong_revision=1 damaged_proof=1
 ATTESTED voters=3 offline_signer=1 floor=225 donor_signatures=2 installed_signatures=3
 ATTESTED repaired_leader=1 originals=262 last_version=263 graceful=2
 ```
 
 ## 验证范围
+
+先单独启动三台共用原始安装包和 TLS 签发端的节点。前两台分别批准配置代 7 和 8，第三台仅启用原有无签名的独立进度模式。确认三台均对真实 HTTPS 请求响应，发出 12 次不同写入，逐笔要求明确拒绝。每台正常停止时必须报告至少 40 次 tick、有过出站调度尝试且没有接收任何 Raft 包。两组共六份独立进度还须确认最后索引与提交索引都为零。仅等待超时、只有两台启动或客户端得到未知结果均不得通过。
+
+再使用另一套三节点安装验证批准、故障及恢复。
 
 1. 安装端只生成一个带两个组的版本 3 安装包。用 [Node.js 原生 Ed25519](../../clients/interop/attested.mjs) 创建三把独立合成密钥。Python 自行按[固定材料](../../crates/cloud/rotation/attestation.md)计算配置批准值。首装私钥权限为 `0600`，重开用 `0400`。错误的批准值必须在两个根目录产生数据前失败。
 2. 三个进程接受第一笔事务，等待两个组都到达稳定进度。向一张从票发送 SIGKILL，在线两票继续完成 260 笔顺序更新，确认旧票已落后超过 256 个槽。确认两机在切点 225 有一致的镜像、签发人和日志证明，再停止两机。外部独立读取已持久化的进度和镜像，逐一验算摘要、缺席槽及签名，改变声明字节时每一份签名都必须失效。

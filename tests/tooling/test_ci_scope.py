@@ -120,6 +120,7 @@ class ScopeTests(unittest.TestCase):
         self.assertIn(b"clients/interop/attested.py", files)
         self.assertIn(b"clients/interop/attested.mjs", files)
         self.assertIn("python -B clients/interop/attested.py", workflow)
+        self.assertEqual(workflow.count("grep -Fx 'ATTESTED mixed_voters=3 attempts=12 denied=12 received=0 commits=0'"), 1)
         self.assertEqual(workflow.count("grep -Fx 'ATTESTED rejected=4 wrong_approval=1 wrong_signer=1 wrong_revision=1 damaged_proof=1'"), 1)
         self.assertEqual(workflow.count("grep -Fx 'ATTESTED voters=3 offline_signer=1 floor=225 donor_signatures=2 installed_signatures=3'"), 1)
         self.assertEqual(workflow.count("grep -Fx 'ATTESTED repaired_leader=1 originals=262 last_version=263 graceful=2'"), 1)
