@@ -84,6 +84,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-dispatch"
+version = "0.1.0"
+dependencies = [
+ "ahadb-catalog",
+ "ahadb-gateway",
+ "ahadb-owner",
+ "ahadb-transaction",
+ "tokio",
+]
+
+[[package]]
 name = "ahadb-events"
 version = "0.1.0"
 dependencies = [
