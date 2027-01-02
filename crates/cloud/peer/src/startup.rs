@@ -23,9 +23,14 @@ impl Roster {
         Ok(())
     }
 
-    fn hello(&self, launch: u32, bindings: &[Binding]) -> Vec<u8> {
+    fn hello(&self, launch: u32, bindings: &[Binding], approved: Option<Digest>) -> Vec<u8> {
         let mut out = launch.to_be_bytes().to_vec();
-        out.extend_from_slice(b"AHADBPH2");
+        if let Some(binding) = approved {
+            out.extend_from_slice(b"AHADBPH3");
+            out.extend_from_slice(&binding);
+        } else {
+            out.extend_from_slice(b"AHADBPH2");
+        }
         for member in self.members {
             out.extend_from_slice(&member.volume_incarnation.get().to_be_bytes());
         }
@@ -40,7 +45,7 @@ impl Roster {
 
 pub(super) enum Destination<'a> {
     Packet(Lease<'a>),
-    CatchUp(Lease<'a, Arrival>, PeerSession),
+    CatchUp(Lease<'a, Delivery>, PeerSession),
 }
 
 impl Route {
@@ -62,13 +67,15 @@ impl Route {
         let mut dialer = self.epoch;
         if let Some(r) = self.roster {
             let first = wire::group(self.bindings[0].group);
-            session
-                .sender
-                .try_send(first, &r.hello(self.epoch, &self.bindings))?;
+            session.sender.try_send(
+                first,
+                &r.hello(self.epoch, &self.bindings, self.attestation),
+            )?;
             let opening = session.receiver.recv().await?;
             let bytes = opening.payload();
             launch = u32::from_be_bytes(*bytes.first_chunk().ok_or(Error::Protocol)?);
-            if opening.group != first || bytes != r.hello(launch, &self.bindings) {
+            if opening.group != first || bytes != r.hello(launch, &self.bindings, self.attestation)
+            {
                 return Err(Error::Identity);
             }
             if self.identity.node.get() > u128::from(self.remote) {

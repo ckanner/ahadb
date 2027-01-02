@@ -123,6 +123,19 @@ impl Node {
         self.host.open_snapshot(request, votes).map_err(Error::from)
     }
 
+    /// Caller is the installed local signing authority. The read and
+    /// proposal paths keep their independent current-term readiness gate.
+    pub fn open_attested_snapshot(
+        &mut self,
+        request: raft::Request,
+        votes: &raft::Certificate,
+        authorize: &dyn Fn(Identity, &raft::Certificate) -> bool,
+    ) -> Result<raft::Sender> {
+        self.host
+            .open_attested_snapshot(request, votes, authorize)
+            .map_err(Error::from)
+    }
+
     pub fn snapshot_accepted(&mut self, receipt: raft::Receipt) -> Result<()> {
         self.host.snapshot_accepted(receipt).map_err(Error::from)
     }

@@ -2495,6 +2495,11 @@ fn two_voters_install_verified_sql_and_events_then_resume_the_committed_tail() {
     c.node(1).snapshot_failed(first_request).unwrap();
     let req = request(&mut c);
     assert_ne!(req.sequence, first_request.sequence);
+    assert!(
+        c.node(1)
+            .open_attested_snapshot(req, &next, &|_, _| false)
+            .is_err()
+    );
     let data = c.node(1).open_snapshot(req, &next).unwrap();
     let before = c.node(3).status().unwrap().progress;
     assert!(

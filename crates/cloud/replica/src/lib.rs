@@ -6,8 +6,8 @@ mod rejoin;
 use ahadb_consensus::Proof;
 use ahadb_consensus::{Error as RaftError, Status};
 use ahadb_dispatch::{Inbox, Item};
-pub use ahadb_rotation::Workspace;
 use ahadb_rotation::{self as rotation, Rotation};
+pub use ahadb_rotation::{Attestor, Enrollment, Permit, Signature, Signatures, Workspace};
 use ahadb_transaction::{
     Answer, Authority, Control, Digest, Envelope, Error, EventAnswer, EventError, EventQuery,
     EventWrite, Group, Head, Id, Identity, Lookup, Node, Open, Output, Query, ReadId, ReceiptCheck,

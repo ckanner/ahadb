@@ -89,7 +89,7 @@ jobs:
           unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER AHADB_ROTATION_TRACE
           export AHADB_ROTATION_PUBLICATION=both
           unset AHADB_REJOIN_WORKER
-          export AHADB_REJOIN_OFFLINE=1 AHADB_REJOIN_PROFILE=multipart AHADB_REJOIN_PUBLICATION=sync
+          export AHADB_REJOIN_OFFLINE=1 AHADB_REJOIN_PROFILE=multipart AHADB_REJOIN_PUBLICATION=sync AHADB_REJOIN_ATTESTED=all
           unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
           export CARGO_TARGET_DIR
@@ -189,14 +189,24 @@ jobs:
             diff -u <(printf '%s\n' 'PAGES,no_fallback,PointerStaged,selected=1' 'PAGES,no_fallback,PointerDurable,selected=2') <(grep '^PAGES,no_fallback,' "$report")
           fi
           if [[ "$PROBE" == rejoin-network ]]; then
-            test "$(grep -c '^verified=' "$report")" = 1
+            test "$(grep -c '^verified=' "$report")" = 3
             test "$(grep -c '^phase=' "$report")" = 2
-            grep -Ex 'offline=1 leader=2 start=[1-9][0-9]* width=16' "$report"
+            test "$(grep -c '^attested=' "$report")" = 4
+            test "$(grep -c '^offline=' "$report")" = 3
+            test "$(grep -Exc 'offline=1 leader=2 start=[1-9][0-9]* width=16' "$report")" = 2
+            grep -Ex 'offline=2 leader=3 start=[1-9][0-9]* width=1' "$report"
             for phase in 1 2; do
               grep -Ex "phase=$phase prior=[1-9][0-9]* intent=[1-9][0-9]* online_commit=[1-9][0-9]* revision=[1-9][0-9]*" "$report"
+              grep -Ex "attested=1 offline_witness=3 phase=$phase prior=[1-9][0-9]* intent=[1-9][0-9]* term=[1-9][0-9]* vote=2 donor_commit=[1-9][0-9]* donor_last=[1-9][0-9]*" "$report"
             done
-            grep -Ex 'verified=4288 recovered_owner=1 activation=2 floor=[1-9][0-9]* image_bytes=[1-9][0-9]* post_commit=[1-9][0-9]* elapsed=.+' "$report"
-            awk '/^verified=/ {split($5, a, "="); if (a[2] <= 131072) exit 1}' "$report"
+            for member in 3 1; do
+              grep -Ex "attested=1 offline_witness=$member prior=[1-9][0-9]* term=[1-9][0-9]* commit=[1-9][0-9]* floor=[1-9][0-9]*" "$report"
+            done
+            for mode in online attested; do
+              grep -Ex "verified=4288 recovered_owner=1 activation=2 floor=[1-9][0-9]* image_bytes=[1-9][0-9]* post_commit=[1-9][0-9]* elapsed=.+ mode=$mode" "$report"
+            done
+            grep -Ex 'verified=268 recovered_owner=2 activation=2 floor=[1-9][0-9]* image_bytes=[1-9][0-9]* post_commit=[1-9][0-9]* elapsed=.+ mode=resume' "$report"
+            awk '/^verified=4288 / {split($5, a, "="); if (a[2] <= 131072) exit 1}' "$report"
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 2

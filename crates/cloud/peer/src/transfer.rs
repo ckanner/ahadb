@@ -8,6 +8,7 @@ use codec::Outbound;
 pub struct PeerSession {
     pub(super) local: Identity,
     pub(super) source: Identity,
+    pub(super) attestation: Option<Digest>,
     local_launch: u32,
     remote_launch: u32,
     generation: u64,
@@ -19,6 +20,7 @@ impl PeerSession {
         Ok(Self {
             local: route.identity,
             source: roster.members[route.remote as usize - 1],
+            attestation: route.attestation,
             local_launch: route.epoch,
             remote_launch,
             generation,
@@ -74,6 +76,23 @@ pub struct Arrival {
     pub event: Transfer,
 }
 
+/// A transport only authenticates the direct sender. A v3 signature or
+/// forwarded proof set must still be verified by the installed authority.
+#[derive(Debug)]
+pub enum Delivery {
+    Ordinary(Arrival),
+    Endorsed {
+        session: PeerSession,
+        proof: Proof,
+        signature: [u8; 64],
+    },
+    Certified {
+        session: PeerSession,
+        ticket: Ticket,
+        signatures: [[u8; 64]; 3],
+    },
+}
+
 impl Route {
     fn current(&self, launch: u32) -> Result<PeerSession> {
         let generation = self.catchup.generation().ok_or(streams::Error::Closed)?;
@@ -119,12 +138,28 @@ impl Network {
             .map(drop)
     }
 
+    pub fn try_send_endorsed(&self, peer: u64, proof: Proof, signature: &[u8; 64]) -> Result<()> {
+        self.route(peer)?
+            .emit(None, Outbound::Endorsed(proof, signature))
+            .map(drop)
+    }
+
     /// Enqueue only the manifest. Keep both the immutable sender and this
     /// token until completion. Match the token on every pull and receipt.
     pub fn try_send_snapshot(&self, sender: &Sender) -> Result<PeerSession> {
         let ticket = sender.ticket();
         self.route(ticket.target.node.get() as u64)?
             .emit(None, Outbound::Offer(ticket))
+    }
+
+    pub fn try_send_certified(
+        &self,
+        sender: &Sender,
+        signatures: &[[u8; 64]; 3],
+    ) -> Result<PeerSession> {
+        let t = sender.ticket();
+        self.route(t.target.node.get() as u64)?
+            .emit(None, Outbound::Certified(t, signatures))
     }
 
     pub fn try_pull(&self, session: PeerSession, ticket: Ticket, offset: u32) -> Result<()> {
@@ -171,6 +206,18 @@ impl Network {
     /// Independent of the Raft packet cursor. Use the same notifier, and
     /// drain both streams in bounded turns. Never retain items across reset.
     pub fn try_recv_transfer(&mut self) -> Option<Arrival> {
+        if self.attestation().is_some() {
+            return None;
+        }
+        match self.try_recv_delivery()? {
+            Delivery::Ordinary(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Unified scheduler for v2/v3. Never strip v3 signatures at a v2
+    /// API boundary, even if the caller is only waiting for a chunk.
+    pub fn try_recv_delivery(&mut self) -> Option<Delivery> {
         for _ in 0..2 {
             let route = &self.routes[self.transfer_cursor];
             self.transfer_cursor = (self.transfer_cursor + 1) % 2;

@@ -2526,3 +2526,84 @@ fn invalid_application_disk_or_identity_cannot_make_a_rejoin_visible() {
         }
     }
 }
+
+#[test]
+fn an_attested_pre_ready_export_is_bound_to_the_actual_durable_leader_and_flight() {
+    let (_tmp, mut host, cert, req, sender) = outbound();
+    let (_old_root, mut old) = single(1, 1);
+    let wrong = quorum(&mut old);
+    let g = req.group;
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.transfers.get_mut(&req.target).unwrap().ticket = None;
+    peer.applied_term = 0;
+    let expected = |local: Identity, votes: &Certificate| local == identity(1) && votes == &cert;
+    let cases = [
+        Request {
+            group: group(2),
+            ..req
+        },
+        Request { target: 2, ..req },
+        Request {
+            sequence: req.sequence + 1,
+            ..req
+        },
+        Request {
+            term: req.term + 1,
+            ..req
+        },
+        Request {
+            boot: id(19),
+            ..req
+        },
+    ];
+    for stale in cases {
+        assert!(
+            host.open_attested_snapshot(stale, &cert, &expected)
+                .is_err()
+        );
+    }
+    for fault in 0..=10 {
+        let peer = host.peers.get_mut(&g).unwrap();
+        peer.node.raft.state = StateRole::Leader;
+        peer.node.raft.leader_id = 1;
+        peer.node.raft.term = req.term;
+        peer.progress.term = req.term;
+        peer.progress.commit = req.index;
+        peer.applied = req.index;
+        peer.boot = req.boot;
+        peer.floor = req.index;
+        let mut supply = &cert;
+        match fault {
+            0 => peer.node.raft.state = StateRole::Follower,
+            1 => peer.node.raft.leader_id = 2,
+            2 => peer.node.raft.term += 1,
+            3 => peer.progress.term -= 1,
+            4 => peer.boot = id(99),
+            5 => peer.floor -= 1,
+            6 => supply = &wrong,
+            7 => peer.progress.commit -= 1,
+            8 => peer.applied -= 1,
+            _ => {}
+        }
+        assert!(matches!(
+            host.open_snapshot(req, &cert),
+            Err(Error::Unavailable)
+        ));
+        let result = host.open_attested_snapshot(req, supply, &|local, votes| {
+            fault != 9 && expected(local, votes)
+        });
+        if fault == 10 {
+            assert_eq!(result.unwrap().ticket(), sender.ticket());
+        } else {
+            assert!(matches!(result, Err(Error::Unavailable)), "case {fault}");
+        }
+        for event in [Event::Read, Event::Propose(vec![1])] {
+            assert!(matches!(host.drive(g, event), Err(Error::Unavailable)));
+        }
+    }
+    assert!(matches!(
+        host.open_attested_snapshot(req, &cert, &expected),
+        Err(Error::Busy)
+    ));
+    assert!(!host.status(g).unwrap().ready);
+}

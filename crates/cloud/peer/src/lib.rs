@@ -22,7 +22,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{net::TcpListener, sync::Notify, task::JoinSet};
-pub use transfer::{Arrival, Chunk, PeerSession, Transfer};
+pub use transfer::{Arrival, Chunk, Delivery, PeerSession, Transfer};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -69,8 +69,9 @@ struct Route {
     bindings: Vec<Binding>,
     transport: streams::Peer,
     lanes: [Channel; 2],
-    catchup: Channel<Arrival>,
+    catchup: Channel<Delivery>,
     roster: Option<Roster>,
+    attestation: Option<Digest>,
     // All public lane access and admission are serialized across promotions.
     remote_launch: Mutex<u32>,
     wake: Arc<Notify>,
@@ -83,6 +84,7 @@ impl Route {
         remote: Remote,
         wake: Arc<Notify>,
         roster: Option<Roster>,
+        attestation: Option<Digest>,
     ) -> Result<(Arc<Self>, Endpoint)> {
         if !matches!(remote.node, 1..=3) {
             return Err(Error::Identity);
@@ -116,6 +118,7 @@ impl Route {
                 epoch,
                 bindings,
                 roster,
+                attestation,
                 remote_launch: Mutex::new(remote.epoch.get()),
                 catchup: Default::default(),
                 transport,
@@ -149,7 +152,7 @@ impl Network {
     /// Start on a live Tokio runtime with I/O and timers. Establishment is
     /// asynchronous. Each remote certificate must identify only one voter.
     pub fn start(identity: Identity, bindings: &[Binding], peers: [Remote; 2]) -> Result<Self> {
-        Self::launch(identity, bindings, peers, None)
+        Self::launch(identity, bindings, peers, None, None)
     }
 
     /// Opt into the v2 profile on all participants. The allocator must
@@ -161,7 +164,23 @@ impl Network {
         roster: Roster,
     ) -> Result<Self> {
         roster.validate(identity)?;
-        Self::launch(identity, bindings, peers, Some(roster))
+        Self::launch(identity, bindings, peers, Some(roster), None)
+    }
+
+    /// A fixed v3 installation. All physical lanes must agree on the
+    /// independently approved signer roster and revision before admission.
+    pub fn start_attested(
+        identity: Identity,
+        bindings: &[Binding],
+        peers: [Remote; 2],
+        roster: Roster,
+        approved: Digest,
+    ) -> Result<Self> {
+        roster.validate(identity)?;
+        if approved == [0; 32] {
+            return Err(Error::Identity);
+        }
+        Self::launch(identity, bindings, peers, Some(roster), Some(approved))
     }
 
     fn launch(
@@ -169,6 +188,7 @@ impl Network {
         bindings: &[Binding],
         peers: [Remote; 2],
         roster: Option<Roster>,
+        attestation: Option<Digest>,
     ) -> Result<Self> {
         tokio::runtime::Handle::try_current().map_err(|_| Error::Runtime)?;
         let [a, b] = peers;
@@ -183,8 +203,8 @@ impl Network {
         }
         let wake = Arc::new(Notify::new());
         // Complete all validation before launching any socket tasks.
-        let (first, left) = Route::build(identity, bindings, a, wake.clone(), roster)?;
-        let (second, right) = Route::build(identity, bindings, b, wake, roster)?;
+        let (first, left) = Route::build(identity, bindings, a, wake.clone(), roster, attestation)?;
+        let (second, right) = Route::build(identity, bindings, b, wake, roster, attestation)?;
         let mut tasks = JoinSet::new();
         io::spawn(&mut tasks, &first, left);
         io::spawn(&mut tasks, &second, right);
@@ -212,10 +232,25 @@ impl Network {
         members: [Identity; 3],
         binding: Binding,
     ) -> bool {
+        self.supports_installation(local, members, binding, None)
+    }
+
+    pub fn attestation(&self) -> Option<Digest> {
+        self.routes[0].attestation
+    }
+
+    pub fn supports_installation(
+        &self,
+        local: Identity,
+        members: [Identity; 3],
+        binding: Binding,
+        approved: Option<Digest>,
+    ) -> bool {
         let route = &self.routes[0];
         route.identity == local
             && route.roster.is_some_and(|r| r.members == members)
             && route.bindings.contains(&binding)
+            && route.attestation == approved
     }
 
     /// No network waits. On disconnection or pressure, report loss to the

@@ -3,7 +3,7 @@
 use super::*;
 use ahadb_host::Host;
 use ahadb_replica::{Input, Installation, Ownership, Replica};
-use ahadb_rotation::{self as rotation, Local, Seal, Workspace};
+use ahadb_rotation::{self as rotation, AttestedLocal, Local, Workspace};
 use peer::Network;
 use std::{
     io::{self, BufRead, Write},
@@ -54,7 +54,13 @@ async fn connect(init: &mut Initial, group: Group) -> Network {
         group,
         seed: init.digest,
     };
-    Network::start_rolling(identity(local), &[binding], peers, roster).unwrap()
+    match &init.signing {
+        Some(config) => {
+            Network::start_attested(identity(local), &[binding], peers, roster, config.approved)
+        }
+        None => Network::start_rolling(identity(local), &[binding], peers, roster),
+    }
+    .unwrap()
 }
 
 #[derive(Default)]
@@ -63,17 +69,28 @@ struct Control {
     paused: AtomicU8,
     published: AtomicU64,
 }
-struct Gate {
-    inner: Local,
+struct Gate<A> {
+    inner: A,
     control: Arc<Control>,
     fault: u8,
 }
 
-fn transfer(b: &Seal) -> bool {
-    b[201] & 0x80 != 0
+fn record(bytes: &[u8]) -> &[u8] {
+    match bytes.len() {
+        314 => bytes,
+        770 => {
+            assert_eq!(&bytes[..8], b"AHADBRT3");
+            &bytes[40..354]
+        }
+        _ => panic!("invalid witness width"),
+    }
 }
 
-impl Gate {
+fn transfer(b: &[u8]) -> bool {
+    record(b)[201] & 0x80 != 0
+}
+
+impl<A> Gate<A> {
     fn stop(&self, phase: u8) {
         if self.fault == phase && self.control.armed.load(SeqCst) {
             self.control.paused.store(phase, SeqCst);
@@ -82,16 +99,16 @@ impl Gate {
         }
     }
 }
-impl rotation::Authority for Gate {
-    fn load(&mut self) -> rotation::Result<Option<Seal>> {
+impl<A: rotation::Authority<S>, S: AsRef<[u8]>> rotation::Authority<S> for Gate<A> {
+    fn load(&mut self) -> rotation::Result<Option<S>> {
         self.inner.load()
     }
-    fn compare_exchange(&mut self, prior: Option<&Seal>, next: &Seal) -> rotation::Result<()> {
-        if prior.is_some_and(transfer) {
+    fn compare_exchange(&mut self, prior: Option<&S>, next: &S) -> rotation::Result<()> {
+        if prior.is_some_and(|b| transfer(b.as_ref())) {
             self.stop(2);
         }
         self.inner.compare_exchange(prior, next)?;
-        if transfer(next) {
+        if transfer(next.as_ref()) {
             self.stop(1);
         }
         Ok(())
@@ -107,6 +124,7 @@ fn report(initial: &Initial, network: Option<&Network>, control: &Control, repli
             .join("progress"),
     )
     .unwrap();
+    let bytes = record(&bytes);
     let f = |start: usize| u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
     let witness = Witness {
         term: f(48),
@@ -161,13 +179,32 @@ pub fn worker() {
     };
     let ctl = Arc::new(Control::default());
     let authority_dir = initial.root.with_file_name(format!("authority-{n}"));
-    let store = Local::open(authority_dir, &initial.root, initial.prior.is_none()).unwrap();
-    let gate = Gate {
-        inner: store,
-        control: ctl.clone(),
-        fault: initial.fault,
+    let create = initial.prior.is_none();
+    let workspace = match &mut initial.signing {
+        Some(config) => {
+            let signer = enrollment(initial.digest, config.public_keys)
+                .unlock(
+                    config.approved,
+                    identity(n),
+                    &std::mem::take(&mut config.pkcs8),
+                )
+                .unwrap();
+            let gate = Gate {
+                inner: AttestedLocal::open(authority_dir, &initial.root, create).unwrap(),
+                control: ctl.clone(),
+                fault: initial.fault,
+            };
+            Workspace::attested_external(signer, Box::new(gate))
+        }
+        None => {
+            let gate = Gate {
+                inner: Local::open(authority_dir, &initial.root, create).unwrap(),
+                control: ctl.clone(),
+                fault: initial.fault,
+            };
+            Workspace::external(ALL.map(identity), Box::new(gate)).with_rejoin()
+        }
     };
-    let workspace = Workspace::external(ALL.map(identity), Box::new(gate)).with_rejoin();
     let workspace = match std::env::var("AHADB_REJOIN_PUBLICATION").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("sync") => workspace,
         Ok("prepare") => workspace.with_preparation(45_000.try_into().unwrap()),

@@ -779,6 +779,10 @@ fn a_deadline_rejects_output_but_the_independent_record_allows_an_exact_reopen()
         length: 1,
     };
     assert!(matches!(a.1.accepts(&a.0, ticket), Err(Error::Expired)));
+    assert!(matches!(
+        a.1.open_attested_snapshot(&mut a.0, request(ticket)),
+        Err(Error::Expired)
+    ));
     let incoming = Reentry::new().image();
     assert!(matches!(
         a.1.install(&mut a.0, incoming),
@@ -915,6 +919,7 @@ impl Reentry {
                     .into_iter()
                     .find(|r| r.target == 3)
             {
+                assert!(c.a.1.open_attested_snapshot(&mut c.a.0, request).is_err());
                 let sender = c.a.0.open_snapshot(request, &votes).unwrap();
                 assert!(third.1.accepts(&third.0, sender.ticket()).unwrap());
                 return Self {
@@ -1549,7 +1554,30 @@ impl SignedGroup {
                     .into_iter()
                     .find(|x| x.target == 3)
             {
-                let sender = c.a.0.open_snapshot(req, &votes).unwrap();
+                assert!(third.1.open_attested_snapshot(&mut third.0, req).is_err());
+                assert!(c.a.1.open_attested_snapshot(&mut third.0, req).is_err());
+                assert_eq!(c.b.1.record.tip, c.a.1.record.tip);
+                assert!(c.b.1.open_attested_snapshot(&mut c.a.0, req).is_err());
+                let omitted = Certificate::new(
+                    roster(),
+                    &[
+                        p,
+                        Proof::authenticated(
+                            member(3),
+                            raft::Statement {
+                                identity: member(3),
+                                ..q.statement()
+                            },
+                        )
+                        .unwrap(),
+                    ],
+                )
+                .unwrap();
+                c.a.1.record.active = Some(omitted);
+                assert!(c.a.1.open_attested_snapshot(&mut c.a.0, req).is_err());
+                c.a.1.record.active = Some(votes);
+                let (sender, exported) = c.a.1.open_attested_snapshot(&mut c.a.0, req).unwrap();
+                assert_eq!(exported, [sp, sq, [0; 64]]);
                 let t = sender.ticket();
                 assert!(third.1.accepts(&third.0, t).unwrap());
                 assert!(third.1.offer_signatures(t).is_err());
@@ -2020,4 +2048,33 @@ fn the_published_side_of_an_ordinary_roll_recovers_exact_signed_intent_without_a
         signed.endorsement(x.votes.proofs()[1].unwrap()).unwrap(),
         x.signatures[1]
     );
+}
+
+fn request(ticket: raft::Ticket) -> raft::Request {
+    raft::Request {
+        group: ticket.group,
+        target: ticket.target.node.get() as u64,
+        boot: ticket.boot,
+        sequence: ticket.sequence,
+        term: ticket.term,
+        index: ticket.index,
+    }
+}
+
+#[test]
+fn an_isolated_source_cannot_export_merely_because_the_witness_is_still_signed() {
+    let mut s = SignedGroup::new();
+    let (node, owner) = &mut s.cluster.a;
+    let req = request(s.sender.ticket());
+    assert!(owner.open_attested_snapshot(node, req).is_err());
+    fs::remove_file(
+        s.cluster
+            .root
+            .path()
+            .join("one/roll-0000000000000001/log/LOCK"),
+    )
+    .unwrap();
+    assert!(node.export_snapshot(&s.votes).is_err());
+    assert!(node.status().is_err());
+    assert!(owner.open_attested_snapshot(node, req).is_err());
 }
