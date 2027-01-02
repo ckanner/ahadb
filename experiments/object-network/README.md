@@ -35,6 +35,12 @@ python3 experiments/object-network/run.py \
 
 仅作开发诊断时，可以显式用 `--diagnostic` 替代 `--build-record`；摘要会标记诊断执行和未核验构建记录。此类运行不能替代最终 release 门禁。
 
+### 私有端点的启动与诊断
+
+四个进程各用一对回环 HTTP 和 gRPC 端口。[S3 进程](https://github.com/seaweedfs/seaweedfs/blob/153ab668c99731a6d29492bf6c61d0b4fa701101/weed/command/s3.go)先联系 filer，再打开监听端口。选择端口时，驱动读当前命名空间的 [Linux 自动分配范围](https://docs.kernel.org/networking/ip-sysctl.html#ip-variables)，只在范围外挑选并同时试绑 8 个地址。macOS 用本机只读端口范围。驱动不改系统配置。实际监听由各子进程自行绑定，显式占用仍可能导致启动失败。
+
+启动时限从首个进程创建前计 40 秒。四个进程在签名验证前后都必须存活，桶检查和写入就绪对象仍须成功。退出即失败，不重启或挪动截止时间。错误只报告角色、退出状态及固定诊断标签。日志按本次启动的偏移读取最后至多 64 KiB，不公开原行或身份文件。分类不明时保留 `unclassified`，读不到日志时标为 `unavailable`。[测试](test_backend_readiness.py)覆盖端口耗尽、异常退出、日志隔离及超时。
+
 ## 基础十项合同
 
 | 合同 | 实际观察 |
