@@ -180,6 +180,7 @@ version = "0.1.0"
 dependencies = [
  "ahadb-consensus",
  "ahadb-transaction",
+ "aws-lc-rs",
  "sha2",
  "thiserror 2.0.30",
  "tokio",

@@ -27,7 +27,7 @@ impl Record {
     pub(super) fn resume(
         &mut self,
         profile: Profile,
-        authority: &mut dyn Authority,
+        authority: &mut Registry,
         path: &Path,
         boot: &Boot,
         votes: Certificate,
@@ -41,6 +41,9 @@ impl Record {
         )?;
         let (node, new) =
             Node::recover_rejoin(path, plan, boot.boot, boot.seed.clone(), boot.expected)?;
+        if let Some(votes) = new {
+            authority.adopted(votes, profile)?;
+        }
         node.status().map_err(Error::from).and_then(|status| {
             let settled = Record {
                 tip: status.progress,
@@ -88,6 +91,19 @@ impl Rotation {
         ticket: Ticket,
         votes: &Certificate,
     ) -> Result<Option<Receipt>> {
+        if self.attestation().is_some() {
+            return Err(Error::Invalid);
+        }
+        self.confirm_installed(node, source, ticket, votes)
+    }
+
+    pub(super) fn confirm_installed(
+        &self,
+        node: &mut Node,
+        source: Identity,
+        ticket: Ticket,
+        votes: &Certificate,
+    ) -> Result<Option<Receipt>> {
         let Some(active) = self.record.active else {
             return Ok(None);
         };
@@ -107,9 +123,16 @@ impl Rotation {
     /// No receipt may escape until the new tip and local endorsement have
     /// replaced the independent durable intent and stale replay is retired.
     pub fn install(&mut self, node: &mut Node, data: Downloaded) -> Result<Option<Receipt>> {
+        if self.attestation().is_some() {
+            return Err(Error::Invalid);
+        }
         if !self.accepts(node, data.ticket())? {
             return Ok(None);
         }
+        self.replace(node, data)
+    }
+
+    pub(super) fn replace(&mut self, node: &mut Node, data: Downloaded) -> Result<Option<Receipt>> {
         let votes = data.votes();
         if votes.members() != self.profile.members {
             return Err(Error::Invalid);
@@ -125,13 +148,14 @@ impl Rotation {
         )?;
         self.record.publish(
             self.profile,
-            &mut *self.authority,
+            &mut self.authority,
             Record {
                 next: Some(votes),
                 ..prior
             },
         )?;
         let (receipt, active) = node.install_rejoin(plan, data, restart.seed.clone())?;
+        self.authority.adopted(active, self.profile)?;
         self.worker.stop();
         let fresh = node
             .export_snapshot(&active)
@@ -165,7 +189,7 @@ impl Rotation {
             ..self.record
         };
         self.record
-            .publish(self.profile, &mut *self.authority, committed)?;
+            .publish(self.profile, &mut self.authority, committed)?;
         Ok(Some(receipt))
     }
 }

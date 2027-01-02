@@ -1,6 +1,8 @@
 //! Coordinated log rollover for one statically installed database.
 //! All mutable driver state stays on the storage thread. The background
 //! machine only replays sealed local log prefixes, never client requests.
+mod attestation;
+mod custody;
 mod local;
 mod preparation;
 mod record;
@@ -10,7 +12,10 @@ mod worker;
 
 use ahadb_consensus::{self as raft, Certificate, Group, Id, Identity, Progress, Proof};
 use ahadb_transaction::{self as tx, Certified, Digest, Node, Open, Seed};
-pub use local::Store as Local;
+pub use attestation::{Attestor, Enrollment, Signature, Signatures};
+use custody::Registry;
+pub use custody::{AttestedSeal, Permit};
+pub use local::{SignedStore as AttestedLocal, Store as Local};
 use preparation::Preparation;
 pub use record::Seal;
 use record::{Profile, Record};
@@ -27,6 +32,10 @@ pub const WINDOW: u64 = 112;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("snapshot signing key rejected")]
+    Key(aws_lc_rs::error::KeyRejected),
+    #[error("snapshot signature failure")]
+    Signature(aws_lc_rs::error::Unspecified),
     #[error("independent rotation record mismatch")]
     Invalid,
     #[error("rotation worker stopped")]
@@ -45,14 +54,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// A trusted independent one-key store under an exclusive process fence.
 /// A successful CAS must be durable. An uncertain outcome is terminal.
-pub trait Authority: Send {
-    fn load(&mut self) -> Result<Option<Seal>>;
-    fn compare_exchange(&mut self, prior: Option<&Seal>, next: &Seal) -> Result<()>;
+pub trait Authority<Bytes = Seal>: Send {
+    fn load(&mut self) -> Result<Option<Bytes>>;
+    fn compare_exchange(&mut self, prior: Option<&Bytes>, next: &Bytes) -> Result<()>;
 }
 
 enum Provider {
     Local(PathBuf),
     External(Box<dyn Authority>),
+    Attested(PathBuf, Attestor),
+    Managed(Attestor, Box<dyn Authority<AttestedSeal>>),
 }
 
 pub struct Workspace {
@@ -103,14 +114,12 @@ impl Workspace {
             boot.seed.group(),
             boot.expected,
         )?;
-        let authority = match self.provider {
-            Provider::Local(root) => Box::new(local::Store::open(
-                root,
-                path,
-                matches!(boot.open, Open::Create),
-            )?) as Box<dyn Authority>,
-            Provider::External(a) => a,
-        };
+        let (profile, authority) = Registry::attach(
+            self.provider,
+            profile,
+            path,
+            matches!(boot.open, Open::Create),
+        )?;
         Rotation::start(
             path,
             profile,
@@ -132,7 +141,7 @@ pub struct Rotation {
     worker: worker::Worker,
     preparation: Option<Preparation>,
     restart: Option<rejoin::Restart>,
-    authority: Box<dyn Authority>,
+    authority: Registry,
     busy: bool,
     proofs: [Option<Proof>; 3],
     retry: u8,
@@ -144,7 +153,7 @@ impl Rotation {
         profile: Profile,
         boot: Boot,
         wake: Arc<Notify>,
-        mut authority: Box<dyn Authority>,
+        mut authority: Registry,
         preparation: Option<NonZeroU32>,
         rejoin: bool,
     ) -> Result<(Node, Self)> {
@@ -178,7 +187,7 @@ impl Rotation {
             if !rejoin {
                 return Err(Error::Invalid);
             }
-            record.resume(profile, &mut *authority, path, &boot, votes)?
+            record.resume(profile, &mut authority, path, &boot, votes)?
         } else {
             match selected {
                 None => Node::open(
@@ -213,7 +222,7 @@ impl Rotation {
         if let Some(next) = record.next {
             node.floor().map_err(Error::from).and_then(|floor| {
                 if floor == next.index() {
-                    record.publish(profile, &mut *authority, record.complete(next))
+                    record.publish(profile, &mut authority, record.complete(next))
                 } else {
                     Ok(())
                 }
@@ -271,7 +280,7 @@ impl Rotation {
         if tip != self.record.tip {
             let next = Record { tip, ..self.record };
             self.record
-                .publish(self.profile, &mut *self.authority, next)?;
+                .publish(self.profile, &mut self.authority, next)?;
         }
         Ok(())
     }
@@ -279,27 +288,12 @@ impl Rotation {
     /// Source identity has already been checked by the trusted transport.
     /// Keep one slot per peer, and never count a replay as a new vote.
     pub fn receive(&mut self, proof: Proof) -> Result<()> {
-        let s = proof.statement();
-        if s.group != self.profile.group
-            || s.identity == self.profile.local
-            || !self.profile.members.contains(&s.identity)
-        {
+        if self.attestation().is_some() {
             return Err(Error::Invalid);
         }
-        if s.index == self.record.target() {
-            let at = s.identity.node.get() as usize - 1;
-            if let Some(pending) = self.record.next {
-                let cut = pending.anchor();
-                if (s.term, s.digest, s.state) != (cut.term, cut.digest, cut.state) {
-                    return Err(Error::Invalid);
-                }
-            }
-            if self.proofs[at].is_some_and(|old| old != proof) {
-                return Err(Error::Invalid);
-            }
-            self.proofs[at] = Some(proof);
-        }
-        Ok(())
+        self.record
+            .accept(self.profile, &mut self.proofs, proof)
+            .map(drop)
     }
 
     fn ready(&mut self, node: &mut Node) -> Result<bool> {
@@ -316,7 +310,7 @@ impl Rotation {
                 ..self.record
             };
             self.record
-                .publish(self.profile, &mut *self.authority, pending)?;
+                .publish(self.profile, &mut self.authority, pending)?;
             certificate
         };
         if let Some(p) = &mut self.preparation {
@@ -331,7 +325,7 @@ impl Rotation {
         }
         let ready = self.record.complete(votes);
         self.record
-            .publish(self.profile, &mut *self.authority, ready)?;
+            .publish(self.profile, &mut self.authority, ready)?;
         self.proofs = [None; 3];
         Ok(true)
     }
@@ -340,12 +334,20 @@ impl Rotation {
     /// configured member. Retrying the active cut lets peers finish an
     /// earlier handoff after an asymmetric packet loss.
     pub fn poll(&mut self, node: &mut Node, tick: bool) -> Result<[Option<Proof>; 2]> {
+        if self.attestation().is_some() {
+            return Err(Error::Invalid);
+        }
+        self.poll_local(node, tick)
+    }
+
+    fn poll_local(&mut self, node: &mut Node, tick: bool) -> Result<[Option<Proof>; 2]> {
         self.within_budget()?;
         let at = self.profile.local.node.get() as usize - 1;
         let mut send = false;
         match self.worker.poll()? {
             Some(Finished::Projected(done)) => {
                 let local = node.stage(*done)?;
+                self.authority.endorse(local)?;
                 self.proofs[at] = Some(local);
                 self.busy = false;
                 send = true;
