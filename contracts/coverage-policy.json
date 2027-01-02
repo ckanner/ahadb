@@ -135,6 +135,7 @@
     "experiments/raft-durability/tests",
     "experiments/rocks-durability/tests",
     "experiments/slate-readiness/tests",
+    "experiments/log-comparison/tests",
     "experiments/owner-cost/tests",
     "experiments/owner-restart/tests",
     "experiments/turso-boundary/tests"

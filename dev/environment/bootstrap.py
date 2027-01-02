@@ -43,7 +43,7 @@ SEAWEED_SHA256 = "c03be37416a8ee672c77766e20b22a4e1430744c3af2668599a4b6eeaec14c
 # both git sources of raft-engine have the same crate version and collide in
 # cargo vendor, even with --versioned-dirs. Keep their inputs in the inventory.
 PROBE_LOCKS = frozenset(f"experiments/{name}/Cargo.lock" for name in (
-    "owner-cost", "owner-restart",
+    "log-comparison", "owner-cost", "owner-restart",
     "raft-durability", "rocks-durability", "turso-boundary", "slate-readiness",
 ))
 SKIP = {".git", "target", "vendor", "node_modules", ".venv", "__pycache__"}

@@ -1,0 +1,38 @@
+[package]
+name = "ahadb-log-comparison"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[features]
+default = ["std-fs"]
+std-fs = ["raft-engine/std_fs"]
+
+[dependencies]
+# Repository checks inspect this table. All code here is integration-only.
+
+[dev-dependencies]
+async-trait = "=0.1.96"
+futures-util = "=0.3.34"
+nix = { version = "=0.32.0", default-features = false, features = ["resource"] }
+object_store = { version = "=0.14.3", default-features = false, features = ["fs"] }
+raft-engine = { git = "https://github.com/tikv/raft-engine.git", rev = "e7a2224be8a097a28280d19fe4b2ba1f0f7193e9", default-features = false }
+rocksdb = { version = "=0.25.0", default-features = false, features = ["bindgen-runtime"] }
+slatedb = { version = "=0.19.0", default-features = false }
+slatedb-common = { version = "=0.19.0", default-features = false }
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.1", features = ["macros", "rt", "time", "sync"] }
+
+# The alternate fsync run is only meaningful on macOS. Never opt Linux into
+# fallocate + fdatasync when checking strict recovery after SIGKILL.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+raft-engine = { git = "https://github.com/tikv/raft-engine.git", rev = "e7a2224be8a097a28280d19fe4b2ba1f0f7193e9", default-features = false, features = ["std_fs"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libproc = "=0.15.0"
+
+[lints.rust]
+unsafe_code = "forbid"
