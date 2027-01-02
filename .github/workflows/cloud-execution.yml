@@ -52,6 +52,9 @@ jobs:
               streams-network 3
               catalog-fairness 6
               peer-network 1
+          - lane: archive
+            suites: |
+              archive-recovery 1
     env:
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 2
@@ -74,6 +77,7 @@ jobs:
           SUITES: ${{ matrix.suites }}
         run: |
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
+          unset AHADB_ARCHIVE_RECOVERY_CHILD AHADB_ARCHIVE_RECOVERY_DIRECTORY
           unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER
           unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
@@ -112,6 +116,10 @@ jobs:
           for i in "${!expected[@]}"; do
             [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]] || exit 1
           done
+          if [[ "$PROBE" == archive-recovery ]]; then
+            diff -u <(printf 'ARCHIVE_WORKER %s\n' publish missing corrupt corrupt stale restore) <(grep '^ARCHIVE_WORKER ' "$report")
+            test "$(grep -Fxc 'ARCHIVE children=6 objects=6 stale=1 missing=1 corrupt=2 resumed=49' "$report")" = 1
+          fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1
             grep -E '^verified=272 width=1 batches=272 floor=225 suffix_peak=.* restart_elect_inspect=.* recheck_and_new_write=' "$report"
