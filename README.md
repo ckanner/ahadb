@@ -31,6 +31,8 @@ cargo +1.101.0 build --locked --manifest-path crates/cloud/Cargo.toml --bin ahad
 python3 -B clients/interop/cluster.py crates/cloud/target/debug/ahadb-node
 ```
 
+需要普通项目内容时，在[新安装](crates/cloud/provision/README.md)上按库启用。支持 [Python 与 Node.js](clients/README.md) 互通，内容可单独写入或附带向量。固定任务的读写、查证与订阅仍受项目和主体授权限制。
+
 长期运行前请阅读[节点安装与启动代](crates/cloud/node/README.md)及[凭证与配置](crates/cloud/provision/README.md)。当前原型有固定日志窗口，卷隔离、外部审批和恢复需要运维参与。
 
 ## 本地构建已有对象服务

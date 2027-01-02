@@ -120,6 +120,7 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("python -B clients/interop/events.py", workflow)
         self.assertEqual(workflow.count("grep -Fx 'EVENTS voters=3 non_seed_owner=1 sdk_writes=4 dimensions=512,1536 tenants=2'"), 1)
         self.assertEqual(workflow.count("grep -Fx 'HANDOFF killed=3 reopened=2 receipts=4 missed=1 cancelled=1 frozen=4 deleted=1 fresh=1'"), 1)
+        self.assertEqual(workflow.count("grep -Fx 'CONTENT voters=3 projects=1 mixed_groups=2 sdk_writes=2 replaced=1 stale_hits=0 receipts=2 gated=3'"), 1)
         self.assertIn("build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node", workflow)
         self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))

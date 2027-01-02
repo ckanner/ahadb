@@ -445,3 +445,40 @@ async fn events_require_the_exact_key_before_mount_or_bind() {
         }
     }
 }
+
+#[tokio::test]
+async fn content_policy_cannot_reinterpret_an_existing_volume_in_either_direction() {
+    for enabled in [false, true] {
+        let me = Setup::new();
+        let key = [83; 32];
+        fs::write(me.cfg.join("cursor.key"), key).unwrap();
+        let configure = |active, step| {
+            let mut doc = spec();
+            doc["format"] = if active { json!(3) } else { json!(2) };
+            doc["cursor_sha256"] = json!(hex::encode(pin(&key)));
+            doc["databases"][0]["subjects"][0]["projects"] = json!([200]);
+            if active {
+                doc["databases"][0]["content"] = json!(true);
+            }
+            let bytes = prepare(doc.to_string().as_bytes()).unwrap();
+            let mut cfg = me.boot.clone();
+            cfg["bundle_sha256"] = json!(hex::encode(pin(&bytes)));
+            cfg["boot"] = json!(112 + step);
+            cfg["launches"] = json!([1, 2 + step, 3]);
+            if step > 0 {
+                cfg["mode"] = json!("fenced");
+            }
+            fs::write(me.cfg.join("bundle.json"), bytes).unwrap();
+            me.write(&cfg);
+        };
+        configure(enabled, 0);
+        me.outcome().await.unwrap();
+        let name = if enabled { "45-2-content-3" } else { "45-2" };
+        assert!(me.data.join(name).is_dir());
+        configure(!enabled, 1);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+        assert_eq!(me.data.read_dir().unwrap().count(), 1);
+        configure(enabled, 2);
+        me.outcome().await.unwrap();
+    }
+}

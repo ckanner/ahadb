@@ -50,6 +50,8 @@ pub struct Definition {
     pub authority: Authority,
     pub creation: Id,
     pub projects: BTreeSet<(Id, Id)>,
+    /// Non-vector writes require a separately provisioned installation.
+    pub content: bool,
     pub plan: Plan,
     pub subjects: BTreeMap<Id, (NonZeroU64, Rights)>,
     pub ownership: Ownership,
@@ -70,10 +72,11 @@ impl Definition {
     /// The digest extends the transaction seed with every immutable grant and
     /// the owner policy. Physical volume, boot and network addresses stay local.
     fn seed(&self) -> Result<Seed> {
-        let version = if self.projects.is_empty() {
-            b"ahadb/installation/1\0"
-        } else {
-            b"ahadb/installation/2\0"
+        let version = match (self.content, self.projects.is_empty()) {
+            (false, true) => b"ahadb/installation/1\0",
+            (false, false) => b"ahadb/installation/2\0",
+            (true, false) => b"ahadb/installation/3\0",
+            (true, true) => return Err(Error::Configuration),
         };
         let mut hash = Sha256::new()
             .chain_update(version)
@@ -213,6 +216,7 @@ impl Site {
         } = settings;
         let mut policy = Projects::new();
         let mut seeds = Vec::new();
+        let mut content = Vec::new();
         let mut bindings = Vec::new();
         let mut mounts = Vec::new();
         for db in &databases {
@@ -222,6 +226,9 @@ impl Site {
                 || u32::from(db.width.get()) > db.definition.limits.max_members.get()
             {
                 return Err(Error::Configuration);
+            }
+            if db.definition.content {
+                content.push(seed.group());
             }
             let a = db.definition.authority;
             if !db.definition.projects.is_empty() {
@@ -247,6 +254,7 @@ impl Site {
             (false, Some(key)) => {
                 router = router
                     .with_projects(project_check(policy))
+                    .with_content(content)
                     .with_cursor_key(*key)
                     .ok_or(Error::Configuration)?;
             }

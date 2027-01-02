@@ -51,6 +51,7 @@ fn definition() -> Definition {
     let seed = Seed::new(authority, BTreeMap::from([(id(9), 1)]), limits, 16).unwrap();
     Definition {
         projects: BTreeSet::new(),
+        content: false,
         authority,
         creation: id(80),
         plan: Plan {
@@ -601,4 +602,28 @@ fn project_mount_requires_a_dedicated_key_before_opening_any_volume() {
     ));
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     assert!(open(&grant, Some([8; 32])).is_ok());
+}
+
+#[test]
+fn content_policy_has_an_independent_installation_and_requires_a_project() {
+    let dir = tempdir().unwrap();
+    let mut d = definition();
+    d.content = true;
+    assert!(matches!(d.digest(), Err(Error::Configuration)));
+    d.projects.insert((id(9), id(200)));
+    let digest = d.digest().unwrap();
+    d.content = false;
+    let old = d.digest().unwrap();
+    assert_ne!(digest, old);
+    d.content = true;
+    let make = |expected| {
+        let mut db = database(&d, dir.path(), 1);
+        db.expected = expected;
+        let mut cfg = settings(1);
+        cfg.cursor_key = Some(zeroize::Zeroizing::new([8; 32]));
+        Site::open(cfg, vec![db], Box::new(|_| None))
+    };
+    assert!(matches!(make(old), Err(Error::Configuration)));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    assert!(make(digest).is_ok());
 }

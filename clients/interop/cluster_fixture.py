@@ -95,7 +95,7 @@ def schema(tenant):
 
 
 class Cluster:
-    def __init__(self, directory, binary, *, rotating=False, events=False):
+    def __init__(self, directory, binary, *, rotating=False, events=False, content=False):
         self.rotating = rotating
         self.binary = Path(binary).resolve(strict=True)
         self.root = root = Path(directory).resolve()
@@ -110,6 +110,10 @@ class Cluster:
             spec.update(format=2, cursor_sha256=digest(self.cursor))
             for db in spec["databases"]:
                 db["subjects"][0]["projects"] = [200]
+        if content:
+            assert events and spec["databases"][0]["tenant"] == 2
+            spec["format"] = 3
+            spec["databases"][0]["content"] = True
         (root / "spec").write_text(json.dumps(spec))
         bundle = root / "bundle.json"
         out = subprocess.check_output([self.binary, "prepare", root / "spec", bundle], timeout=10)

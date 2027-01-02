@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { closeSync, fsyncSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { connect, prepareEvent, put, row, search, watch } from '../node/src/client.js';
+import { connect, decodeChange, prepareEvent, put, putContent, row, search, watch } from '../node/src/client.js';
 
 const [dir, port, mode] = process.argv.slice(2);
 const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
@@ -54,6 +54,32 @@ async function read(id, query) {
   return r.value;
 }
 
+async function content() {
+  const text = putContent('200', Buffer.concat([Buffer.from('第一版'), Buffer.from([0, 255])]),
+    Buffer.from('changed'));
+  const original = prepareEvent({ principal, target, request: '1/306', task: 3, expected: 1,
+    operation: '306', change: text });
+  assert.deepEqual(original, readFileSync(join(dir, 'tx-306')));
+  const resolved = await client.lookup(original, token);
+  assert.equal(resolved.code, 'COMMITTED');
+  assert.deepEqual(resolved.raw, readFileSync(join(dir, 'ack-306')));
+  const live = await read(801, row('200', 3));
+  assert.equal(live.revision, 2);
+  assert.deepEqual(live.change, text);
+  const { model, tag, embedding } = decodeChange(live.change);
+  assert.deepEqual([model, tag, embedding], [null, null, null]);
+  assert.deepEqual(await read(802, search('200', '203', vector(3), 2, '202')), []);
+  const bytes = prepareEvent({ principal, target, request: '1/308', task: 3, expected: 2,
+    operation: '308', change: putContent('200', Buffer.from([255, 0]), Buffer.from('第二版')) });
+  const ack = await client.transaction(bytes, token, raw => {
+    assert.deepEqual(raw, bytes);
+    return save('tx-308', raw);
+  });
+  assert.equal(ack.code, 'COMMITTED');
+  assert.equal(ack.result[0], 1);
+  return ack.raw.toString('hex');
+}
+
 async function recover() {
   for (const task of [1, 2, 3, 4]) {
     const original = readFileSync(join(dir, 'tx-' + task));
@@ -79,8 +105,9 @@ async function recover() {
 try {
   console.log('ready');
   assert.equal((await lines.next()).value, 'go');
-  assert.ok(['issue', 'recover'].includes(mode));
-  console.log(JSON.stringify(mode === 'issue' ? await Promise.all([2, 4].map(issue)) : await recover()));
+  assert.ok(['issue', 'recover', 'content'].includes(mode));
+  console.log(JSON.stringify(mode === 'issue' ? await Promise.all([2, 4].map(issue)) :
+    mode === 'content' ? await content() : await recover()));
 } finally {
   client.close();
 }

@@ -151,7 +151,10 @@ impl Cluster {
             .into_iter()
             .map(|(definition, expected, width)| {
                 let a = definition.authority;
-                let path = root.join(format!("{}-{}", a.group, a.group_incarnation));
+                // A different approved policy alone must never reopen the old
+                // layout under a wider decoder, including an empty log.
+                let suffix = if definition.content { "-content-3" } else { "" };
+                let path = root.join(format!("{}-{}{suffix}", a.group, a.group_incarnation));
                 Database {
                     definition,
                     expected,
