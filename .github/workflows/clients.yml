@@ -107,4 +107,6 @@ jobs:
           grep -Fx 'ISOLATED acknowledged_writes=0 strong_replies=0 cancellation_acks=0' "$report"
           grep -Fx 'SUSPEND stopped=2 unknown=1 resolved=1 reissued=0' "$report"
           grep -Fx 'RESTART voters=3 originals=11 late_cancelled=1 resolved=1 fresh_write=1 graceful=3' "$report"
+          python -B clients/interop/rolling.py "$RUNNER_TEMP/cluster/debug/ahadb-node" | tee "$report.rolling"
+          grep -Fx 'ROLLING voters=2 floor=225 originals=256 last_version=257 resumed=2' "$report.rolling"
           git diff --exit-code -- .

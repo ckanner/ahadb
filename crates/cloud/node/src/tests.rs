@@ -273,3 +273,143 @@ async fn occupied_addresses_and_partial_or_wrong_state_cannot_authorize_recreati
     fs::write(me.cfg.join("authority.der"), b"corrupt").unwrap();
     assert_eq!(me.outcome().await, Err(Error::Runtime));
 }
+
+#[tokio::test]
+async fn rolling_volume_never_reopens_without_approved_external_progress() {
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let path = witness.path();
+    let set = |mode: Value, generation: u64| {
+        let mut b = me.boot.clone();
+        b["mode"] = mode;
+        b["boot"] = json!(200 + generation);
+        b["launches"] = json!([1, generation, 1]);
+        me.write(&b);
+    };
+    set(json!({"resume":path}), 4);
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    set(json!({"install":path}), 5);
+    me.outcome().await.unwrap();
+    let active = me.data.join("rolling-v1");
+    assert!(active.join("45-2").is_dir());
+    assert_eq!(
+        active.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let seal = path.join("45-2/progress");
+    assert!(seal.is_file());
+    let original = fs::read(&seal).unwrap();
+    for (i, mode) in [json!("fenced"), json!("create"), json!({"install":path})]
+        .into_iter()
+        .enumerate()
+    {
+        set(mode, i as u64 + 6);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+    }
+    set(json!({"resume":path}), 9);
+    me.outcome().await.unwrap();
+    set(json!({"resume":path}), 10);
+    fs::write(&seal, &original[..10]).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    fs::remove_file(&seal).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    assert!(!seal.exists());
+}
+
+#[tokio::test]
+async fn progress_must_be_absolute_disjoint_and_empty_at_install() {
+    let me = Setup::new();
+    let store = tempdir().unwrap();
+    let data = &me.data;
+    let absent = tempdir().unwrap();
+    let root = data.parent().unwrap();
+    let alias = root.join("link");
+    std::os::unix::fs::symlink(data, &alias).unwrap();
+    assert!(matches!(
+        boot::open(&me.cfg, Path::new(".")).await,
+        Err(Error::Startup)
+    ));
+    fs::write(store.path().join("old"), b"not empty").unwrap();
+    for p in [Path::new("relative"), data, root, &alias, store.path()] {
+        let mut b = me.boot.clone();
+        b["mode"] = json!({"install":p});
+        me.write(&b);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+    }
+    let marker = data.join("rolling-v1");
+    assert!(!marker.exists());
+    let mut b = me.boot.clone();
+    b["mode"] = json!({"resume":absent.path()});
+    me.write(&b);
+    fs::write(&marker, b"x").unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    fs::remove_file(&marker).unwrap();
+    std::os::unix::fs::symlink(store.path(), &marker).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+}
+
+#[tokio::test]
+async fn unreadable_or_missing_roots_do_not_authorize_fresh_installation() {
+    let me = Setup::new();
+    let bad = tempdir().unwrap();
+    let missing = bad.path().join("absent");
+    let file = bad.path().join("ordinary-file");
+    fs::write(&file, b"keep").unwrap();
+    for data in [&file, &missing] {
+        assert!(matches!(
+            boot::open(&me.cfg, data).await,
+            Err(Error::Startup)
+        ));
+        let mut b = me.boot.clone();
+        b["mode"] = json!({"install":data});
+        me.write(&b);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+        me.write(&me.boot);
+    }
+    let mut b = me.boot.clone();
+    b["mode"] = json!("fenced");
+    me.write(&b);
+    assert!(matches!(
+        boot::open(&me.cfg, &file).await,
+        Err(Error::Startup)
+    ));
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+    assert!(!missing.exists());
+    assert!(me.data.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn layout_rejects_aliases_or_downgrade_before_any_database_is_consulted() {
+    use boot::Mode;
+    // Existing, otherwise valid paths ensure the check for absolute inputs
+    // cannot be credited for a later directory lookup rejecting a missing path.
+    let work = tempfile::tempdir_in(".").unwrap();
+    let data = tempdir().unwrap();
+    let relative = Path::new(".").join(work.path().file_name().unwrap());
+    assert!(relative.is_dir() && !relative.is_absolute());
+    assert!(Mode::Create.mount(&relative).is_err());
+    assert!(Mode::Install(relative).mount(data.path()).is_err());
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+
+    let other = tempdir().unwrap();
+    let witness = other.path().to_path_buf();
+    let root = data.path();
+    let child = root.join("witness");
+    fs::create_dir(&child).unwrap();
+    assert!(Mode::Create.mount(root).is_err());
+    assert!(Mode::Fenced.mount(root).is_ok());
+    let marker = root.join("rolling-v1");
+    fs::write(&marker, b"not a directory").unwrap();
+    assert!(Mode::Resume(witness.clone()).mount(root).is_err());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(Mode::Resume(witness).mount(root).is_ok());
+    assert!(Mode::Fenced.mount(root).is_err());
+    assert!(Mode::Resume(child).mount(root).is_err());
+    assert!(
+        Mode::Resume(root.parent().unwrap().to_owned())
+            .mount(root)
+            .is_err()
+    );
+    assert!(Mode::Resume(root.to_owned()).mount(root).is_err());
+}

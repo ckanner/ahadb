@@ -111,6 +111,7 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("node clients/node/test/coverage.js", workflow)
         self.assertIn("python -B clients/interop/run.py", workflow)
         self.assertIn("python -B clients/interop/cluster.py", workflow)
+        self.assertIn("python -B clients/interop/rolling.py", workflow)
         self.assertIn("build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node", workflow)
         self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))

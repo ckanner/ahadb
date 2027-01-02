@@ -95,7 +95,8 @@ def schema(tenant):
 
 
 class Cluster:
-    def __init__(self, directory, binary):
+    def __init__(self, directory, binary, *, rotating=False):
+        self.rotating = rotating
         self.binary = Path(binary).resolve(strict=True)
         self.root = root = Path(directory).resolve()
         self.generation = [0] * 3
@@ -117,6 +118,8 @@ class Cluster:
         self.ports, self.edges = allocate()
         for voter in VOTERS:
             (root / f"disk-{voter}").mkdir()
+            if self.rotating:
+                (root / f"witness-{voter}").mkdir()
 
     def client(self, voter, tenant=2):
         return Client("localhost", self.ports[voter], primary(tenant), TARGET, ca=self.ca, capacity=16)
@@ -134,9 +137,12 @@ class Cluster:
                 shutil.copyfile(self.root / item, cfg / item)
             shutil.copyfile(self.root / f"peer-{voter}.key", cfg / "peer.key")
             peers = [self.edges[tuple(sorted((voter, n)))] for n in VOTERS if n != voter]
+            mode = "create" if generation == 1 else "fenced"
+            if self.rotating:
+                mode = {"install" if generation == 1 else "resume": str(self.root / f"witness-{voter}")}
             boot = dict(format="ahadb.boot.1", bundle_sha256=self.pin, node=voter,
                         boot=generation * 100 + voter, volumes=[101, 102, 103],
-                        launches=self.generation, mode="create" if generation == 1 else "fenced",
+                        launches=[max(g, 1) for g in self.generation], mode=mode,
                         # Ten ticks must tolerate local group flushes under mixed disk load.
                         tick_ms=150, client=f"127.0.0.1:{self.ports[voter]}",
                         peers=[f"127.0.0.1:{port}" for port in peers])

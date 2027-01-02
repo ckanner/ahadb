@@ -1,4 +1,4 @@
-//! Trusted, immutable per-boot mount. Only the data directory is writable.
+//! Trusted, immutable per-boot mount. Data and the optional witness have distinct writable roots.
 //! The operator supplies a new launch and boot ID after fencing an old process.
 use super::*;
 use ahadb_peer::{Credentials, Endpoint, PrivateKeyDer, Remote, Roster};
@@ -7,8 +7,11 @@ use ahadb_site::{Connections, Settings, Site};
 use ahadb_transaction::{Id, Identity, Open};
 use serde::Deserialize;
 use std::{
+    fs,
     net::SocketAddr,
     num::{NonZeroU8, NonZeroU16, NonZeroU32},
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
 };
 use tokio::net::TcpListener;
 
@@ -17,9 +20,79 @@ const MAX_DER: usize = 65536;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Mode {
+pub(super) enum Mode {
     Create,
     Fenced,
+    Install(PathBuf),
+    Resume(PathBuf),
+}
+
+// A rolling volume never has the original top-level database layout.
+// A missing witness must not silently downgrade even before the first cut.
+pub(super) struct Mount {
+    data: PathBuf,
+    open: Open,
+    progress: Option<PathBuf>,
+}
+
+// Keep the empty-witness check and durable layout creation together. A
+// partial installation remains visible and cannot be retried as a fresh one.
+fn install_root(parent: &Path, rotated: &Path, progress: &Path) -> std::io::Result<()> {
+    if progress.read_dir()?.next().is_some() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(rotated)
+        .and_then(|()| File::open(parent))
+        .and_then(|dir| dir.sync_all())
+}
+
+impl Mode {
+    pub(super) fn mount(self, data: &Path) -> std::io::Result<Mount> {
+        let invalid = std::io::ErrorKind::InvalidInput;
+        if !data.is_absolute() {
+            return Err(invalid.into());
+        }
+        let parent = data.canonicalize()?;
+        let rotated = parent.join("rolling-v1");
+        let create = matches!(self, Self::Create | Self::Install(_));
+        if create && parent.read_dir()?.next().is_some() {
+            return Err(invalid.into());
+        }
+        let open = if create { Open::Create } else { Open::Fenced };
+        let progress = match self {
+            Self::Create | Self::Fenced => {
+                if !matches!(rotated.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    return Err(invalid.into());
+                }
+                return Ok(Mount {
+                    data: parent,
+                    open,
+                    progress: None,
+                });
+            }
+            Self::Install(p) | Self::Resume(p) => p,
+        };
+        if !progress.is_absolute() {
+            return Err(invalid.into());
+        }
+        let progress = progress.canonicalize()?;
+        if progress.starts_with(&parent) || parent.starts_with(&progress) {
+            return Err(invalid.into());
+        }
+        if create {
+            install_root(&parent, &rotated, &progress)?;
+        } else if !rotated.symlink_metadata()?.is_dir() {
+            return Err(invalid.into());
+        }
+        Ok(Mount {
+            data: rotated,
+            open,
+            progress: Some(progress),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -165,12 +238,14 @@ pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)
     let verify = installation
         .verifier(&grants)
         .map_err(|_| Error::Document)?;
+    let members = roster.members;
     let connections = boot.connections(root, roster).await?;
-    let mode = match boot.mode {
-        Mode::Create => Open::Create,
-        Mode::Fenced => Open::Fenced,
-    };
-    let site = Site::open(settings, installation.into_databases(data, mode), verify)
-        .map_err(|_| Error::Startup)?;
+    let mount = boot.mode.mount(data).map_err(|_| Error::Startup)?;
+    let databases = installation.into_databases(&mount.data, mount.open);
+    let site = match mount.progress {
+        None => Site::open(settings, databases, verify),
+        Some(root) => Site::open_rotating(settings, databases, verify, &root, members),
+    }
+    .map_err(|_| Error::Startup)?;
     Ok((site, connections))
 }

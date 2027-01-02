@@ -69,3 +69,5 @@ python3 -B clients/interop/cluster.py crates/cloud/target/debug/ahadb-node
 | 暂停两张票且保留连接 | 等两次内核 STOP 通知，再发一笔并要求收到服务端明确的 `UNKNOWN`。恢复后通过原身份取消或查得既有提交，第二次强读须与决定相同。未重发事务 |
 
 测试固定 150 ms 逻辑时钟，10 次 tick 的最小选举间隔为 1.5 秒。一次完整响应仍限 5 秒。三份卷同机共享物理设备，延迟及选举时间不代表跨区性能。该用例与 [Turso 事务重叠](../experiments/owner-restart/tests/restart.rs)和对象归档分别验收。禁止用此处固定端点和静态授权推断生产路由、动态撤权、卷回滚保护或 15 分钟断桶已经就绪。
+
+[独立进度验收](interop/rolling.py)运行同一节点程序的 `install` 与 `resume` 模式。只启动三票中的两票，把同一条记录以版本条件连续更新 256 次，核对两份独立进度已到达基线 225，终止全部服务后分别启动新进程。由 Node 分批核对 Python 先前取得的 256 份原始结果，再让 Python 将该行更新至版本 257。运行命令为 `python3 -B clients/interop/rolling.py crates/cloud/target/debug/ahadb-node`。
