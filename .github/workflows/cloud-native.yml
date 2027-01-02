@@ -241,6 +241,23 @@ jobs:
           test "$(grep -Fxc 'SESSION PASS voters=3 reopened=2 contenders=2 replies=9 events=8 effects=4 SIGKILL=5 reverse=5 resumed=1' "$report")" = 1
           test "$(grep -Fxc 'NOT_RUN Mesh runtime, shared grants, production dispatcher, live cutover or clouds' "$report")" = 1
           git diff --exit-code -- .
+      - name: Reproduce a stale writer, check guarded handover and record both missing grants
+        shell: bash
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          export PG_BIN="$RUNNER_TEMP/pg/bin" AHADB_NODE="$RUNNER_TEMP/cluster/debug/ahadb-node"
+          report="$RUNNER_TEMP/mesh-workspace.txt"
+          timeout 5m python -B experiments/mesh-workspace/run.py private "$PG_BIN" "$AHADB_NODE" | tee "$report"
+          test "$(wc -l < "$report")" -eq 7
+          test "$(grep -Fxc "postgres (PostgreSQL) $VERSION pgvector 1.0.0 private Unix socket" "$report")" = 1
+          test "$(grep -Fxc 'PG counterexample_late=1 guarded_source=3' "$report")" = 1
+          test "$(grep -Fxc 'GAP team source=viewer service=absent' "$report")" = 1
+          test "$(grep -Fxc 'GAP origin source=author service=absent' "$report")" = 1
+          test "$(grep -Fxc 'WORKSPACE GUARDED PASS mode=private guards=4 returned_epoch=4 revisions=5 pairs=4 role_checks=60' "$report")" = 1
+          test "$(grep -Fxc 'NOT_RUN Mesh runtime, live ACL mutation, online freeze, production cutover or clouds' "$report")" = 1
+          test "$(grep -Exc 'PRIVATE tenants=2 old=(1 new=[23]|2 new=[13]|3 new=[12]) revoked_tokens=2 cursors=3' "$report")" = 1
+          git diff --exit-code -- .
       - name: Keep the test report only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -250,6 +267,7 @@ jobs:
             ${{ runner.temp }}/pg.tap
             ${{ runner.temp }}/migration.tap
             ${{ runner.temp }}/mesh-events.txt
+            ${{ runner.temp }}/mesh-workspace.txt
             ${{ runner.temp }}/mesh-session-live.txt
           if-no-files-found: warn
           retention-days: 14

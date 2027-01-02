@@ -22,6 +22,7 @@ SDK = re.compile(
 )
 # Checked against PostgreSQL and the real client and node on every PR.
 SERVICE = re.compile(
+    rb"experiments/mesh-workspace/(?:(?:handoff|journal|rights|run|voters)\.py|(?:facts|fence|permissions)\.sql|README\.md)|"
     rb"experiments/mesh-session-live/(?:(?:local|run|scenario|service|session|source|worker)\.py|README\.md)|"
     rb"experiments/mesh-events/(?:(?:facts|postgres|rehearsal|run)\.py|schema\.sql|README\.md)"
 )
