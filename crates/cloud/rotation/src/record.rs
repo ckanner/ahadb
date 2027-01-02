@@ -18,6 +18,19 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    pub fn scoped(mut self, approved: Digest) -> Self {
+        let mut h = Sha256::new();
+        h.update(b"ahadb/rotation/profile/3\0");
+        h.update(approved);
+        h.update(self.binding);
+        self.binding = h.finalize().into();
+        self
+    }
+
+    pub fn binding(self) -> Digest {
+        self.binding
+    }
+
     pub fn new(
         members: [Identity; 3],
         local: Identity,
@@ -116,6 +129,35 @@ impl Record {
     // Every accepted proof reserved MAX_SLOTS of index space above it.
     pub fn target(self) -> u64 {
         self.active.map_or(1, |c| c.index() + WINDOW)
+    }
+
+    // Ignore votes for a different window and retain only one vote per
+    // remote identity. Return true only when this is the current target.
+    pub fn accept(
+        &self,
+        p: Profile,
+        proofs: &mut [Option<Proof>; 3],
+        proof: Proof,
+    ) -> Result<bool> {
+        let s = proof.statement();
+        if s.group != p.group || s.identity == p.local || !p.members.contains(&s.identity) {
+            return Err(Error::Invalid);
+        }
+        if s.index != self.target() {
+            return Ok(false);
+        }
+        if let Some(pending) = self.next {
+            let cut = pending.anchor();
+            if (s.term, s.digest, s.state) != (cut.term, cut.digest, cut.state) {
+                return Err(Error::Invalid);
+            }
+        }
+        let at = attestation::slot(s.identity);
+        if proofs[at].is_some_and(|old| old != proof) {
+            return Err(Error::Invalid);
+        }
+        proofs[at] = Some(proof);
+        Ok(true)
     }
 
     pub fn encode(self, p: Profile) -> Seal {

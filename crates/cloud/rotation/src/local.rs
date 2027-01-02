@@ -16,6 +16,10 @@ pub struct Store {
     directory: File,
 }
 
+/// The same exclusive filesystem protocol with the signed record width.
+/// Reopening a direct-mode record in this profile is never an upgrade.
+pub struct SignedStore(Store);
+
 fn address(p: &Path) -> Result<PathBuf> {
     let path: PathBuf = p.components().collect();
     if !path.is_absolute() || path.file_name().is_none() {
@@ -59,7 +63,7 @@ impl Store {
         fs::read_dir(&self.path).and_then(|d| d.take(2).collect())
     }
 
-    fn read(&self) -> Result<Option<Seal>> {
+    fn read<const N: usize>(&self) -> Result<Option<[u8; N]>> {
         let entries = self.entries()?;
         let Some(item) = entries.first() else {
             return Ok(None);
@@ -68,13 +72,10 @@ impl Store {
             return Err(Error::Invalid);
         }
         item.metadata().map_err(Error::from).and_then(|info| {
-            if !info.is_file()
-                || info.nlink() != 1
-                || info.len() != std::mem::size_of::<Seal>() as u64
-            {
+            if !info.is_file() || info.nlink() != 1 || info.len() != N as u64 {
                 return Err(Error::Invalid);
             }
-            let mut bytes = [0; std::mem::size_of::<Seal>()];
+            let mut bytes = [0; N];
             File::open(item.path())
                 .and_then(|mut f| f.read_exact(&mut bytes))
                 .map(|()| Some(bytes))
@@ -86,6 +87,15 @@ impl Store {
         &self,
         prior: Option<&Seal>,
         next: &Seal,
+        sync: &mut dyn FnMut(&File) -> io::Result<()>,
+    ) -> Result<()> {
+        self.write(prior, next, sync)
+    }
+
+    fn write<const N: usize>(
+        &self,
+        prior: Option<&[u8; N]>,
+        next: &[u8; N],
         sync: &mut dyn FnMut(&File) -> io::Result<()>,
     ) -> Result<()> {
         if self.read()?.as_ref() != prior {
@@ -103,6 +113,25 @@ impl Store {
             return Err(Error::Invalid);
         }
         Ok(())
+    }
+}
+
+impl SignedStore {
+    pub fn open(root: PathBuf, data: &Path, create: bool) -> Result<Self> {
+        Store::open(root, data, create).map(Self)
+    }
+}
+
+impl Authority<AttestedSeal> for SignedStore {
+    fn load(&mut self) -> Result<Option<AttestedSeal>> {
+        self.0.read()
+    }
+    fn compare_exchange(
+        &mut self,
+        prior: Option<&AttestedSeal>,
+        next: &AttestedSeal,
+    ) -> Result<()> {
+        self.0.write(prior, next, &mut File::sync_all)
     }
 }
 

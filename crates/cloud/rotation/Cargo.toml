@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 ahadb-consensus = { path = "../consensus" }
 ahadb-transaction = { path = "../transaction" }
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 sha2.workspace = true
 thiserror = "=2.0.30"
 tokio = { version = "=1.55.1", features = ["sync"] }

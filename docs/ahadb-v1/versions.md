@@ -9,6 +9,7 @@
 | 类别 | 核验结果与用途 | 第一轮限制 |
 |---|---|---|
 | Rust | [1.101.0 稳定版](https://blog.rust-lang.org/2026/12/24/Rust-1.101.0/)，edition 2024、resolver 3。[2027-01-01 nightly](https://static.rust-lang.org/dist/2027-01-01/channel-rust-nightly.toml) 配 [cargo-llvm-cov 0.9.4](https://crates.io/crates/cargo-llvm-cov/0.9.4) 收集分支 | 已在独立工具目录安装并核实 rustc 提交 `4fe83d837` 和 `6537fe452`。nightly 只用于测量。旧对象工作区仍用 [1.90.0](../../rust-toolchain.toml) 和既有覆盖组合，保留原门槛 |
+| 切点签名 | 2027-01-02 UTC 复查 [crates.io 索引](https://index.crates.io/aw/s-/aws-lc-rs) 的 aws-lc-rs 1.20.0，复用已锁定实现。[对应上游源码](https://github.com/aws/aws-lc-rs/blob/e322e42f8a70793b80699be5cfba8addb5ab66f1/aws-lc-rs/src/ed25519.rs)与本地发行包的模块字节相同。 | 使用严格 PKCS#8 导入、Ed25519 签名与校验。私钥不进入部署清单，独立批准与 [恢复约束](../../crates/cloud/rotation/attestation.md) 须共同满足。 |
 | 批次摘要 | [sha2 0.11.3](https://docs.rs/sha2/0.11.3/sha2/)，[锁文件](../../crates/cloud/Cargo.lock)和[独立测试向量](../../crates/cloud/decision/src/tests.rs) | 绑定前态、顺序和字段，不能证明 SQL 执行、权限或落盘 |
 | Mesh 参考库 | [PostgreSQL 18.7、19.0](https://www.postgresql.org/support/versioning/) 分别对应 Mesh 本地 CI 主版本与当前新主版本。使用 [pg 8.23.1](https://www.npmjs.com/package/pg/v/8.23.1) 和 [Linux 源码固定校验](../../.github/workflows/cloud-native.yml) | 仅作独立合成 SQL 对照。CI 不接入现有实例，不运行扩展或迁移 |
 | SQL | [turso_core 0.8.4](https://crates.io/crates/turso_core/0.8.4)，[源码](https://github.com/tursodatabase/turso/tree/72eafab83fee6ad5876657c5861b1fc9e5a39ec1) | 0.9.0-pre.13 的[快照行为](snapshot-probe.md)有变化。先验证小补丁和隔离的增量发布，拒绝无人维护的长期内核分支 |

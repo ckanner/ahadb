@@ -4,6 +4,8 @@
 
 ## 接入
 
+下方接线使用原有的直连证明。另有[可离线复验的签名切点](attestation.md)，显式选择独立配置代、投票密钥、签名消息和 770 字节见证。两种模式不能互相代用。
+
 通常由 [Replica::open_rotating](../replica/src/lib.rs) 持有 `Node` 和 `Rotation`。部署方在第一次启动前创建私有的见证父目录，传入每个库自己的绝对路径和固定三人清单。按节点号 1、2、3 排列，每人携带准确的部署和卷世代。网络必须使用相同的 [Network::start_rolling](../peer/src/lib.rs)、安装摘要和独立分配的单调启动代。
 
 ```rust,ignore
