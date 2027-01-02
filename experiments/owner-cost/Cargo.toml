@@ -1,0 +1,16 @@
+[package]
+name = "ahadb-owner-cost"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-owner = { path = "../../crates/cloud/owner" }
+nix = { version = "=0.32.0", features = ["resource"] }
+
+[lints.rust]
+unsafe_code = "forbid"

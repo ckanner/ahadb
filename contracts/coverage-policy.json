@@ -135,6 +135,8 @@
     "experiments/raft-durability/tests",
     "experiments/rocks-durability/tests",
     "experiments/slate-readiness/tests",
+    "experiments/owner-cost/tests",
+    "experiments/owner-restart/tests",
     "experiments/turso-boundary/tests"
   ],
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",

@@ -25,6 +25,8 @@ COPY experiments/raft-durability/Cargo.toml experiments/raft-durability/Cargo.lo
 COPY experiments/rocks-durability/Cargo.toml experiments/rocks-durability/Cargo.lock /tmp/scap-source/experiments/rocks-durability/
 COPY experiments/slate-readiness/Cargo.toml experiments/slate-readiness/Cargo.lock /tmp/scap-source/experiments/slate-readiness/
 COPY experiments/turso-boundary/Cargo.toml experiments/turso-boundary/Cargo.lock /tmp/scap-source/experiments/turso-boundary/
+COPY experiments/owner-cost/Cargo.toml experiments/owner-cost/Cargo.lock /tmp/scap-source/experiments/owner-cost/
+COPY experiments/owner-restart/Cargo.toml experiments/owner-restart/Cargo.lock /tmp/scap-source/experiments/owner-restart/
 # prepare installs checksum-pinned Node 22.16.0 plus its bundled npm under
 # /opt/scap/node; enter.sh exposes them without relying on host Node packages.
 RUN python3 /usr/local/lib/scap-environment/bootstrap.py prepare \

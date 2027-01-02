@@ -1,5 +1,5 @@
 [workspace]
-members = ["decision"]
+members = ["decision", "owner"]
 resolver = "3"
 
 [workspace.package]
