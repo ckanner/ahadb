@@ -11,6 +11,8 @@ struct Round {
     verified: Option<(Head, bool)>,
     barrier: Option<ReadId>,
     items: Vec<Item>,
+    migration: Option<migration::Call>,
+    foreground_due: bool,
     // A public data read owns one fresh barrier. It cannot become a lookup.
     query: Option<(Head, Item)>,
 }
@@ -20,6 +22,7 @@ pub(super) struct Flow {
     policy: Ownership,
     width: NonZeroU8,
     round: Round,
+    pub(super) controls: migration::Lane,
 }
 
 impl Flow {
@@ -29,16 +32,21 @@ impl Flow {
             policy,
             width,
             round: Round::default(),
+            controls: migration::Lane::new(),
         }
     }
 
     pub(super) fn reset(&mut self) {
+        drop(self.controls.take());
         self.round = Round::default();
     }
 
     /// Never re-issue an in-flight proposal, nor attach a waiter to a new term.
     fn align(&mut self, status: Status) -> bool {
         if !status.ready || self.round.term != status.progress.term {
+            // A queued control request must not wait across a loss of
+            // leadership, even if another barrier occupied the group.
+            drop(self.controls.take());
             self.round = Round {
                 term: status.progress.term,
                 ..Round::default()
@@ -66,9 +74,26 @@ impl Flow {
         if !round.items.is_empty() {
             return Step::Continue(round.lookups());
         }
+        // Complete any client round first. A management read owns its
+        // own quorum barrier, even if a client just established one.
+        if round.migration.is_none() && !round.foreground_due {
+            round.migration = self.controls.take();
+        }
+        if let Some(call) = &mut round.migration {
+            round.foreground_due = true;
+            round.verified = None;
+            if let Some(plan) = call.next() {
+                return Step::Continue(plan);
+            }
+            round.migration = None;
+            return Step::Break(true);
+        }
         let Some((head, active)) = round.verified else {
             return Step::Continue(Plan::Inspect);
         };
+        // Give foreground work a turn between management calls. If the
+        // inbox is empty, another call may already be waiting on this wakeup.
+        let revisit = std::mem::take(&mut round.foreground_due);
         let route = head.authority;
         if route.owner != self.local || !active {
             if self.policy == Ownership::Pinned {
@@ -90,7 +115,7 @@ impl Flow {
         }
         let items = inbox.take(self.width);
         let Some(first) = items.first() else {
-            return Step::Break(false);
+            return Step::Break(revisit);
         };
         if items.iter().any(|item| item.current() != Ok(route)) {
             return refuse(items);
@@ -223,13 +248,16 @@ impl Round {
         }
         if let Some((id, answer)) = answer {
             self.correlate(id)?;
-            let Ok(Answer::View { head, active }) = answer else {
-                return Err(Error::Inconsistent);
-            };
             if !self.items.is_empty() {
                 return Err(Error::Inconsistent);
             }
-            self.verified = Some((head, active));
+            match (self.migration.take(), answer) {
+                (None, Ok(Answer::View { head, active })) => self.verified = Some((head, active)),
+                (Some(call), Ok(Answer::FreezeStatus { head, frozen })) => {
+                    self.migration = call.observe(head, frozen);
+                }
+                _ => return Err(Error::Inconsistent),
+            }
         }
         if let Some(set) = receipts {
             self.correlate(set.read)?;

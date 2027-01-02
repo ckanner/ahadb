@@ -1178,3 +1178,179 @@ async fn receipt_targets_belong_to_writes_only_even_with_original_evidence() {
     drop(items);
     assert_eq!(pending.await.unwrap(), Err(Outcome::Unknown));
 }
+
+#[tokio::test]
+async fn migration_requires_a_new_quorum_read_before_and_after_the_only_proposal() {
+    let mut c = Cluster::new();
+    let control = c.peers[&1].coordinator();
+    let scope = authority().scope;
+    let receipt = c.enqueue(1, Action::Transaction, 1).await;
+    assert!(c.run(1, Input::Poll));
+    let mut freeze = control.submit(scope, Some(id(333))).unwrap();
+    timeout(Duration::from_secs(1), c.peers[&1].notifier().notified())
+        .await
+        .unwrap();
+    assert!(control.submit(scope, None).is_none());
+    // Prior data already committed. Its receipt gets its own barrier first.
+    let before = c.peers[&1].status().unwrap().applied;
+    assert!(c.run(1, Input::Poll));
+    let bytes = receipt.await.unwrap().unwrap();
+    assert!(c.run(1, Input::Poll));
+    assert_eq!(c.peers[&1].status().unwrap().applied, before);
+    assert!(c.run(1, Input::Poll));
+    assert_eq!(c.peers[&1].status().unwrap().applied, before + 1);
+    assert_eq!(
+        freeze.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    c.poll(1);
+    let state = freeze.await.unwrap();
+    let Boundary::Frozen {
+        decision,
+        cut,
+        root,
+    } = state
+    else {
+        panic!()
+    };
+    assert_eq!(cut, 1);
+    assert_eq!(root, c.peers[&1].flow.round.verified.unwrap().0.root);
+    assert_eq!((decision.id, decision.index), (id(333), before + 1));
+    for requested in [None, Some(id(333)), Some(id(334))] {
+        let retry = control.submit(scope, requested).unwrap();
+        timeout(Duration::from_secs(1), c.peers[&1].notifier().notified())
+            .await
+            .unwrap();
+        c.poll(1);
+        assert_eq!(retry.await.unwrap(), state);
+    }
+    for action in [Action::Transaction, Action::Cancel] {
+        let result = c.enqueue(1, action, 2).await;
+        c.poll(1);
+        assert_eq!(
+            timeout(Duration::from_secs(2), result)
+                .await
+                .expect("frozen write completion")
+                .unwrap(),
+            Err(Outcome::NotAdmitted)
+        );
+    }
+    assert_eq!(c.peers[&1].status().unwrap().applied, before + 1);
+    c.switch();
+    let leader = c.leader();
+    c.poll(leader);
+    let observed = c.peers[&leader].coordinator().submit(scope, None).unwrap();
+    timeout(
+        Duration::from_secs(1),
+        c.peers[&leader].notifier().notified(),
+    )
+    .await
+    .unwrap();
+    c.poll(leader);
+    assert_eq!(observed.await.unwrap(), state);
+    observe_owner(&c.catalogs[&leader], id(leader.into()));
+    let original = c.enqueue(leader, Action::Lookup, 1).await;
+    c.poll(leader);
+    assert_eq!(original.await.unwrap().unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn migration_rejects_foreign_disconnected_or_isolated_requests() {
+    let mut c = Cluster::build(true);
+    let scope = authority().scope;
+    let control = c.peers[&1].coordinator();
+    let wrong = Scope {
+        generation: id(72),
+        ..scope
+    };
+    let wrong_freeze = control.submit(wrong, Some(id(100))).unwrap();
+    c.poll(1);
+    assert!(wrong_freeze.await.is_err());
+    let follower = c.peers[&2].coordinator().submit(scope, None).unwrap();
+    c.poll(2);
+    assert!(follower.await.is_err());
+    let abandoned = control.submit(scope, Some(id(101))).unwrap();
+    assert!(c.run(1, Input::Poll));
+    drop(abandoned);
+    c.poll(1);
+    let query = control.submit(scope, None).unwrap();
+    c.poll(1);
+    assert_eq!(query.await.unwrap(), Boundary::Open);
+    // A rejected proposal cannot turn into an OPEN reply.
+    let incomplete = control.submit(scope, Some(id(102))).unwrap();
+    assert!(c.run(1, Input::Poll));
+    let f = &mut c.peers.get_mut(&1).unwrap().flow;
+    let mut check = f.round.migration.take().unwrap();
+    assert!(matches!(
+        check.next(),
+        Some(Plan::Control(_, Control::Freeze(_)))
+    ));
+    assert!(check.observe(head(), None).is_none());
+    assert!(
+        timeout(Duration::from_secs(1), incomplete)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    c.closed = 1;
+    let mut minority = control.submit(scope, Some(id(103))).unwrap();
+    assert!(c.run(1, Input::Poll));
+    assert!(!c.run(1, Input::Poll));
+    assert!(matches!(
+        minority.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    for _ in 0..40 {
+        c.run(1, Input::Tick);
+    }
+    assert_eq!(
+        minority.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    );
+    c.switch();
+    let leader = c.leader();
+    let read = c.peers[&leader].coordinator().submit(scope, None).unwrap();
+    c.poll(leader);
+    assert_eq!(read.await.unwrap(), Boundary::Open);
+    drop(c);
+    assert!(control.submit(scope, None).is_none());
+}
+
+#[tokio::test]
+async fn migration_dropped_confirmation_cannot_unfreeze_or_starve_an_existing_client() {
+    let mut c = Cluster::new();
+    let control = c.peers[&1].coordinator();
+    let wake = c.peers[&1].notifier();
+    let scope = authority().scope;
+    let freeze = control.submit(scope, Some(id(9))).unwrap();
+    timeout(Duration::from_secs(1), wake.notified())
+        .await
+        .unwrap();
+    assert!(c.run(1, Input::Poll));
+    assert!(c.run(1, Input::Poll));
+    drop(freeze);
+    let applied = c.peers[&1].status().unwrap().applied;
+    let proposed = c.enqueue(1, Action::Transaction, 1).await;
+    let mut query = control.submit(scope, None).unwrap();
+    assert!(c.run(1, Input::Poll)); // discard abandoned waiter
+    assert!(c.run(1, Input::Poll)); // inspect ownership
+    assert!(c.run(1, Input::Poll)); // foreground attempt
+    assert!(c.run(1, Input::Poll)); // independent receipt barrier
+    assert_eq!(
+        timeout(Duration::from_secs(2), proposed)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(Outcome::NotAdmitted)
+    );
+    assert_eq!(
+        query.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    c.poll(1);
+    let Boundary::Frozen { decision, cut, .. } = query.await.unwrap() else {
+        panic!()
+    };
+    assert_eq!((decision.id, decision.index, cut), (id(9), applied, 0));
+    assert_eq!(c.peers[&1].status().unwrap().applied, applied);
+}
