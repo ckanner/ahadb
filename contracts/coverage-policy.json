@@ -158,6 +158,7 @@
     "experiments/archive-spool/tests",
     "experiments/event-service/tests",
     "experiments/checkpoint-pages/tests",
+    "experiments/rejoin-network/tests",
     "experiments/turso-boundary/tests"
   ],
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",

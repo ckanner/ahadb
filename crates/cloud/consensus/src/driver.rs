@@ -157,6 +157,26 @@ impl Peer {
         Ok(())
     }
 
+    pub(super) fn follows(&self, ticket: Ticket) -> bool {
+        self.identity == ticket.target
+            && self.node.raft.state == StateRole::Follower
+            && u128::from(self.node.raft.leader_id) == ticket.leader.node.get()
+            && self.progress.term == ticket.term
+            && self.node.raft.term == ticket.term
+            && self.pending.is_none()
+    }
+
+    // Replacing the local RawNode inside the same process does not allocate
+    // a new authority boot. Keep both request namespaces strictly monotone.
+    pub(super) fn retire(self) -> (Id, u64, u64) {
+        (self.boot, self.sequence, self.next_transfer)
+    }
+
+    pub(super) fn resume(&mut self, counters: (Id, u64, u64)) {
+        self.sequence = counters.1;
+        self.next_transfer = counters.2;
+    }
+
     pub(super) fn can_propose(&self) -> bool {
         self.progress.last_index < self.floor.saturating_add(PROPOSAL_LIMIT)
     }

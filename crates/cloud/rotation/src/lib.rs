@@ -4,11 +4,13 @@
 mod local;
 mod preparation;
 mod record;
+mod rejoin;
 mod tests;
 mod worker;
 
 use ahadb_consensus::{self as raft, Certificate, Group, Id, Identity, Progress, Proof};
 use ahadb_transaction::{self as tx, Certified, Digest, Node, Open, Seed};
+pub use local::Store as Local;
 use preparation::Preparation;
 pub use record::Seal;
 use record::{Profile, Record};
@@ -57,6 +59,7 @@ pub struct Workspace {
     members: [Identity; 3],
     provider: Provider,
     preparation: Option<NonZeroU32>,
+    rejoin: bool,
 }
 
 pub struct Boot {
@@ -73,6 +76,7 @@ impl Workspace {
             members,
             provider: Provider::Local(root),
             preparation: None,
+            rejoin: false,
         }
     }
 
@@ -81,6 +85,7 @@ impl Workspace {
             members,
             provider: Provider::External(authority),
             preparation: None,
+            rejoin: false,
         }
     }
 
@@ -106,7 +111,15 @@ impl Workspace {
             )?) as Box<dyn Authority>,
             Provider::External(a) => a,
         };
-        Rotation::start(path, profile, boot, wake, authority, self.preparation)
+        Rotation::start(
+            path,
+            profile,
+            boot,
+            wake,
+            authority,
+            self.preparation,
+            self.rejoin,
+        )
     }
 }
 
@@ -118,6 +131,7 @@ pub struct Rotation {
     // Join and release any outstanding generation before the external fence.
     worker: worker::Worker,
     preparation: Option<Preparation>,
+    restart: Option<rejoin::Restart>,
     authority: Box<dyn Authority>,
     busy: bool,
     proofs: [Option<Proof>; 3],
@@ -132,6 +146,7 @@ impl Rotation {
         wake: Arc<Notify>,
         mut authority: Box<dyn Authority>,
         preparation: Option<NonZeroU32>,
+        rejoin: bool,
     ) -> Result<(Node, Self)> {
         let stored = authority.load()?;
         let create = matches!(boot.open, Open::Create);
@@ -155,29 +170,40 @@ impl Rotation {
             (Some(c), None) => Some(Certified::Compacted(c)),
             (None, None) => None,
         };
-        let mut node = match selected {
-            None => Node::open(
-                path,
-                boot.identity,
-                boot.boot,
-                boot.seed.clone(),
-                boot.expected,
-                if create {
-                    Open::Create
-                } else {
-                    Open::Exact(record.tip)
-                },
-            ),
-            Some(mode) => Node::recover_certified(
-                path,
-                boot.identity,
-                boot.boot,
-                boot.seed.clone(),
-                boot.expected,
-                record.tip,
-                mode,
-            ),
-        }?;
+        let restart = rejoin.then(|| rejoin::Restart {
+            seed: boot.seed.clone(),
+            wake: wake.clone(),
+        });
+        let mut node = if let Some(votes) = record.incoming(profile) {
+            if !rejoin {
+                return Err(Error::Invalid);
+            }
+            record.resume(profile, &mut *authority, path, &boot, votes)?
+        } else {
+            match selected {
+                None => Node::open(
+                    path,
+                    boot.identity,
+                    boot.boot,
+                    boot.seed.clone(),
+                    boot.expected,
+                    if create {
+                        Open::Create
+                    } else {
+                        Open::Exact(record.tip)
+                    },
+                ),
+                Some(mode) => Node::recover_certified(
+                    path,
+                    boot.identity,
+                    boot.boot,
+                    boot.seed.clone(),
+                    boot.expected,
+                    record.tip,
+                    mode,
+                ),
+            }?
+        };
         if create {
             node.status().map_err(Error::from).and_then(|status| {
                 record.tip = status.progress;
@@ -210,6 +236,7 @@ impl Rotation {
                         record,
                         worker,
                         preparation: preparation.map(Preparation::new),
+                        restart,
                         busy: false,
                         proofs: [None; 3],
                         retry: 0,

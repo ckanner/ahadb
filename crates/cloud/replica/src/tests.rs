@@ -262,6 +262,44 @@ fn installation(node: u64, seed: Seed) -> Installation {
         width: width(),
     }
 }
+#[test]
+fn only_rejoin_installations_can_handle_catchup_and_a_failed_turn_fences_the_replica() {
+    let root = tempdir().unwrap();
+    let s = seed();
+    let roster = [1, 2, 3].map(|i| installation(i, s.clone()).identity);
+    let mut plain = Replica::open(
+        &root.path().join("old"),
+        installation(3, s.clone()),
+        installed().2,
+    )
+    .unwrap();
+    assert!(!plain.rejoining());
+    assert!(plain.offer_snapshot(0).is_err());
+    let mut replica = Replica::open_rotating(
+        &root.path().join("live"),
+        installation(3, s.clone()),
+        installed().2,
+        Workspace::local(root.path().join("witness"), roster).with_rejoin(),
+    )
+    .unwrap();
+    assert!(replica.rejoining());
+    assert!(replica.offer_snapshot(0).unwrap().is_none());
+    let request = ahadb_consensus::Request {
+        group: s.group(),
+        target: 2,
+        boot: id(3),
+        sequence: 1,
+        term: 1,
+        index: 1,
+    };
+    replica.report_snapshot(request, None).unwrap();
+    let mut invalid = request;
+    invalid.group.group = id(884);
+    assert!(replica.report_snapshot(invalid, None).is_err());
+    assert!(replica.status().is_err());
+    assert!(replica.offer_snapshot(0).is_err());
+}
+
 struct Cluster {
     peers: BTreeMap<u64, Replica>,
     catalogs: BTreeMap<u64, Arc<Catalog>>,

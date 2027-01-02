@@ -8,7 +8,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 const HEAD: &str = "progress";
 const STAGED: &str = "progress.pending";
 
-pub(super) struct Store {
+/// Durable single-process witness backend. A supervising allocator may
+/// wrap it in an audited Authority, preserving exclusive access and CAS
+/// ordering. The directory requires independent allocation and fencing.
+pub struct Store {
     path: PathBuf,
     directory: File,
 }

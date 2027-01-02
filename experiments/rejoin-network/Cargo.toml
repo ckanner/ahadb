@@ -1,0 +1,28 @@
+[package]
+name = "ahadb-rejoin-network"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-rotation = { path = "../../crates/cloud/rotation" }
+ahadb-transaction = { path = "../../crates/cloud/transaction" }
+ahadb-consensus = { path = "../../crates/cloud/consensus" }
+ahadb-peer = { path = "../../crates/cloud/peer" }
+ahadb-host = { path = "../../crates/cloud/host" }
+ahadb-catalog = { path = "../../crates/cloud/catalog" }
+ahadb-dispatch = { path = "../../crates/cloud/dispatch" }
+ahadb-gateway = { path = "../../crates/cloud/gateway" }
+ahadb-replica = { path = "../../crates/cloud/replica" }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.1", features = ["rt-multi-thread","net","time","sync"] }
+
+[lints.rust]
+unsafe_code = "forbid"

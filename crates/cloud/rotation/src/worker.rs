@@ -104,9 +104,17 @@ impl Worker {
     }
 }
 
+impl Worker {
+    pub(super) fn stop(&mut self) {
+        self.input.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.input.take();
-        let _ = self.handle.take().expect("worker handle").join();
+        self.stop();
     }
 }

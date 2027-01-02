@@ -25,6 +25,9 @@ fn roster() -> [Identity; 3] {
     [1, 2, 3].map(member)
 }
 fn seed() -> Seed {
+    seeded(16)
+}
+fn seeded(tasks: u16) -> Seed {
     Seed::new(
         tx::Authority {
             scope: tx::Scope {
@@ -52,7 +55,7 @@ fn seed() -> Seed {
             max_batch_bytes: 128 * 1024,
             max_retained_bytes: 1024 * 1024,
         },
-        16,
+        tasks,
     )
     .unwrap()
 }
@@ -94,6 +97,7 @@ struct Snapshot {
     head: Option<Seal>,
     read_only: bool,
     offline: bool,
+    refuse_rejoin_completion: bool,
 }
 impl Authority for Memory {
     fn load(&mut self) -> Result<Option<Seal>> {
@@ -105,7 +109,10 @@ impl Authority for Memory {
     }
     fn compare_exchange(&mut self, prior: Option<&Seal>, next: &Seal) -> Result<()> {
         let mut state = self.0.lock().unwrap();
-        if state.read_only || state.head.as_ref() != prior {
+        if state.read_only
+            || state.head.as_ref() != prior
+            || (state.refuse_rejoin_completion && prior.is_some_and(|seal| seal[201] & 0x80 != 0))
+        {
             return Err(Error::Invalid);
         }
         state.head = Some(*next);
@@ -474,7 +481,7 @@ fn failed_authority(r: &mut Rotation) {
     *store.0.lock().unwrap() = Snapshot {
         head: Some(r.record.encode(r.profile)),
         read_only: true,
-        offline: false,
+        ..Snapshot::default()
     };
     r.authority = Box::new(store);
 }
@@ -542,7 +549,7 @@ fn durable_intent_recovers_the_old_and_new_side_and_never_trusts_unknown_state()
             *broken.0.lock().unwrap() = Snapshot {
                 head: Some(raw),
                 read_only: true,
-                offline: false,
+                ..Snapshot::default()
             };
             assert!(
                 external(&broken)
@@ -750,6 +757,25 @@ fn a_deadline_rejects_output_but_the_independent_record_allows_an_exact_reopen()
     std::thread::sleep(Duration::from_millis(5));
     assert!(matches!(a.1.poll(&mut a.0, false), Err(Error::Expired)));
     assert!(matches!(a.1.observe(tip), Err(Error::Expired)));
+    let ticket = raft::Ticket {
+        leader: member(2),
+        target: member(1),
+        group: c.seed.group(),
+        boot: id(4),
+        sequence: 1,
+        term: 1,
+        index: 1,
+        cut_term: 1,
+        digest: [0; 32],
+        state: [0; 32],
+        length: 1,
+    };
+    assert!(matches!(a.1.accepts(&a.0, ticket), Err(Error::Expired)));
+    let incoming = Reentry::new().image();
+    assert!(matches!(
+        a.1.install(&mut a.0, incoming),
+        Err(Error::Expired)
+    ));
     assert_eq!(a.1.record.next, Some(cert));
     drop(c.a);
     let root = c.root.path();
@@ -845,4 +871,397 @@ fn ordered_intent_precedes_reservation_and_job_delivery_failure_is_terminal() {
         Err(Error::Stopped)
     ));
     assert!(a.0.status().is_err());
+}
+
+struct Reentry {
+    c: Setup,
+    third: Unit,
+    store: Memory,
+    votes: Certificate,
+    sender: raft::Sender,
+}
+
+impl Reentry {
+    fn new() -> Self {
+        let mut c = Setup::new();
+        let votes = c.certify();
+        for u in [&mut c.a, &mut c.b] {
+            u.1.poll(&mut u.0, false).unwrap();
+            assert_eq!(u.0.floor().unwrap(), 1);
+        }
+        let store = Memory::default();
+        let mut third = external(&store)
+            .with_rejoin()
+            .open(
+                &c.root.path().join("third"),
+                boot(&c.seed, 3, 13, Open::Create),
+                wake(),
+            )
+            .unwrap();
+        for _ in 0..20 {
+            Self::round(&mut c, &mut third);
+            if let Some(request) =
+                c.a.0
+                    .snapshot_requests()
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.target == 3)
+            {
+                let sender = c.a.0.open_snapshot(request, &votes).unwrap();
+                assert!(third.1.accepts(&third.0, sender.ticket()).unwrap());
+                return Self {
+                    c,
+                    third,
+                    store,
+                    votes,
+                    sender,
+                };
+            }
+        }
+        panic!("leader did not offer an installed cut");
+    }
+
+    fn round(c: &mut Setup, third: &mut Unit) {
+        let mut queue = VecDeque::from(c.a.0.tick().unwrap().packets);
+        let mut count = 0;
+        while let Some(e) = queue.pop_front() {
+            count += 1;
+            assert!(count < 100);
+            let unit = &mut *match e.packet.message.to {
+                1 => &mut c.a,
+                2 => &mut c.b,
+                3 => &mut *third,
+                _ => unreachable!(),
+            };
+            queue.extend(unit.0.receive(e.packet.message.from, e).unwrap().packets);
+            advance(unit);
+        }
+    }
+
+    fn image(&self) -> raft::Downloaded {
+        image(&self.sender, self.votes)
+    }
+}
+
+fn image(sender: &raft::Sender, votes: Certificate) -> raft::Downloaded {
+    let ticket = sender.ticket();
+    let mut d = raft::Download::new(member(1), member(3), ticket, votes).unwrap();
+    for fragment in sender.fragments() {
+        d.push(member(1), fragment).unwrap()
+    }
+    d.finish().unwrap()
+}
+
+#[test]
+fn follower_rejoins_only_on_the_installed_roster_and_confirms_lost_receipts() {
+    let mut x = Reentry::new();
+    let t = x.sender.ticket();
+    let unit = &mut x.third;
+    for bad in [
+        raft::Ticket {
+            group: raft::Group {
+                group: id(19),
+                ..t.group
+            },
+            ..t
+        },
+        raft::Ticket {
+            leader: member(3),
+            ..t
+        },
+        raft::Ticket {
+            leader: Identity {
+                volume_incarnation: id(205),
+                ..t.leader
+            },
+            ..t
+        },
+        raft::Ticket { index: 2, ..t },
+        raft::Ticket { index: 0, ..t },
+        raft::Ticket {
+            term: t.term + 1,
+            ..t
+        },
+    ] {
+        assert!(!unit.1.accepts(&unit.0, bad).unwrap());
+    }
+    let record = unit.1.record;
+    unit.1.record.tip.last_term = 2;
+    assert!(!unit.1.accepts(&unit.0, t).unwrap());
+    unit.1.record.tip = Progress {
+        vote: 2,
+        ..record.tip
+    };
+    assert!(!unit.1.accepts(&unit.0, t).unwrap());
+    unit.1.record = record;
+    unit.1.record.next = Some(x.votes);
+    assert!(!unit.1.accepts(&unit.0, t).unwrap());
+    unit.1.record = record;
+    assert!(
+        unit.1
+            .confirm(&mut unit.0, member(1), t, &x.votes)
+            .unwrap()
+            .is_none()
+    );
+    let resume = unit.1.restart.take();
+    assert!(!unit.1.accepts(&unit.0, t).unwrap());
+    unit.1.restart = resume;
+    let mut wrong = roster();
+    wrong[1].volume_incarnation = id(831);
+    let altered = Certificate::new(
+        wrong,
+        &[1, 2].map(|n| {
+            let identity = wrong[n - 1];
+            Proof::authenticated(
+                identity,
+                raft::Statement {
+                    identity,
+                    ..x.votes.proofs()[n - 1].unwrap().statement()
+                },
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    assert!(
+        unit.1
+            .install(&mut unit.0, image(&x.sender, altered))
+            .is_err()
+    );
+    let complete = unit
+        .1
+        .install(&mut unit.0, image(&x.sender, x.votes))
+        .unwrap()
+        .unwrap();
+    assert_eq!(complete.statement().0, t);
+    assert_eq!(unit.1.record.tip, complete.statement().1);
+    assert!(
+        unit.1
+            .current()
+            .unwrap()
+            .proofs()
+            .iter()
+            .all(Option::is_some)
+    );
+    assert!(
+        unit.1
+            .install(&mut unit.0, image(&x.sender, x.votes))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        unit.1
+            .confirm(&mut unit.0, member(1), t, &x.votes)
+            .unwrap()
+            .is_none()
+    );
+    Reentry::round(&mut x.c, unit);
+    let old = unit.1.restart.take();
+    assert!(
+        unit.1
+            .confirm(&mut unit.0, member(1), t, &x.votes)
+            .unwrap()
+            .is_none()
+    );
+    unit.1.restart = old;
+    assert!(
+        unit.1
+            .confirm(&mut unit.0, member(1), t, &pair(&x.c.seed, 1))
+            .unwrap()
+            .is_none()
+    );
+    let other = Certificate::new(
+        roster(),
+        &[1, 2].map(|n| {
+            let identity = member(n);
+            Proof::authenticated(
+                identity,
+                raft::Statement {
+                    group: raft::Group {
+                        group: id(505),
+                        ..t.group
+                    },
+                    ..x.votes.proofs()[n as usize - 1].unwrap().statement()
+                },
+            )
+            .unwrap()
+        }),
+    )
+    .unwrap();
+    assert!(
+        unit.1
+            .confirm(&mut unit.0, member(1), t, &other)
+            .unwrap()
+            .is_none()
+    );
+    let again = unit
+        .1
+        .confirm(&mut unit.0, member(1), t, &x.votes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(complete, again);
+    x.c.a.0.snapshot_accepted(again).unwrap();
+    drop(x.third);
+    let fresh = external(&x.store)
+        .open(
+            &x.c.root.path().join("third"),
+            boot(&x.c.seed, 3, 14, Open::Fenced),
+            wake(),
+        )
+        .unwrap();
+    assert_eq!(fresh.0.floor().unwrap(), 1);
+}
+
+#[test]
+fn incoming_intent_recovers_only_the_authorized_old_or_new_side() {
+    for publish in [false, true] {
+        let x = Reentry::new();
+        let image = x.image();
+        let (mut node, mut rotation) = x.third;
+        let p = rotation.profile;
+        let prior = rotation.record;
+        let incoming = Record {
+            next: Some(x.votes),
+            ..prior
+        };
+        let raw = incoming.encode(p);
+        let mut invalid = incoming;
+        invalid.tip.last_index = x.votes.index();
+        assert!(Record::decode(p, &invalid.encode(p)).is_err());
+        let mut empty = Memory::default();
+        let db = x.c.root.path().join("third");
+        let reboot = boot(&x.c.seed, 3, 15, Open::Fenced);
+        assert!(
+            invalid
+                .resume(p, &mut empty, &db, &reboot, x.votes)
+                .is_err()
+        );
+        let mut checked = incoming;
+        assert!(
+            checked
+                .resume(p, &mut empty, &db, &reboot, x.votes)
+                .is_err()
+        );
+        assert!(
+            Node::recover_rejoin(
+                &db,
+                raft::Rejoin::new(member(3), p.group, prior.tip, None, x.votes).unwrap(),
+                id(18),
+                x.c.seed.clone(),
+                [0; 32]
+            )
+            .is_err()
+        );
+        assert_eq!(raw[201], 0x83);
+        assert_eq!(Record::decode(p, &raw).unwrap(), incoming);
+        for mask in [3, 0x84, 0x85, 0x87, 0x8b] {
+            let mut changed = raw;
+            changed[201] = mask;
+            let digest = Sha256::digest(&changed[..282]);
+            changed[282..].copy_from_slice(&digest);
+            assert!(Record::decode(p, &changed).is_err());
+        }
+        rotation
+            .record
+            .publish(p, &mut *rotation.authority, incoming)
+            .unwrap();
+        let plan = raft::Rejoin::new(member(3), p.group, prior.tip, None, x.votes).unwrap();
+        if publish {
+            node.install_rejoin(plan, image, x.c.seed.clone()).unwrap();
+        }
+        drop((node, rotation));
+        let db = x.c.root.path().join("third");
+        let new_boot = || boot(&x.c.seed, 3, 15, Open::Exact(prior.tip));
+        assert!(external(&x.store).open(&db, new_boot(), wake()).is_err());
+        let wrong = raft::Group {
+            group: id(91),
+            ..p.group
+        };
+        let votes = Certificate::new(
+            roster(),
+            &[1, 2].map(|n| {
+                let identity = member(n);
+                Proof::authenticated(
+                    identity,
+                    raft::Statement {
+                        group: wrong,
+                        ..x.votes.proofs()[n as usize - 1].unwrap().statement()
+                    },
+                )
+                .unwrap()
+            }),
+        )
+        .unwrap();
+        let invalid = raft::Rejoin::new(member(3), wrong, prior.tip, None, votes).unwrap();
+        assert!(Node::recover_rejoin(&db, invalid, id(15), x.c.seed.clone(), p.seed).is_err());
+        x.store.0.lock().unwrap().read_only = true;
+        assert!(
+            external(&x.store)
+                .with_rejoin()
+                .open(&db, new_boot(), wake())
+                .is_err()
+        );
+        x.store.0.lock().unwrap().read_only = false;
+        let (node, recovered) = external(&x.store)
+            .with_rejoin()
+            .open(&db, new_boot(), wake())
+            .unwrap();
+        assert!(recovered.intent().is_none());
+        assert_eq!(recovered.current().is_some(), publish);
+        assert_eq!(node.floor().unwrap(), u64::from(publish));
+        assert_eq!(node.status().unwrap().progress, recovered.record.tip);
+        assert_eq!(recovered.record.tip.vote, prior.tip.vote);
+        assert_eq!(recovered.record.revision, prior.revision + 2);
+    }
+}
+
+#[test]
+fn stale_group_bad_seed_and_independent_cas_errors_return_no_receipt() {
+    let altered = seeded(8);
+    for fault in 0..4 {
+        let mut x = Reentry::new();
+        let incoming = x.image();
+        let t = x.sender.ticket();
+        let (node, rotation) = &mut x.third;
+        let old = rotation.record;
+        let foreign = raft::Ticket {
+            group: raft::Group {
+                group: id(488),
+                ..t.group
+            },
+            ..t
+        };
+        let saved = rotation.profile.group;
+        rotation.profile.group = foreign.group;
+        assert!(rotation.accepts(node, foreign).is_err());
+        rotation.profile.group = saved;
+        rotation.record.active = Some(x.votes);
+        assert!(rotation.confirm(node, t.leader, foreign, &x.votes).is_err());
+        rotation.record = old;
+        match fault {
+            0 => x.store.0.lock().unwrap().read_only = true,
+            1 => rotation.restart.as_mut().unwrap().seed = altered.clone(),
+            2 => x.store.0.lock().unwrap().refuse_rejoin_completion = true,
+            3 => rotation.record.active = Some(x.votes),
+            _ => unreachable!(),
+        }
+        assert!(rotation.install(node, incoming).is_err());
+        let durable = Record::decode(rotation.profile, &x.store.load().unwrap().unwrap()).unwrap();
+        assert_eq!(durable.tip, old.tip);
+        assert_eq!(durable.next.is_some(), matches!(fault, 1 | 2));
+        assert_eq!(node.floor().unwrap(), u64::from(fault == 2));
+        drop(x.third);
+        x.store.0.lock().unwrap().read_only = false;
+        x.store.0.lock().unwrap().refuse_rejoin_completion = false;
+        let (reopened, witness) = external(&x.store)
+            .with_rejoin()
+            .open(
+                &x.c.root.path().join("third"),
+                boot(&x.c.seed, 3, 90, Open::Exact(old.tip)),
+                wake(),
+            )
+            .unwrap();
+        assert_eq!(reopened.floor().unwrap(), u64::from(fault == 2));
+        assert!(witness.intent().is_none());
+    }
 }

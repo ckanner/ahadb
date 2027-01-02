@@ -46,4 +46,10 @@
 4. `finish` 要求新的 boot 和全新投影，先恢复并确定性回编码，再同步替换磁盘代并启动本地宿主，完成后才返回收据。中断用同一外部计划调用 `reconcile_install`。旧代仍可达时无收据，须重新授权后重试。新代经核验才能补发收据。已落盘但收据丢失时也可针对新票据调用 `confirm_snapshot`，复检同一持久切点和当前日志，无需重装。
 5. 收据必须经可信传输认证后用 `Receipt::authenticated` 导入。主机只接受仍在途的同票据 `snapshot_accepted`。传输中止调用 `snapshot_failed`，30 次 Tick 超时、主权丢失或本机再次滚动都会作废旧请求。向 [RawNode 报告结果](https://github.com/tikv/raft-rs/blob/975ce718a4116b43a9491d90292bb4183f1c65d4/src/raw_node.rs#L744-L752) 后由 Raft [恢复探测](https://github.com/tikv/raft-rs/blob/975ce718a4116b43a9491d90292bb4183f1c65d4/src/raft.rs#L2063-L2098)，仍由正常 AppendResponse 推进复制进度。收据不能计作业务提交、强读或独立投票。
 
-在 `crates/cloud` 运行 `cargo +1.101.0 test --locked -p ahadb-consensus --lib`。独立的[三进程实验](../../../experiments/consensus-network/README.md)通过回环 TCP 控制分区、丢包、换届、延迟、重启及丢卷。两套验证分别记录，后者不会计入单测。
+### 运行中接管
+
+上述离线入口保持可用。[在线接口](src/rejoin.rs)允许单组跟随者在正常处理任期、心跳和复制的同时暂存由两名其他投票人直接证明的镜像。拼装器 `Download` 不持有卷，不具备发布权。最终移交必须同时满足当前主节点、准确持久任期、旧全部进度、同一配置的前后证书和有效会话。核验过程见[调度器](../host/README.md)。
+
+在卷外持久记录 `Rejoin` 的输入后才可调用 `Host::install_rejoin`。调用即将换代时先隔离并销毁旧 RawNode，沿用原独占锁、进程 boot 和未复用的请求序号。失败必须停止，重新启动后用新的 boot 从 `Host::recover_rejoin` 复验确切旧侧或新侧。底层返回的收据还须等[独立进度](../rotation/README.md)核对完成才可发出。已安装的相同切点只能通过已有认证和实际复读补确认。
+
+在 `crates/cloud` 运行 `cargo +1.101.0 test --locked -p ahadb-consensus --lib`。独立的[三进程实验](../../../experiments/consensus-network/README.md)通过回环 TCP 控制分区、丢包、换届、延迟、重启及丢卷。另有[真实 mTLS 三进程自动追赶](../../../experiments/rejoin-network/README.md)。集成验收和单测分别记录。
