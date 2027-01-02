@@ -4,17 +4,20 @@
 //! group incarnations. Fence the old writer, use a private stable local path
 //! and prevent concurrent edits. A lock supplements that fencing. Restoring
 //! both files from the same old image requires an independent progress check.
-//! No snapshot installation, truncation of committed logs, apply or ACK.
+//! A single-group volume supports atomic local generation changes with a
+//! separately certified cut. This layer never establishes quorum or ACK.
 mod directory;
+mod roll;
 mod tests;
 mod witness;
 
 use ahadb_raft_io::Volume as Log;
 pub use ahadb_raft_io::{
-    Entry, Error, Group, HardState, Id, Identity, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES,
+    Anchor, Entry, Error, Group, HardState, Id, Identity, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES,
     MAX_ENTRY_BYTES, MAX_GROUPS, Progress, Result,
 };
 use directory::{Barrier, Directory};
+pub use roll::{Image, MAX_SNAPSHOT_BYTES, Recovery, RollPhase, image_digest};
 use std::fs::File;
 use std::path::Path;
 use witness::Witness;

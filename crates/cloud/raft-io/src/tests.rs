@@ -848,3 +848,204 @@ fn real_segment_rotation_cannot_hide_a_gap_or_rollback_to_a_valid_prefix() {
     }
     drop(Volume::recover(&dir, ID, &expected).unwrap());
 }
+
+fn anchor(progress: Progress) -> Anchor {
+    Anchor {
+        index: progress.last_index,
+        term: progress.last_term,
+        digest: progress.digest,
+        state: [8; 32],
+        voters: [ID.volume_incarnation; 3],
+    }
+}
+
+#[test]
+fn rolled_engine_retains_entire_suffix_and_original_chain() {
+    for (end, commit) in [(1, 1), (3, 1), (8, 6), (15, 1), (16, 16)] {
+        let (tmp, old_path) = path();
+        let path = tmp.path().join("rolled");
+        let mut old = Volume::create(&old_path, ID, &[GROUP]).unwrap();
+        let cut = anchor(
+            old.persist(GROUP, &[entry(1, 1)], Some(&hard(1, 2, 1)))
+                .unwrap(),
+        );
+        let suffix: Vec<_> = (2..=end).map(|i| entry(i, 2)).collect();
+        let original = old
+            .persist(GROUP, &suffix, Some(&hard(3, 1, commit)))
+            .unwrap();
+        let mut next = old.roll(&path, GROUP, cut).unwrap();
+        assert_eq!(next.progress(GROUP).unwrap(), original);
+        assert_eq!(next.entry(GROUP, 1).unwrap(), None);
+        assert_eq!(old.entry(GROUP, 1).unwrap().unwrap(), entry(1, 1));
+        for e in suffix {
+            assert_eq!(next.entry(GROUP, e.index).unwrap().unwrap(), e);
+        }
+        assert!(matches!(
+            next.persist(GROUP, &[entry(1, 3)], None),
+            Err(Error::Conflict)
+        ));
+        assert!(next.roll(&tmp.path().join("bad"), GROUP, cut).is_err());
+        drop(next);
+        assert!(Volume::recover(&path, ID, &[(GROUP, original)]).is_err());
+        for wrong in [
+            Anchor {
+                state: [0; 32],
+                ..cut
+            },
+            Anchor {
+                voters: [ID.node; 3],
+                ..cut
+            },
+            Anchor {
+                digest: [0; 32],
+                ..cut
+            },
+        ] {
+            assert!(Volume::recover_compacted(&path, ID, GROUP, original, wrong).is_err());
+        }
+        let mut next = Volume::recover_compacted(&path, ID, GROUP, original, cut).unwrap();
+        let replace = [entry(commit + 1, 4)];
+        let hs = hard(4, 3, commit + 1);
+        let progress = next.persist(GROUP, &replace, Some(&hs)).unwrap();
+        assert_eq!(old.persist(GROUP, &replace, Some(&hs)).unwrap(), progress);
+        let cut2 = anchor(progress);
+        let path2 = tmp.path().join("latest");
+        let v = next.roll(&path2, GROUP, cut2).unwrap();
+        assert_eq!(v.progress(GROUP).unwrap(), progress);
+        drop(v);
+        let mut v = Volume::recover_compacted(&path2, ID, GROUP, progress, cut2).unwrap();
+        assert_eq!(v.entry(GROUP, commit + 1).unwrap(), None);
+        assert_eq!(v.progress(GROUP).unwrap(), progress);
+    }
+}
+
+#[test]
+fn only_a_fresh_path_and_genuine_committed_cut_may_roll() {
+    let (tmp, old_path) = path();
+    let bad = tmp.path().join("unused");
+    let mut old = Volume::create(&old_path, ID, &[GROUP, NEXT]).unwrap();
+    let log = [entry(1, 1), entry(2, 2)];
+    let hs = hard(2, 2, 1);
+    let cut = anchor(old.persist(GROUP, &log, Some(&hs)).unwrap());
+    assert!(matches!(old.roll(&bad, GROUP, cut), Err(Error::Mismatch)));
+    assert!(matches!(
+        old.roll(&bad, THIRD, cut),
+        Err(Error::UnknownGroup)
+    ));
+    assert!(!bad.exists());
+
+    let mut old = Volume::create(&tmp.path().join("solo"), ID, &[GROUP]).unwrap();
+    let p = old.persist(GROUP, &log, Some(&hs)).unwrap();
+    assert!(old.roll(&bad, GROUP, cut).is_err());
+    let c = Anchor {
+        index: 1,
+        term: 1,
+        ..cut
+    };
+    for (a, tip) in [
+        (Anchor { index: 0, ..c }, p),
+        (c, Progress { commit: 3, ..p }),
+        (
+            c,
+            Progress {
+                last_index: u64::MAX,
+                ..p
+            },
+        ),
+        (Anchor { term: 0, ..c }, p),
+        (Anchor { term: 3, ..c }, p),
+    ] {
+        assert!(a.prefix(tip).is_err());
+    }
+    assert!(old.roll(&bad, GROUP, c).is_err());
+    assert!(matches!(old.progress(GROUP), Err(Error::Quarantined)));
+    assert!(!bad.exists());
+}
+
+#[test]
+fn roll_never_publishes_a_short_or_mixed_generation_after_source_failure() {
+    for case in ["header", "missing", "collision"] {
+        let (tmp, old_path) = path();
+        let fresh = tmp.path().join("fresh");
+        let mut old = Volume::create(&old_path, ID, &[GROUP]).unwrap();
+        let cut = anchor(
+            old.persist(GROUP, &[entry(1, 1)], Some(&hard(1, 2, 1)))
+                .unwrap(),
+        );
+        match case {
+            "header" => old.slots.get_mut(&GROUP).unwrap().progress.vote = 3,
+            "missing" => {
+                let mut batch = LogBatch::default();
+                batch.add_command(1, Command::Compact { index: 2 });
+                sync(&old.engine, &mut batch).unwrap();
+            }
+            _ => fs::create_dir(&fresh).unwrap(),
+        }
+        assert!(old.roll(&fresh, GROUP, cut).is_err(), "{case}");
+        assert!(matches!(old.progress(GROUP), Err(Error::Quarantined)));
+        assert!(!fresh.join("LOCK").exists());
+    }
+}
+
+#[test]
+fn suffix_transfer_aborts_on_broken_chain_read_failure_or_rejected_write() {
+    let (tmp, old_path) = path();
+    let mut source = Volume::create(&old_path, ID, &[GROUP]).unwrap();
+    let mut target = Volume::create(&tmp.path().join("foreign"), ID, &[NEXT]).unwrap();
+    let tip = source
+        .persist(GROUP, &[entry(1, 1)], Some(&hard(1, 1, 1)))
+        .unwrap();
+    let mut slot = source.slot(GROUP).unwrap();
+    slot.anchor = Some(Anchor {
+        index: 2,
+        ..anchor(tip)
+    });
+    assert!(matches!(source.inspect(slot, 1, &[]), Err(Error::Mismatch)));
+    slot = source.slot(GROUP).unwrap();
+    assert!(matches!(
+        source.copy_suffix(slot, GROUP, 0, &mut target),
+        Err(Error::UnknownGroup)
+    ));
+    slot.progress.last_index = 2;
+    assert!(matches!(
+        source.copy_suffix(slot, GROUP, 0, &mut target),
+        Err(Error::Mismatch)
+    ));
+    source
+        .persist(
+            GROUP,
+            &(2..=9).map(|i| entry(i, 1)).collect::<Vec<_>>(),
+            None,
+        )
+        .unwrap();
+    let slot = source.slot(GROUP).unwrap();
+    assert!(matches!(
+        source.copy_suffix(slot, GROUP, 0, &mut target),
+        Err(Error::UnknownGroup)
+    ));
+}
+
+#[test]
+fn certified_cut_verification_alone_cannot_advance_the_volume() {
+    let (_tmp, dir) = path();
+    let mut v = Volume::create(&dir, ID, &[GROUP]).unwrap();
+    let a = anchor(
+        v.persist(GROUP, &[entry(1, 1)], Some(&hard(1, 2, 1)))
+            .unwrap(),
+    );
+    let latest = v.persist(GROUP, &[entry(2, 1)], None).unwrap();
+    v.verify_cut(GROUP, a).unwrap();
+    assert_eq!(latest, v.progress(GROUP).unwrap());
+    assert_eq!(v.entry(GROUP, 2).unwrap(), Some(entry(2, 1)));
+    assert!(
+        v.verify_cut(
+            GROUP,
+            Anchor {
+                digest: [0; 32],
+                ..a
+            }
+        )
+        .is_err()
+    );
+    assert!(matches!(v.progress(GROUP), Err(Error::Quarantined)));
+}

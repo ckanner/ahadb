@@ -1,10 +1,11 @@
 //! The caller chooses every identity. Decode only progress fields at known
 //! offsets, then require byte equality with a canonical, checksummed image.
-use crate::{Error, Group, Identity, MAX_GROUPS, Progress, Result};
+use crate::{Anchor, Error, Group, Identity, MAX_GROUPS, Progress, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const MAGIC: &[u8] = b"ahadb/checkpoint/v1\0";
+const ROLLED: &[u8] = b"ahadb/checkpoint/v2\0";
 const HEADER: usize = MAGIC.len() + 3 * 16 + 8;
 const DIGEST: usize = 32;
 const ROW: usize = 2 * 16 + 5 * 8 + DIGEST;
@@ -12,6 +13,7 @@ const ROW: usize = 2 * 16 + 5 * 8 + DIGEST;
 pub(super) struct Witness {
     pub(super) identity: Identity,
     pub(super) slots: BTreeMap<Group, Progress>,
+    pub(super) anchor: Option<Anchor>,
 }
 
 impl Witness {
@@ -27,16 +29,20 @@ impl Witness {
         if count == 0 || slots.len() != count {
             return Err(Error::Roster);
         }
-        Ok(Self { identity, slots })
+        Ok(Self {
+            identity,
+            slots,
+            anchor: None,
+        })
     }
 
     pub(super) fn size(&self) -> usize {
-        HEADER + self.slots.len() * ROW + DIGEST
+        HEADER + self.slots.len() * ROW + DIGEST + Anchor::SIZE * usize::from(self.anchor.is_some())
     }
 
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.size());
-        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(self.anchor.map_or(MAGIC, |_| ROLLED));
         let id = self.identity;
         for field in [id.deployment, id.node, id.volume_incarnation] {
             bytes.extend_from_slice(&field.get().to_be_bytes());
@@ -50,6 +56,9 @@ impl Witness {
                 bytes.extend_from_slice(&word.to_be_bytes());
             }
             bytes.extend_from_slice(&p.digest);
+        }
+        if let Some(anchor) = self.anchor {
+            bytes.extend_from_slice(&anchor.encode());
         }
         let checksum = Sha256::digest(&bytes);
         bytes.extend_from_slice(&checksum);

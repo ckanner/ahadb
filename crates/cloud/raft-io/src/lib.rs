@@ -4,7 +4,8 @@
 //! The allocator owns the parent directory, the exact group roster and a
 //! trusted restart expectation. It must fence the old process before opening
 //! this volume and must never replace its path while the handle is live.
-//! Keep the complete log. Snapshot installation and pruning are not supported.
+//! A local roll copies the retained suffix to a newly allocated generation.
+//! The checkpoint owner must atomically bind that generation to its snapshot.
 mod progress;
 mod tests;
 
@@ -17,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 use std::sync::Arc;
 
-pub use progress::{MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_ENTRY_BYTES, Progress};
+pub use progress::{Anchor, MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_ENTRY_BYTES, Progress};
 use raft_engine::env::{DefaultFileSystem, FileSystem};
 use raft_engine::{Config, Engine, LogBatch, MessageExt, ReadableSize, RecoveryMode, Version};
 pub use raft_proto::eraftpb::{Entry, HardState};
@@ -86,6 +87,7 @@ impl MessageExt for Record {
 struct Slot {
     number: u64,
     progress: Progress,
+    anchor: Option<Anchor>,
 }
 
 fn roster(
@@ -102,6 +104,7 @@ fn roster(
                 Slot {
                     number: 0,
                     progress,
+                    anchor: None,
                 },
             )
         })
@@ -187,12 +190,30 @@ struct Frame<'a> {
 }
 
 impl Slot {
+    fn verify(self, progress: Progress) -> Result<()> {
+        if self.progress != progress {
+            return Err(Error::Mismatch);
+        }
+        Ok(())
+    }
+    fn floor(self) -> u64 {
+        self.anchor.map_or(0, |a| a.index)
+    }
+
+    fn header(self, id: Identity, group: Group) -> Vec<u8> {
+        let mut bytes = self.progress.header(id, group);
+        if let Some(anchor) = self.anchor {
+            bytes.extend_from_slice(&anchor.encode());
+        }
+        bytes
+    }
+
     fn frame(self, id: Identity, group: Group, entries: &[Entry]) -> Frame<'_> {
         Frame {
             number: self.number,
             entries,
             key: HEADER_KEY,
-            value: self.progress.header(id, group),
+            value: self.header(id, group),
         }
     }
 }
@@ -256,6 +277,27 @@ impl Volume {
     /// completion also requires reconciliation outside this handle.
     pub fn recover(dir: &Path, identity: Identity, expected: &[(Group, Progress)]) -> Result<Self> {
         let slots = roster(expected.iter().copied())?;
+        Self::open(dir, identity, slots)
+    }
+
+    /// Reopen one bounded group at an independently certified cut. The
+    /// caller must also authenticate the corresponding application image.
+    pub fn recover_compacted(
+        dir: &Path,
+        identity: Identity,
+        group: Group,
+        progress: Progress,
+        anchor: Anchor,
+    ) -> Result<Self> {
+        let slot = Slot {
+            number: 1,
+            progress,
+            anchor: Some(anchor),
+        };
+        Self::open(dir, identity, BTreeMap::from([(group, slot)]))
+    }
+
+    fn open(dir: &Path, identity: Identity, slots: BTreeMap<Group, Slot>) -> Result<Self> {
         let cfg = config(dir)?;
         preflight(dir)?;
         let engine = Engine::open(cfg)?;
@@ -272,12 +314,13 @@ impl Volume {
             let progress = slot.progress;
             let tip = progress.last_index;
             volume.verify_header(group, slot)?;
-            if volume.engine.first_index(slot.number) != (tip > 0).then_some(1)
-                || volume.engine.last_index(slot.number) != (tip > 0).then_some(tip)
+            let retained = tip > slot.floor();
+            if volume.engine.first_index(slot.number) != retained.then(|| slot.floor() + 1)
+                || volume.engine.last_index(slot.number) != retained.then_some(tip)
             {
                 return Err(Error::Mismatch);
             }
-            volume.inspect(slot, &[])?;
+            volume.inspect(slot, tip, &[])?;
         }
         Ok(volume)
     }
@@ -285,7 +328,7 @@ impl Volume {
     // This format has exactly one KV record per group. Stop immediately
     // at a foreign key, whether it sorts before or after the expected one.
     fn verify_header(&self, group: Group, slot: Slot) -> Result<()> {
-        let expected = slot.progress.header(self.identity, group);
+        let expected = slot.header(self.identity, group);
         let mut matches = false;
         self.engine
             .scan_raw_messages(slot.number, None, None, false, |key, value| {
@@ -301,11 +344,83 @@ impl Volume {
                 }
             })
     }
+
+    fn cut(&mut self, group: Group, anchor: Anchor) -> Result<(Slot, Slot)> {
+        let slot = self.slot(group)?;
+        if self.slots.len() != 1 || anchor.index <= slot.floor() {
+            return Err(Error::Mismatch);
+        }
+        let progress = anchor.prefix(slot.progress)?;
+        self.on_disk(|old| {
+            old.verify_header(group, slot)?;
+            let (prefix, _) = old.inspect(slot, anchor.index, &[])?;
+            if prefix != progress {
+                return Err(Error::Mismatch);
+            }
+            let base = Slot {
+                number: 1,
+                progress: Progress {
+                    commit: anchor.index,
+                    ..progress
+                },
+                anchor: Some(anchor),
+            };
+            Ok((slot, base))
+        })
+    }
+
+    /// Check an independently retained certificate against the whole local
+    /// chain before reconstructing a lost in-memory snapshot candidate.
+    pub fn verify_cut(&mut self, group: Group, anchor: Anchor) -> Result<()> {
+        self.cut(group, anchor).map(|_| ())
+    }
+
+    /// Build a new engine, leaving the source immutable. The checkpoint
+    /// owner supplies a fresh private path and publishes it independently.
+    /// The original digest, hard state and every uncommitted entry survive.
+    pub fn roll(&mut self, dir: &Path, group: Group, anchor: Anchor) -> Result<Self> {
+        let (slot, base) = self.cut(group, anchor)?;
+        self.on_disk(|old| {
+            let mut next = Self::install(
+                dir,
+                old.identity,
+                BTreeMap::from([(group, base)]),
+                DefaultFileSystem,
+            )?;
+            old.copy_suffix(slot, group, anchor.index, &mut next)
+                .map(|()| next)
+        })
+    }
+
+    // Keep at most one bounded write batch, even with a long tail.
+    fn copy_suffix(&self, slot: Slot, group: Group, floor: u64, next: &mut Self) -> Result<()> {
+        let mut batch = Vec::new();
+        for index in floor + 1..=slot.progress.last_index {
+            batch.push(self.read(slot, index)?);
+            if batch.len() >= MAX_BATCH_BYTES / MAX_ENTRY_BYTES {
+                next.persist(group, &batch, None)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() || slot.progress.commit > floor {
+            next.persist(group, &batch, Some(&slot.progress.hard_state()))?;
+        }
+        next.progress(group).and_then(|p| slot.verify(p))
+    }
 }
 
 impl<F: FileSystem + 'static> Volume<F> {
     fn initialize(dir: &Path, identity: Identity, groups: &[Group], fs: F) -> Result<Self> {
         let slots = roster(groups.iter().map(|&g| (g, Progress::default())))?;
+        Self::install(dir, identity, slots, fs)
+    }
+
+    fn install(
+        dir: &Path,
+        identity: Identity,
+        slots: BTreeMap<Group, Slot>,
+        fs: F,
+    ) -> Result<Self> {
         let cfg = config(dir)?;
         fs::DirBuilder::new().mode(0o700).create(dir)?;
         let engine = Engine::open_with_file_system(cfg, Arc::new(fs))?;
@@ -351,14 +466,16 @@ impl<F: FileSystem + 'static> Volume<F> {
     // Validate the old chain in full before accepting a replacement prefix.
     // The first conflicting term can truncate the log. Rejoining the old
     // (index, term) at a later offset would break Raft log matching.
-    fn inspect(&self, slot: Slot, replacement: &[Entry]) -> Result<(Progress, bool)> {
+    fn inspect(&self, slot: Slot, keep: u64, replacement: &[Entry]) -> Result<(Progress, bool)> {
         let tip = slot.progress.last_index;
-        let keep = replacement.first().map_or(tip, |e| e.index - 1);
-        let mut verified = slot.progress.base();
+        let mut verified = match slot.anchor {
+            Some(a) => a.prefix(slot.progress)?,
+            None => slot.progress.base(),
+        };
         let mut prefix = verified;
         let mut overlap = replacement.iter();
         let mut same_term = false;
-        for index in 1..=tip {
+        for index in slot.floor() + 1..=tip {
             let old = self.read(slot, index)?;
             verified.extend(&old)?;
             if index <= keep {
@@ -367,17 +484,14 @@ impl<F: FileSystem + 'static> Volume<F> {
                 same_term |= old.term == incoming.term;
             }
         }
-        if verified != slot.progress {
-            return Err(Error::Mismatch);
-        }
-        Ok((prefix, same_term))
+        slot.verify(verified).map(|()| (prefix, same_term))
     }
 
     /// Fetch one local log entry. An absent index in the promised prefix is
     /// a storage failure. Indices outside the log return None.
     pub fn entry(&mut self, group: Group, index: u64) -> Result<Option<Entry>> {
         let slot = self.slot(group)?;
-        if index == 0 || index > slot.progress.last_index {
+        if index <= slot.floor() || index > slot.progress.last_index {
             return Ok(None);
         }
         self.on_disk(|this| this.read(slot, index).map(Some))
@@ -385,7 +499,7 @@ impl<F: FileSystem + 'static> Volume<F> {
 
     /// Persist a single group's new Ready entries and/or changed HardState.
     /// For a conflicting uncommitted suffix, pass the first different term
-    /// and the entire replacement tail. No snapshots or compaction.
+    /// and the entire replacement tail. A roll is a separate operation.
     pub fn persist(
         &mut self,
         group: Group,
@@ -403,7 +517,8 @@ impl<F: FileSystem + 'static> Volume<F> {
             if first.index <= base.commit {
                 return Err(Error::Conflict);
             }
-            let (prefix, reused) = self.on_disk(|this| this.inspect(slot, entries))?;
+            let (prefix, reused) =
+                self.on_disk(|this| this.inspect(slot, first.index - 1, entries))?;
             if reused {
                 return Err(Error::Conflict);
             }

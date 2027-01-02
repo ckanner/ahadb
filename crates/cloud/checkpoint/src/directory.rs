@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 // All phases share one barrier implementation, including local error paths.
 pub(super) type Barrier<'a> = &'a mut dyn FnMut(&File) -> io::Result<()>;
 
-const LOG: &str = "log";
-const HEAD: &str = "checkpoint";
+pub(super) const LOG: &str = "log";
+pub(super) const HEAD: &str = "checkpoint";
 const PENDING: &str = "pending";
 
 pub(super) struct Directory {
-    root: PathBuf,
-    lock: File,
+    pub(super) root: PathBuf,
+    pub(super) lock: File,
+    pub(super) active: Option<u64>,
 }
 
 impl Directory {
@@ -38,14 +39,21 @@ impl Directory {
     pub(super) fn lock(root: PathBuf) -> Result<Self> {
         let lock = File::open(&root)?;
         lock.try_lock().map_err(io::Error::from)?;
-        Ok(Self { root, lock })
+        Ok(Self {
+            root,
+            lock,
+            active: None,
+        })
     }
 
     pub(super) fn log(&self) -> PathBuf {
-        self.root.join(LOG)
+        self.base(self.active).join(LOG)
     }
 
     pub(super) fn check_layout(&self) -> Result<()> {
+        if self.active.is_some() {
+            return self.rolled_layout();
+        }
         let entries = fs::read_dir(&self.root)?;
         self.validate_names(&mut entries.map(|item| item.map(|entry| entry.file_name())))
     }

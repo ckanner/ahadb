@@ -34,6 +34,7 @@ jobs:
               log-comparison 2 1
           - lane: storage
             suites: |
+              rolling-recovery 2
               raft-io-restart 1
               checkpoint-restart 1
               consensus-network 1
@@ -71,7 +72,7 @@ jobs:
           SUITES: ${{ matrix.suites }}
         run: |
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
-          unset AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+          unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
           export CARGO_TARGET_DIR
           rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
@@ -108,6 +109,10 @@ jobs:
           for i in "${!expected[@]}"; do
             [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]] || exit 1
           done
+          if [[ "$PROBE" == rolling-recovery ]]; then
+            stages=(v{1,2}-{generation,staged,published,returned} window_replay)
+            diff -u <(printf 'ROLL,%s\n' "${stages[@]}" | sort) <(grep '^ROLL,' "$report" | sort)
+          fi
           if [[ "$PROBE" == events-restart ]]; then
             stages=(minority_silent exact_replay resume_after_handoff all_restart_and_revoke)
             diff -u <(printf 'EVENTS,%s\n' "${stages[@]}") <(grep '^EVENTS,' "$report")

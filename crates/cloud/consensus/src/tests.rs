@@ -339,7 +339,11 @@ fn host_and_envelope_limit_checks_precede_the_raft_transition() {
         assert!(check(from, &p).is_err(), "case {i}");
     }
     assert!(matches!(
-        policy::entry(&entry(MAX_SLOTS + 1)),
+        policy::entry(&entry(MAX_SLOTS + 1), 0),
+        Err(Error::Limit)
+    ));
+    assert!(matches!(
+        policy::entry(&entry(u64::MAX), u64::MAX - 1),
         Err(Error::Limit)
     ));
     let mut host = Net::new().hosts.remove(&1).unwrap();
@@ -603,6 +607,7 @@ fn replay_requires_every_slot_and_rejects_a_prefix_past_the_tail() {
                 id(5),
                 &mut History::default(),
                 progress,
+                None,
                 &mut |_| slot.take().unwrap()
             )
             .is_err()
@@ -619,6 +624,7 @@ fn replay_requires_every_slot_and_rejects_a_prefix_past_the_tail() {
             id(5),
             &mut History::default(),
             past,
+            None,
             &mut |_| Ok(Some(entry(1)))
         ),
         Err(Error::Inconsistent)
@@ -708,4 +714,685 @@ fn light_ready_commit_goes_to_disk_before_read_completion() {
         Err(Error::Storage(_))
     ));
     assert!(out.barrier.is_none());
+}
+
+#[derive(Default)]
+struct Position {
+    index: u64,
+    extra: usize,
+    altered: bool,
+    fail_snapshot: bool,
+}
+
+impl Machine for Position {
+    fn apply(&mut self, _: Group, entry: &Entry) -> Result<()> {
+        assert_eq!(entry.index, self.index + 1);
+        self.index = entry.index;
+        Ok(())
+    }
+
+    fn snapshot(&self, _: Group, index: u64) -> Result<Vec<u8>> {
+        assert_eq!(self.index, index);
+        if self.fail_snapshot {
+            return Err(Error::Application);
+        }
+        let mut bytes = (index + u64::from(self.altered)).to_be_bytes().to_vec();
+        bytes.resize(8 + self.extra, 0);
+        Ok(bytes)
+    }
+
+    fn restore(&mut self, _: Group, index: u64, bytes: &[u8]) -> Result<()> {
+        assert_eq!(bytes, index.to_be_bytes());
+        self.index = index;
+        Ok(())
+    }
+}
+
+fn single(last: u64, commit: u64) -> (TempDir, Host<Position>) {
+    let root = tempdir().unwrap();
+    let path = root.path().join("db");
+    let mut v = Volume::create(&path, identity(1), &[group(1)]).unwrap();
+    v.persist(
+        group(1),
+        &(1..=last).map(entry).collect::<Vec<_>>(),
+        Some(&HardState {
+            vote: 1,
+            term: 1,
+            commit,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    drop(v);
+    let host = Host::recover(&path, identity(1), &[group(1)], id(8), Position::default()).unwrap();
+    (root, host)
+}
+
+fn attested(statement: Statement) -> Proof {
+    Proof::authenticated(statement.identity, statement).unwrap()
+}
+
+fn certificate(host: &mut Host<Position>) -> [Proof; 3] {
+    let p = host.prove(group(1)).unwrap();
+    [3, 1, 2].map(|n| {
+        attested(Statement {
+            identity: identity(n),
+            ..p.statement()
+        })
+    })
+}
+
+#[test]
+fn only_authenticated_equal_cuts_from_the_complete_fixed_voter_set_are_eligible() {
+    let g = group(1);
+    let (tmp, mut host) = single(2, 2);
+    let path = tmp.path().join("db");
+    let tip = host.status(g).unwrap().progress;
+    let votes = certificate(&mut host);
+    let claim = votes[0].statement();
+    assert!(Proof::authenticated(identity(1), claim).is_err());
+    assert!(Proof::authenticated(identity(4), claim).is_err());
+    for invalid in [
+        Statement { index: 0, ..claim },
+        Statement { term: 0, ..claim },
+    ] {
+        assert!(Proof::authenticated(claim.identity, invalid).is_err());
+    }
+    let mut invalid = Vec::new();
+    for fake in [
+        Statement {
+            group: group(2),
+            ..claim
+        },
+        Statement {
+            group: Group {
+                group_incarnation: id(44),
+                ..g
+            },
+            ..claim
+        },
+        Statement { term: 2, ..claim },
+        Statement { index: 1, ..claim },
+        Statement {
+            digest: [0; 32],
+            ..claim
+        },
+        Statement {
+            state: [0; 32],
+            ..claim
+        },
+        Statement {
+            identity: Identity {
+                deployment: id(777),
+                ..identity(3)
+            },
+            ..claim
+        },
+        Statement {
+            identity: identity(2),
+            ..claim
+        },
+    ] {
+        invalid.push([attested(fake), votes[1], votes[2]]);
+    }
+    invalid.push([votes[0], votes[2], votes[2]]);
+    invalid.push(votes.map(|p| {
+        attested(Statement {
+            group: group(2),
+            ..p.statement()
+        })
+    }));
+    invalid.push(votes.map(|p| {
+        attested(Statement {
+            term: 5,
+            ..p.statement()
+        })
+    }));
+    for bad in invalid {
+        assert!(host.compact(g, &bad).is_err());
+        assert_eq!(host.floor(g).unwrap(), 0);
+    }
+    host.compact(g, &votes).unwrap();
+    assert!(matches!(host.compact(g, &votes), Err(Error::Unavailable)));
+    let changed = [
+        attested(Statement {
+            identity: Identity {
+                volume_incarnation: id(19),
+                ..identity(3)
+            },
+            ..claim
+        }),
+        votes[1],
+        votes[2],
+    ];
+    assert!(matches!(host.compact(g, &changed), Err(Error::Identity)));
+    assert!(matches!(host.prove(g), Err(Error::Unavailable)));
+    drop(host);
+    let restart = |proofs: &[Proof; 3]| {
+        Host::recover_compacted(
+            &path,
+            identity(1),
+            (g, tip),
+            proofs,
+            id(9),
+            Position::default(),
+        )
+    };
+    assert!(restart(&changed).is_err());
+    assert!(restart(&[votes[0]; 3]).is_err());
+    assert!(
+        Host::recover_compacted(
+            &path,
+            identity(4),
+            (g, tip),
+            &votes,
+            id(9),
+            Position::default()
+        )
+        .is_err()
+    );
+    assert!(
+        Host::recover_compacted(
+            &path,
+            identity(1),
+            (g, tip),
+            &votes,
+            id(9),
+            History::default()
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        Host::recover_compacted(
+            &path,
+            identity(1),
+            (g, tip),
+            &votes,
+            id(9),
+            Position {
+                altered: true,
+                ..Position::default()
+            }
+        ),
+        Err(Error::Application)
+    ));
+    assert!(
+        Host::recover_exact(&path, identity(1), &[(g, tip)], id(9), Position::default()).is_err()
+    );
+    let resumed = restart(&votes).unwrap();
+    assert_eq!(resumed.floor(g).unwrap(), 2);
+    assert_eq!(resumed.local().unwrap().index, 2);
+    assert_eq!(resumed.peers[&g].node.store().term(2).unwrap(), 1);
+}
+
+#[test]
+fn admission_is_relative_to_the_certified_cut_and_includes_uncommitted_entries() {
+    let g = group(1);
+    let mut multi = Net::new().hosts.remove(&1).unwrap();
+    assert!(matches!(multi.prove(g), Err(Error::Limit)));
+    // Even a snapshot-capable projection must never retire a second group.
+    let multi_root = tempdir().unwrap();
+    let mut projected = Host::create(
+        &multi_root.path().join("multi"),
+        identity(1),
+        &[g, group(2)],
+        id(99),
+        Position::default(),
+    )
+    .unwrap();
+    assert!(matches!(projected.prove(g), Err(Error::Limit)));
+    assert!(matches!(
+        History::default().snapshot(g, 1),
+        Err(Error::Application)
+    ));
+    let (_tmp, mut host) = single(1, 0);
+    assert!(matches!(host.prove(g), Err(Error::Unavailable)));
+    assert!(host.can_propose(group(2)).is_err());
+    let (tmp, mut host) = single(PROPOSAL_LIMIT, PROPOSAL_LIMIT);
+    assert!(!host.can_propose(g).unwrap());
+    let mut packet = Packet {
+        deployment: identity(1).deployment,
+        group: g,
+        message: Message {
+            from: 2,
+            to: 1,
+            term: 1,
+            index: MAX_SLOTS,
+            msg_type: MsgAppend,
+            ..Default::default()
+        },
+    };
+    packet.message.entries.push(entry(MAX_SLOTS + 1));
+    let receive = || Event::Receive {
+        from: 2,
+        packet: Box::new(packet.clone()),
+    };
+    assert!(matches!(host.drive(g, receive()), Err(Error::Limit)));
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.pending = Some(ReadId {
+        boot: id(42),
+        sequence: 1,
+        term: 1,
+    });
+    assert!(matches!(host.prove(g), Err(Error::Busy)));
+    host.peers.get_mut(&g).unwrap().pending = None;
+    host.peers.get_mut(&g).unwrap().applied -= 1;
+    assert!(matches!(host.prove(g), Err(Error::Unavailable)));
+    host.peers.get_mut(&g).unwrap().applied += 1;
+    host.machine.extra = MAX_SNAPSHOT_BYTES;
+    assert!(matches!(host.prove(g), Err(Error::Limit)));
+    host.machine.extra = 0;
+    let proofs = certificate(&mut host);
+    let peer = host.peers.get_mut(&g).unwrap();
+    let cut = PROPOSAL_LIMIT;
+    peer.persist(
+        &mut host.volume,
+        &[entry(cut + 1), entry(cut + 2)],
+        Some(&HardState {
+            term: 1,
+            vote: 1,
+            commit: cut + 1,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    peer.apply(&mut host.machine, &entry(cut + 1)).unwrap();
+    let last = peer.progress;
+    host.compact(g, &proofs).unwrap();
+    assert!(host.can_propose(g).unwrap());
+    assert_eq!(host.floor(g).unwrap(), cut);
+    assert_eq!(host.status(g).unwrap().progress, last);
+    let peer = &host.peers[&g];
+    peer.check(&receive()).unwrap();
+    assert_eq!(peer.node.store().term(cut).unwrap(), 1);
+    assert_eq!(peer.node.store().last_index().unwrap(), cut + 2);
+    let path = tmp.path().join("db");
+    drop(host);
+    let resumed = Host::recover_compacted(
+        &path,
+        identity(1),
+        (g, last),
+        &proofs,
+        id(17),
+        Position::default(),
+    )
+    .unwrap();
+    assert_eq!(resumed.local().unwrap().index, cut + 1);
+    assert_eq!(resumed.status(g).unwrap().progress, last);
+    assert_eq!(
+        resumed.peers[&g].node.store().last_index().unwrap(),
+        cut + 2
+    );
+}
+
+#[test]
+fn interrupted_roll_keeps_host_frozen_until_exact_reconciliation() {
+    let g = group(1);
+    let (tmp, mut host) = single(1, 1);
+    let path = tmp.path().join("db");
+    let first = certificate(&mut host);
+    let p = host.status(g).unwrap().progress;
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| host.compact_with(
+            g,
+            &first,
+            &mut |phase| assert_ne!(phase, RollPhase::PointerStaged)
+        )))
+        .is_err()
+    );
+    assert!(matches!(host.can_propose(g), Err(Error::Isolated)));
+    drop(host);
+    let mut host = Host::reconcile(
+        &path,
+        identity(1),
+        (g, p),
+        None,
+        &first,
+        id(12),
+        Position::default(),
+    )
+    .unwrap();
+    assert_eq!(host.floor(g).unwrap(), 0);
+    assert_eq!(certificate(&mut host), first);
+    host.compact(g, &first).unwrap();
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.persist(
+        &mut host.volume,
+        &[entry(2)],
+        Some(&HardState {
+            term: 1,
+            vote: 1,
+            commit: 2,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    peer.apply(&mut host.machine, &entry(2)).unwrap();
+    let p = peer.progress;
+    let second = certificate(&mut host);
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| host.compact_with(
+            g,
+            &second,
+            &mut |phase| assert_ne!(phase, RollPhase::PointerDurable)
+        )))
+        .is_err()
+    );
+    drop(host);
+    let host = Host::reconcile(
+        &path,
+        identity(1),
+        (g, p),
+        Some(&first),
+        &second,
+        id(13),
+        Position::default(),
+    )
+    .unwrap();
+    assert_eq!(host.floor(g).unwrap(), 2);
+    assert_eq!(host.local().unwrap().index, 2);
+}
+
+fn local_cut(index: u64) -> Anchor {
+    Anchor {
+        index,
+        term: 1,
+        digest: [0; 32],
+        state: [0; 32],
+        voters: [1, 2, 3].map(|n| identity(n).volume_incarnation),
+    }
+}
+
+#[test]
+fn a_stale_memory_cut_or_an_inconsistent_tip_never_installs() {
+    let g = group(1);
+    for index in [0, 2] {
+        let p = Progress {
+            term: 1,
+            last_index: 1,
+            last_term: 1,
+            ..Progress::default()
+        };
+        assert!(
+            Peer::replay(
+                identity(1),
+                g,
+                id(3),
+                &mut Position::default(),
+                p,
+                Some(local_cut(index)),
+                &mut |_| Ok(Some(entry(1)))
+            )
+            .is_err()
+        );
+    }
+    let (_tmp, mut host) = single(3, 3);
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.roll(local_cut(2)).unwrap();
+    assert!(peer.roll(local_cut(1)).is_err());
+    assert!(peer.roll(local_cut(2)).is_err());
+    peer.progress.commit = 4;
+    assert!(peer.roll(local_cut(3)).is_err());
+}
+
+#[test]
+fn compact_failure_isolation_and_monotone_restart_proofs() {
+    let g = group(1);
+    let (tmp, mut host) = single(1, 1);
+    let path = tmp.path().join("db");
+    assert!(host.floor(group(9)).is_err());
+    assert!(host.prove(group(9)).is_err());
+    let p = host.status(g).unwrap().progress;
+    let votes = certificate(&mut host);
+    assert!(host.compact(group(9), &votes).is_err());
+    drop(host);
+    let mut legacy = Host::recover(&path, identity(1), &[g], id(6), History::default()).unwrap();
+    assert!(matches!(legacy.prove(g), Err(Error::Application)));
+    drop(legacy);
+    let mut host = Host::recover(&path, identity(1), &[g], id(7), Position::default()).unwrap();
+    assert_eq!(certificate(&mut host), votes);
+    // A divergent volatile cache after the durable switch cannot be used.
+    Peer::install(host.peers[&g].node.store(), local_cut(2)).unwrap();
+    assert!(host.compact(g, &votes).is_err());
+    assert!(matches!(host.floor(g), Err(Error::Isolated)));
+    drop(host);
+    let bad = [votes[0]; 3];
+    let mut other = votes;
+    other[0] = attested(Statement {
+        identity: Identity {
+            volume_incarnation: id(400),
+            ..identity(3)
+        },
+        ..votes[0].statement()
+    });
+    for (old, new) in [(None, &bad), (Some(&bad), &votes), (Some(&other), &votes)] {
+        assert!(
+            Host::reconcile(
+                &path,
+                identity(1),
+                (g, p),
+                old,
+                new,
+                id(8),
+                Position::default()
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        Host::recover_compacted(
+            &path,
+            identity(1),
+            (g, p),
+            &votes,
+            id(9),
+            Position {
+                fail_snapshot: true,
+                ..Position::default()
+            }
+        )
+        .is_err()
+    );
+    let resumed = Host::recover_compacted(
+        &path,
+        identity(1),
+        (g, p),
+        &votes,
+        id(10),
+        Position::default(),
+    )
+    .unwrap();
+    assert_eq!(resumed.local().unwrap().index, 1);
+    let (tmp, mut host) = single(1, 1);
+    let votes = certificate(&mut host);
+    fs::remove_file(tmp.path().join("db/checkpoint")).unwrap();
+    assert!(host.compact(g, &votes).is_err());
+    assert!(matches!(host.floor(g), Err(Error::Isolated)));
+}
+
+#[test]
+fn rebuild_lost_candidate_only_from_exact_known_votes_and_a_verified_prefix() {
+    let g = group(1);
+    let (tmp, mut host) = single(2, 2);
+    let original = certificate(&mut host);
+    let path = tmp.path().join("db");
+    let p = host.status(g).unwrap().progress;
+    drop(host);
+    let open =
+        || Host::recover_exact(&path, identity(1), &[(g, p)], id(7), Position::default()).unwrap();
+    let mut host = open();
+    assert!(
+        host.rebuild_candidate(group(2), &original, Position::default())
+            .is_err()
+    );
+    assert!(
+        host.rebuild_candidate(g, &[original[0]; 3], Position::default())
+            .is_err()
+    );
+    let future = original.map(|p| {
+        attested(Statement {
+            index: 3,
+            ..p.statement()
+        })
+    });
+    assert!(matches!(
+        host.rebuild_candidate(g, &future, Position::default()),
+        Err(Error::Unavailable)
+    ));
+    let wrong = original.map(|p| {
+        attested(Statement {
+            digest: [0; 32],
+            ..p.statement()
+        })
+    });
+    assert!(
+        host.rebuild_candidate(g, &wrong, Position::default())
+            .is_err()
+    );
+    assert!(matches!(host.local(), Err(Error::Isolated)));
+    drop(host);
+    let mut host = open();
+    assert!(
+        host.rebuild_candidate(
+            g,
+            &original,
+            Position {
+                altered: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(matches!(host.local(), Err(Error::Isolated)));
+    drop(host);
+    let mut host = open();
+    host.rebuild_candidate(g, &original, Position::default())
+        .unwrap();
+    host.compact(g, &original).unwrap();
+    assert!(matches!(
+        host.rebuild_candidate(g, &original, Position::default()),
+        Err(Error::Unavailable)
+    ));
+    let mut changed = original;
+    changed[0] = attested(Statement {
+        identity: Identity {
+            volume_incarnation: id(9999),
+            ..identity(3)
+        },
+        ..original[0].statement()
+    });
+    assert!(matches!(
+        host.rebuild_candidate(g, &changed, Position::default()),
+        Err(Error::Identity)
+    ));
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.persist(
+        &mut host.volume,
+        &[entry(3)],
+        Some(&HardState {
+            term: 1,
+            vote: 1,
+            commit: 3,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    peer.apply(&mut host.machine, &entry(3)).unwrap();
+    let next = certificate(&mut host);
+    host.peers
+        .get_mut(&g)
+        .unwrap()
+        .persist(&mut host.volume, &[entry(4)], None)
+        .unwrap();
+    let p = host.status(g).unwrap().progress;
+    drop(host);
+    let mut host = Host::recover_compacted(
+        &path,
+        identity(1),
+        (g, p),
+        &original,
+        id(8),
+        Position::default(),
+    )
+    .unwrap();
+    assert!(
+        host.rebuild_candidate(
+            g,
+            &next,
+            Position {
+                altered: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    drop(host);
+    let mut host = Host::recover_compacted(
+        &path,
+        identity(1),
+        (g, p),
+        &original,
+        id(9),
+        Position::default(),
+    )
+    .unwrap();
+    host.rebuild_candidate(g, &next, Position::default())
+        .unwrap();
+    assert_eq!(host.local().unwrap().index, 3);
+    host.compact(g, &next).unwrap();
+    assert_eq!(host.status(g).unwrap().progress, p);
+    assert_eq!(host.local().unwrap().index, 3);
+}
+
+#[test]
+fn reconstruction_rejects_a_missing_or_unreadable_entry_and_application_errors() {
+    let rebuild = crate::rolling::rebuild;
+    for record in [Err(ahadb_checkpoint::Error::Mismatch), Ok(None)] {
+        let mut next = Some(record);
+        assert!(
+            rebuild(
+                &mut Position::default(),
+                group(1),
+                0,
+                local_cut(1),
+                &mut |_| next.take().unwrap()
+            )
+            .is_err()
+        );
+    }
+    let fetch = &mut |i| Ok(Some(entry(i)));
+    let mut refused = History {
+        refuse: true,
+        ..History::default()
+    };
+    assert!(rebuild(&mut refused, group(1), 0, local_cut(1), fetch).is_err());
+    let mut refused = Position {
+        fail_snapshot: true,
+        ..Position::default()
+    };
+    assert!(rebuild(&mut refused, group(1), 0, local_cut(1), fetch).is_err());
+}
+
+#[test]
+fn no_cut_can_exhaust_absolute_index_space() {
+    let (_tmp, mut host) = single(1, 1);
+    let proof = host.prove(group(1)).unwrap();
+    let claim = proof.statement();
+    assert!(
+        Proof::authenticated(
+            identity(1),
+            Statement {
+                index: u64::MAX - MAX_SLOTS,
+                ..claim
+            }
+        )
+        .is_err()
+    );
+    let peer = host.peers.get_mut(&group(1)).unwrap();
+    peer.applied = u64::MAX - MAX_SLOTS;
+    peer.progress.commit = peer.applied;
+    peer.progress.last_index = peer.applied;
+    peer.floor = peer.applied - 1;
+    host.machine.index = peer.applied;
+    assert!(matches!(host.prove(group(1)), Err(Error::Invalid)));
 }

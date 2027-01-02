@@ -1,0 +1,17 @@
+[package]
+name = "ahadb-rolling-recovery"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-consensus = { path = "../../crates/cloud/consensus" }
+sha2 = "=0.11.3"
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"

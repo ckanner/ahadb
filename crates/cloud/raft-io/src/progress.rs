@@ -1,6 +1,6 @@
 //! Format v1. The log digest includes every field of a recognized Entry.
 //! Explicit byte lengths keep the digest independent of protobuf wire order.
-use crate::{Entry, Error, Group, HardState, Identity, Result};
+use crate::{Entry, Error, Group, HardState, Id, Identity, Result};
 use protobuf::Message;
 use sha2::{Digest, Sha256};
 
@@ -9,6 +9,56 @@ use sha2::{Digest, Sha256};
 pub const MAX_ENTRY_BYTES: usize = 1_152 * 1024;
 pub const MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_BATCH_ENTRIES: usize = 4096;
+
+/// The exact log prefix and application image covered by a checkpoint.
+/// Term here is the term of the last included entry, not the current term.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Anchor {
+    pub index: u64,
+    pub term: u64,
+    pub digest: [u8; 32],
+    pub state: [u8; 32],
+    /// Volume incarnation for fixed voter 1, 2 and 3 in that order.
+    pub voters: [Id; 3],
+}
+
+impl Anchor {
+    pub const SIZE: usize = 128;
+
+    pub fn encode(self) -> [u8; Self::SIZE] {
+        let mut bytes = [0; Self::SIZE];
+        bytes[..8].copy_from_slice(&self.index.to_be_bytes());
+        bytes[8..16].copy_from_slice(&self.term.to_be_bytes());
+        bytes[16..48].copy_from_slice(&self.digest);
+        bytes[48..80].copy_from_slice(&self.state);
+        for (volume, out) in self
+            .voters
+            .into_iter()
+            .zip(bytes[80..].as_chunks_mut::<16>().0)
+        {
+            out.copy_from_slice(&volume.get().to_be_bytes());
+        }
+        bytes
+    }
+
+    pub(super) fn prefix(self, tip: Progress) -> Result<Progress> {
+        if self.index == 0
+            || self.index > tip.commit
+            || tip.commit > tip.last_index
+            || tip.last_index == u64::MAX
+            || self.term == 0
+            || self.term > tip.term
+        {
+            return Err(Error::Mismatch);
+        }
+        Ok(Progress {
+            last_index: self.index,
+            last_term: self.term,
+            digest: self.digest,
+            ..tip
+        })
+    }
+}
 
 /// Per-group, externally retained exact restart expectation. Only the prefix
 /// through commit has a local commit record. Even that says nothing about
