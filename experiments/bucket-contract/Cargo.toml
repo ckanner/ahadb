@@ -1,0 +1,18 @@
+[package]
+name = "ahadb-bucket-contract"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-archive = { path = "../../crates/cloud/archive" }
+ahadb-buckets = { path = "../../crates/cloud/buckets" }
+ahadb-retention = { path = "../../crates/cloud/retention" }
+hmac = "=0.13.0"
+sha2 = "=0.11.3"
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }

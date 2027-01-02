@@ -54,6 +54,7 @@ jobs:
               peer-network 1
           - lane: archive
             suites: |
+              bucket-contract 4
               branch-restore 1
               archive-recovery 1
     env:
@@ -123,6 +124,17 @@ jobs:
           fi
           if [[ "$PROBE" == branch-restore ]]; then
             test "$(grep -Fxc 'BRANCH reclaimed=6 independent=1 restore=1 sandbox=1' "$report")" = 1
+          fi
+          if [[ "$PROBE" == bucket-contract ]]; then
+            for provider in Aws Tos; do
+              for record in "RACE provider=$provider overlap=2 created=1 replaced=0" \
+                            "FAULTS provider=$provider actions=9 retries=0 grants=revoked" \
+                            "ACK provider=$provider unresolved=2 conflicts=1 exact_retry=verified" \
+                            "BACKUP provider=$provider primary=offline objects=5 cut=1 exact_original=verified"; do
+                test "$(grep -Fxc "BUCKET_$record" "$report")" = 1
+              done
+            done
+            test "$(grep -c '^BUCKET_' "$report")" = 8
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1
