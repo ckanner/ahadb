@@ -6,6 +6,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync,
 import { pathToFileURL } from 'node:url';
 import { runArrivals } from './schedule.mjs';
 import { until } from './arrival_clock.mjs';
+import { overloadJournal } from './overload_journal.mjs';
 
 const [phase, configPath, directory] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(configPath));
@@ -62,6 +63,15 @@ function read(description) {
   return raw;
 }
 
+// Preserve synchronous preparation and the original non-overload measurements.
+// During overload an HTTP request barrier covers all prior offer/start rows.
+const journal = phase === 'overload' ? overloadJournal(directory, workload.plan.bounds) : null;
+function record(file, fields, key, raw) {
+  if (journal) return journal.append(file, fields, key, raw);
+  if (key) fields[key] = save(raw);
+  append(file, fields);
+}
+
 function observedFetch(scope) {
   return (url, options) => {
     const task = capture(url, options);
@@ -74,21 +84,27 @@ function observedFetch(scope) {
     if (!current || ++current.posts !== 1) throw new Error('duplicate original POST');
     issued++;
     const headers = new Headers(options.headers);
-    append('sdk.jsonl', { event: 'http_request', id: current.id, scope,
+    record('sdk.jsonl', { event: 'http_request', id: current.id, scope,
       method: options.method, url: String(url), redirect: options.redirect,
-      admission: headers.get('x-scap-admission'), request: save(Buffer.from(options.body)),
-      token_sha256: sha(config.tokens[workload.plan.scopes[scope].tenant]) });
+      admission: headers.get('x-scap-admission'),
+      token_sha256: sha(config.tokens[workload.plan.scopes[scope].tenant]) },
+      'request', Buffer.from(options.body));
+    if (journal) await journal.flush();
+    let response, raw;
+    const dispatched_ns = now().toString();
     try {
-      const response = await globalThis.fetch(url, options);
-      const raw = Buffer.from(await response.arrayBuffer());
-      append('sdk.jsonl', { event: 'http_response', id: current.id, scope,
-        status: response.status, complete: true, content_type: response.headers.get('content-type'),
-        response: save(raw) });
-      return new Response(raw, { status: response.status, headers: response.headers });
+      response = await globalThis.fetch(url, options);
+      raw = Buffer.from(await response.arrayBuffer());
     } catch (error) {
-      append('sdk.jsonl', { event: 'http_error', id: current.id, scope, error_name: error.name });
+      record('sdk.jsonl', { event: 'http_error', id: current.id, scope, dispatched_ns, error_name: error.name });
+      if (journal) await journal.flush();
       throw error;
     }
+    record('sdk.jsonl', { event: 'http_response', id: current.id, scope, dispatched_ns,
+      status: response.status, complete: true, content_type: response.headers.get('content-type') },
+      'response', raw);
+    if (journal) await journal.flush();
+    return new Response(raw, { status: response.status, headers: response.headers });
   }
 }
 
@@ -125,9 +141,9 @@ function original(identifier) {
 
 async function invoke(call, scheduled) {
   return context.run({ id: call.id, posts: 0 }, async () => {
-    append('sdk.jsonl', { event: 'call_started', id: call.id, scope: call.scope, scheduled_ns: scheduled.toString() });
+    record('sdk.jsonl', { event: 'call_started', id: call.id, scope: call.scope, scheduled_ns: scheduled.toString() });
     const client = clients[call.scope];
-    let value, failure;
+    let value, failure, ack;
     try {
       switch (call.operation) {
         case 'create': value = await client.create({ nonce: call.nonce }); break;
@@ -139,48 +155,50 @@ async function invoke(call, scheduled) {
         case 'cancel': value = await client.cancel(original(call.original)); break;
         default: throw new Error('unplanned operation');
       }
-      if (value?.state === 'committed') {
-        append('acks.jsonl', { event: 'committed', id: call.id, original: call.original ?? call.id,
-          receipt: value.receipt, result: save(Buffer.from(value.rawResult)) });
-      }
+      if (value?.state === 'committed') ack = value;
     } catch (error) {
       failure = { name: error.name, code: error.code ?? null, outcome: error.outcome ?? null };
       if (error.receipt) failure.receipt = error.receipt;
-      if (error.receipt && error.rawResult !== undefined)
-        append('acks.jsonl', { event: 'committed', id: call.id, original: call.original ?? call.id,
-          receipt: error.receipt, result: save(Buffer.from(error.rawResult)) });
+      if (error.receipt && error.rawResult !== undefined) ack = error;
     }
-    append('sdk.jsonl', { event: 'call_finished', id: call.id, scope: call.scope,
+    if (ack) {
+      record('acks.jsonl', { event: 'committed', id: call.id, original: call.original ?? call.id,
+        receipt: ack.receipt }, 'result', Buffer.from(ack.rawResult));
+      if (journal) await journal.flush();
+    }
+    record('sdk.jsonl', { event: 'call_finished', id: call.id, scope: call.scope,
       ok: failure === undefined, error: failure ?? null, state: value?.state ?? null,
       posts: context.getStore().posts });
+    if (journal) await journal.flush();
     if (failure && phase !== 'overload') failures++;
   });
 }
 
 const started = now();
-append('sdk.jsonl', { event: 'phase_started', calls: selected.map((call) => call.id),
+record('sdk.jsonl', { event: 'phase_started', calls: selected.map((call) => call.id),
   origin_ns: started.toString(), pid: process.pid });
 if (phase === 'overload') {
   await runArrivals(selected, started, workload.plan, {
     until,
     offered(call, scheduled, active) {
-      append('sdk.jsonl', { event: 'call_offered', id: call.id, scope: call.scope,
+      record('sdk.jsonl', { event: 'call_offered', id: call.id, scope: call.scope,
         scheduled_ns: scheduled.toString(), active });
     },
     rejected(call) {
-      append('sdk.jsonl', { event: 'generator_rejected', id: call.id, scope: call.scope,
+      record('sdk.jsonl', { event: 'generator_rejected', id: call.id, scope: call.scope,
         reason: 'client_inflight_limit', posts: 0 });
       failures++;
     },
     invoke,
     arrivalsFinished(active) {
-      append('sdk.jsonl', { event: 'arrivals_finished', planned: selected.length, active });
+      record('sdk.jsonl', { event: 'arrivals_finished', planned: selected.length, active });
     },
   });
 } else {
   for (const call of selected) await invoke(call, now());
 }
 await Promise.allSettled([...pendingHttp]);
+if (journal) await journal.flush();
 append('sdk.jsonl', { event: 'phase_finished', calls: selected.length, posts: issued, failures, pid: process.pid });
 console.log(JSON.stringify({ phase, calls: selected.length, posts: issued, failures }));
 if (failures) process.exitCode = 1;
