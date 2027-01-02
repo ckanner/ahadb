@@ -2,13 +2,13 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-01 UTC，T20 本地日志与见证送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-01 UTC，T21 三副本驱动送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
 | [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 的 f949e1c 工具 81 项通过，425/425 语句、196/196 分支。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
 | [M1](https://github.com/ckanner/ahadb/issues/3) | 隔离验证中 | [旧 Raft 差分](raft-replay.md)、[快照实验](snapshot-probe.md)、[协议反例](protocol-models.md)。[本地合成业务](../../experiments/mesh-acceptance/README.md)、[Turso](../../experiments/turso-boundary/README.md)、[Raft Engine](../../experiments/raft-durability/README.md)、[RocksDB](../../experiments/rocks-durability/README.md) 和 [SlateDB](../../experiments/slate-readiness/README.md) 已分开验证 | T10–T14 逐项验收，旧原型和内核单测不能证明新协议可用 |
-| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [多组日志及见证](quorum.md)已完成本机验证。三副本提交链尚无端到端证据 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
+| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [多组日志、见证及三副本驱动](quorum.md)已有本机证据。业务提交链另验 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
 | [M3](https://github.com/ckanner/ahadb/issues/5) | NOT_RUN | 已有服务只支持对象协议 A | 新运行时多主机、多租户、并行事务与 SDK 验收 |
 | [M4](https://github.com/ckanner/ahadb/issues/6) | NOT_RUN | 已有对象合同作为负对照 | 连续归档、断桶换主、配额耗尽、恢复与回切 |
 | [M5](https://github.com/ckanner/ahadb/issues/7) | NOT_RUN | Kubernetes 拓扑已设计 | 本地集群、EKS/S3、VKE/TOS 分别核验 |
@@ -67,6 +67,10 @@
 TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定 TiKV 975ce718。日志卷 18、见证 14 项通过。5 个生产文件的单元行 605、函数 75、区域 738、分支 158，逐文件各项分子和分母相等。两个[进程实验](../../.github/workflows/cloud-execution.yml)独立运行，覆盖锁冲突、完整有效尾截断、持久化和见证进度不符。首轮暴露尾随路径符号链接与若干错误路径未覆盖，规范化末尾后用真实目录、句柄和故障重验。
 
 实云部署和云端操作保留单独授权。Mesh 仅使用合成数据测试迁移、对账及回切，生产切换另行确认。以上边界不改变各阶段最终验收条件。
+
+## T21 三副本驱动
+
+[驱动](../../crates/cloud/consensus/README.md)首次支持三名固定投票成员、同卷多个组、持久后发包、重启回放和安全读屏障。11 项单测，3 个生产源文件的行、函数、区域、分支分别为 376、27、395、106，逐文件全覆盖。独立[回环实验](../../experiments/consensus-network/README.md)用三个进程验证六阶段顺序。首次 macOS 复现已连接套接字继承非阻塞标志，现显式设置阻塞及时限。原先试图通过高任期投票触发存储故障会遇到租期内拒票，故障测试改用实际带条目的复制来触发见证失败。公网传输、三可用区和 SQL 提交未由此项验收。
 
 ## 更新方式
 

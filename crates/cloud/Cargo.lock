@@ -57,6 +57,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-consensus"
+version = "0.1.0"
+dependencies = [
+ "ahadb-checkpoint",
+ "protobuf",
+ "raft",
+ "slog",
+ "tempfile",
+ "thiserror 2.0.30",
+]
+
+[[package]]
 name = "ahadb-decision"
 version = "0.1.0"
 dependencies = [

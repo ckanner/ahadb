@@ -2,7 +2,7 @@
 
 本目录是独立开发工具，不改变 S3 权威协议、生产 Rust、容量或依赖锁。**工具控制逻辑、真实 shell 边界与固定 Node/npm 私有安装已测试；完整 Docker 构建、完整 bootstrap prepare 与本入口的全项目验收仍为 NOT_RUN。** 合入本目录不是其它数据库 PR 已通过验收的证明。
 
-四个单引擎原生比较、[同负载日志对照](../../experiments/log-comparison/README.md)和[执行器成本、恢复与日志持久化实验](../../.github/workflows/cloud-execution.yml)使用 Rust 1.101.0，分别有自己的 Cargo.lock。它们的清单与锁仍参与 READY 前后及离线重用时的摘要校验，路径由 `independent_probes` 明示。两个 Raft Engine Git 来源同名同版本，`cargo vendor --versioned-dirs` 无法把二者放在同一个目录，因而不纳入对象协议 A 的离线编译范围。请使用[独立 CI](../../.github/workflows/cloud-native.yml)，分别执行 `cargo +1.101.0 fetch --locked` 再 `test --frozen`。Node 对照也单独使用 npm 锁。READY 不证明这些项目已编译或可离线运行。
+四个单引擎原生比较、[同负载日志对照](../../experiments/log-comparison/README.md)和[执行器成本、恢复、持久化及三副本实验](../../.github/workflows/cloud-execution.yml)使用 Rust 1.101.0，分别有自己的 Cargo.lock。它们的清单与锁仍参与 READY 前后及离线重用时的摘要校验，路径由 `independent_probes` 明示。两个 Raft Engine Git 来源同名同版本，`cargo vendor --versioned-dirs` 无法把二者放在同一个目录，因而不纳入对象协议 A 的离线编译范围。请使用[独立 CI](../../.github/workflows/cloud-native.yml)，分别执行 `cargo +1.101.0 fetch --locked` 再 `test --frozen`。Node 对照也单独使用 npm 锁。READY 不证明这些项目已编译或可离线运行。
 
 ## 两份生产依赖
 
