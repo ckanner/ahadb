@@ -91,7 +91,10 @@ class ScopeTests(unittest.TestCase):
         doc = b"docs/ahadb-v1/decision.md"
         case = b"experiments/mesh-pg-reference/schema.sql"
         old = b"crates/ahadb-sql/src/lib.rs"
-        for valid in (cloud, b"crates/cloud/coverage-policy.json", b"crates/cloud/raft-io/src/tests.rs"):
+        for valid in (cloud, b"crates/cloud/coverage-policy.json", b"crates/cloud/raft-io/src/tests.rs",
+                      b"crates/cloud/checkpoint/README.md",b"experiments/raft-io-restart/tests/restart.rs",
+                      b"experiments/consensus-network/tests/support/router.rs",b"experiments/owner-cost/Cargo.lock",
+                      b"experiments/gateway-network/README.md", b"dev/environment/README.md", *ci_scope.ISOLATED):
             self.assertEqual(run(doc,valid), ci_scope.Runs(True,False,False))
         for native in (case, b"crates/cloud/Cargo.lock", b"crates/cloud/owner/Cargo.toml",
                        b"crates/cloud/rust-toolchain.toml", b"experiments/turso-boundary/tests/observe/mod.rs",
@@ -102,11 +105,55 @@ class ScopeTests(unittest.TestCase):
         for unsafe in (old, b"Cargo.lock", b"AGENTS.md", b"contracts/coverage-policy.json",
                        b"crates/cloud/build.rs", b"crates/cloud/.cargo/config.toml",
                        b"crates/cloud/a/src/../../x.rs", b"experiments/mesh-acceptance/vendor/arbitrary.mjs",
-                       b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",
+                       b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",b"experiments/owner-cost/src/lib.rs",
+                       b"experiments/unknown/tests/example.rs",b"experiments/gateway-network/build.rs",
+                       b".github/workflows/change-scope.yml",b"dev/environment/validate.sh", b"dev/environment/README.md.py",
                        b".github/workflows/cloud-native.yml", b"crates/cloud2/x/src/y.rs",
                        b"crates/cloud/decision/src/x.rs\nREADME.md", b"crates/cloud/n/src/\xff.rs"):
             self.assertEqual(run(cloud,case,unsafe),ci_scope.FULL)
             self.assertEqual(run(unsafe,doc,case),ci_scope.FULL)
+
+    def test_cloud_registration_is_a_byte_exact_insertion(self):
+        anchor = ci_scope.ANCHOR
+        one = b'    "experiments/raft-io-restart/tests",\n'
+        two = b'    "experiments/checkpoint-restart/tests",\n'
+        old = b'{\n  "required_percent": 100,\n  "research_harness_roots": [\n' + anchor + b'  ]\n}\n'
+        new = old.replace(anchor, one + two + anchor)
+        raw = b":100644 100644 " + b"a" * 40 + b" " + b"b" * 40 + b" M\0contracts/coverage-policy.json\0"
+
+        def delta(before, after, rc=0):
+            ok = lambda content: subprocess.CompletedProcess([], 0, content)
+            with patch.object(ci_scope.subprocess, "run", side_effect=[ok(raw),ok(before),
+                              subprocess.CompletedProcess([],rc,after)]):
+                return ci_scope.select("a"*40)
+
+        self.assertEqual(delta(old,new),ci_scope.Runs(True,False,False))
+        self.assertEqual(delta(old,new,1),ci_scope.FULL)
+        for bad in (old, new + b" ",new.replace(b"100",b"99"),new.replace(two,one),
+                    new.replace(two,b'    "crates/cloud/decision",\n'),
+                    new.replace(anchor,anchor*2),new.replace(one,one.rstrip()),b""):
+            self.assertEqual(delta(old,bad),ci_scope.FULL)
+        self.assertEqual(delta(new,new.replace(anchor,one+anchor)),ci_scope.FULL)
+        self.assertEqual(delta(new,old),ci_scope.FULL)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git",*args],cwd=root,text=True).strip()
+            git("init","-q")
+            folder=root/"contracts"
+            folder.mkdir()
+            previous=Path.cwd()
+            try:
+                os.chdir(tmp)
+                for data in (old,new):
+                    (folder/"coverage-policy.json").write_bytes(data)
+                    git("add","contracts")
+                    git("-c","user.name=test","-c","user.email=tests@example.invalid","commit",
+                        "--no-gpg-sign","-qm","fixture")
+                self.assertEqual(ci_scope.select(git("rev-parse","HEAD~1")),ci_scope.Runs(True,False,False))
+            finally:
+                os.chdir(previous)
 
     def test_github_jobs_select_the_intended_partition_and_fail_closed(self):
         workflows = Path(__file__).resolve().parents[2] / ".github/workflows"

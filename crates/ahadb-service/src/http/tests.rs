@@ -1,3 +1,4 @@
+use super::intake_tests::wait_free;
 use super::*;
 use crate::auth::Credential;
 use crate::scheduler::{Factory, Limits, Worker};
@@ -12,6 +13,14 @@ use tower::ServiceExt;
 struct Echo;
 impl Worker for Echo {
     fn execute(&mut self, _: &Principal, call: Call, _: Instant) -> Result<Value, Failure> {
+        if matches!(
+            call.action,
+            crate::wire::Action::Status {
+                expected_worker_instance: Some(Decimal(101)),
+            }
+        ) {
+            return Err(Failure::new("TARGET_MISMATCH"));
+        }
         match call.scope.database.0 {
             8 => Err(Failure::new("DENIED")),
             9 => panic!("unit worker response loss"),
@@ -156,6 +165,9 @@ fn diagnostics_are_opt_in_after_authentication_and_do_not_change_error_envelopes
             assert_eq!(response.status(), StatusCode::OK);
             assert!(!response.headers().contains_key(rejection::HEADER));
             drop(response);
+            // HTTP can wake up before the sender releases the worker's
+            // independent job lease. The next test is about malformed JSON.
+            wait_free(&state.intake, 1).await;
             let mut invalid = request("query", 3);
             *invalid.body_mut() = Body::from("invalid JSON");
             let response = app.clone().oneshot(invalid).await.unwrap();
@@ -217,6 +229,7 @@ fn authentication_precedes_intake_and_headers_are_unambiguous() {
                 ["served"],
             "control"
         );
+        wait_free(&state.control_intake, 1).await;
         drop(permit);
         for mode in 0..5 {
             let mut req = request("query", 3);
@@ -640,7 +653,7 @@ fn parsing_cannot_extend_an_expired_upload_budget_into_recovery() {
 #[test]
 fn maintenance_requests_cannot_claim_the_wrong_intake_class() {
     let state = state();
-    let app = router(state).unwrap();
+    let app = router(state.clone()).unwrap();
     runtime().block_on(async {
         for (operation, fields, class) in [
             (
@@ -676,6 +689,12 @@ fn maintenance_requests_cannot_claim_the_wrong_intake_class() {
                 if supplied == class {
                     assert_eq!(response.status(), StatusCode::OK);
                     assert_eq!(decoded(response).await["value"]["served"], class);
+                    let intake = match class {
+                        "control" => &state.control_intake,
+                        "recovery" => &state.recovery_intake,
+                        _ => panic!("unclassified maintenance operation"),
+                    };
+                    wait_free(intake, 1).await;
                 } else {
                     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
                     assert_eq!(decoded(response).await["error"]["code"], "INVALID");
