@@ -260,6 +260,7 @@ fn publish_directory(dir: &Path) -> Result<()> {
 /// might touch disk require mutable access. A failed write or read freezes
 /// every slot, including when a storage panic unwinds through the caller.
 pub struct Volume<F: FileSystem = DefaultFileSystem> {
+    dir: std::path::PathBuf,
     identity: Identity,
     slots: BTreeMap<Group, Slot>,
     engine: Engine<F>,
@@ -271,6 +272,30 @@ impl Volume {
     /// is an error. A failed installation must be reconciled externally.
     pub fn create(dir: &Path, identity: Identity, groups: &[Group]) -> Result<Self> {
         Self::initialize(dir, identity, groups, DefaultFileSystem)
+    }
+
+    /// Fresh, empty suffix for an externally certified replacement. The
+    /// owning checkpoint protocol checks the old state and publishes this
+    /// generation only after verifying its full application image.
+    pub fn create_compacted(
+        dir: &Path,
+        identity: Identity,
+        group: Group,
+        progress: Progress,
+        anchor: Anchor,
+    ) -> Result<Self> {
+        let slot = Slot {
+            number: 1,
+            progress,
+            anchor: Some(anchor),
+        };
+        slot.verify(anchor.prefix(progress)?)?;
+        Self::install(
+            dir,
+            identity,
+            BTreeMap::from([(group, slot)]),
+            DefaultFileSystem,
+        )
     }
 
     /// Re-open only the exact trusted state. A longer log after an ambiguous
@@ -301,28 +326,43 @@ impl Volume {
         let cfg = config(dir)?;
         preflight(dir)?;
         let engine = Engine::open(cfg)?;
-        if engine.raft_groups().len() != slots.len() {
-            return Err(Error::Mismatch);
-        }
         let volume = Self {
+            dir: dir.to_path_buf(),
             identity,
             slots,
             engine,
             quarantined: false,
         };
-        for (&group, &slot) in &volume.slots {
+        volume.verify_contents()?;
+        Ok(volume)
+    }
+
+    fn verify_contents(&self) -> Result<()> {
+        if self.engine.raft_groups().len() != self.slots.len() {
+            return Err(Error::Mismatch);
+        }
+        for (&group, &slot) in &self.slots {
             let progress = slot.progress;
             let tip = progress.last_index;
-            volume.verify_header(group, slot)?;
+            self.verify_header(group, slot)?;
             let retained = tip > slot.floor();
-            if volume.engine.first_index(slot.number) != retained.then(|| slot.floor() + 1)
-                || volume.engine.last_index(slot.number) != retained.then_some(tip)
+            if self.engine.first_index(slot.number) != retained.then(|| slot.floor() + 1)
+                || self.engine.last_index(slot.number) != retained.then_some(tip)
             {
                 return Err(Error::Mismatch);
             }
-            volume.inspect(slot, tip, &[])?;
+            self.inspect(slot, tip, &[])?;
         }
-        Ok(volume)
+        Ok(())
+    }
+
+    /// Recheck the active generation before serving or confirming a
+    /// certified image. A missing file behind a still-open FD must fail.
+    pub fn verify_live(&mut self) -> Result<()> {
+        if self.quarantined {
+            return Err(Error::Quarantined);
+        }
+        self.on_disk(|v| preflight(&v.dir).and_then(|()| v.verify_contents()))
     }
 
     // This format has exactly one KV record per group. Stop immediately
@@ -430,6 +470,7 @@ impl<F: FileSystem + 'static> Volume<F> {
         write_frames(&engine, records)?;
         publish_directory(dir)?;
         Ok(Self {
+            dir: dir.to_path_buf(),
             identity,
             slots,
             engine,

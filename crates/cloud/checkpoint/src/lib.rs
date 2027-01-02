@@ -17,7 +17,7 @@ pub use ahadb_raft_io::{
     MAX_ENTRY_BYTES, MAX_GROUPS, Progress, Result,
 };
 use directory::{Barrier, Directory};
-pub use roll::{Image, MAX_SNAPSHOT_BYTES, Recovery, RollPhase, image_digest};
+pub use roll::{Image, MAX_SNAPSHOT_BYTES, Recovery, Replacement, RollPhase, image_digest};
 use std::fs::File;
 use std::path::Path;
 use witness::Witness;

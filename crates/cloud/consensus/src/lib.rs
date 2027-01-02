@@ -3,19 +3,27 @@
 //! A proposal index is not a decision. Only ordered application after durable
 //! Raft commit can create a business receipt. Callers must fence the old
 //! volume, authenticate the envelope and peer, and supply a unique boot ID.
-//! Single-group volumes may roll their local log at a cut certified by all
-//! three voters. No remote snapshots, object fallback or membership change.
+//! Single-group volumes may roll at a majority-certified cut. A fenced
+//! follower can install a higher certified cut over a separate trusted
+//! catch-up lane. No object fallback or membership change.
+mod certificate;
 mod driver;
+mod install;
+mod mirror;
 mod policy;
 mod rolling;
+mod transfer;
 
 use ahadb_checkpoint::Volume;
 pub use ahadb_checkpoint::{Entry, Group, Id, Identity, MAX_SNAPSHOT_BYTES, Progress, RollPhase};
+pub use certificate::Certificate;
 use driver::Peer;
+pub use install::{InstallPlan, Receipt, Receiver};
 pub use policy::envelope as verify_packet;
 pub use raft::eraftpb::Message;
 pub use rolling::{Proof, Statement};
 use std::{collections::BTreeMap, path::Path};
+pub use transfer::{CHUNK_BYTES, Fragment, Request, Sender, Ticket};
 
 pub const ELECTION_TICKS: usize = 10;
 pub const HEARTBEAT_TICKS: usize = 1;

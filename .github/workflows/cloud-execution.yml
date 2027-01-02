@@ -34,7 +34,7 @@ jobs:
               log-comparison 2 1
           - lane: storage
             suites: |
-              rolling-recovery 2
+              rolling-recovery 6
               raft-io-restart 1
               checkpoint-restart 1
               consensus-network 1
@@ -110,7 +110,8 @@ jobs:
             [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]] || exit 1
           done
           if [[ "$PROBE" == rolling-recovery ]]; then
-            stages=(v{1,2}-{generation,staged,published,returned} window_replay)
+            stages=(v{1,2}-{generation,staged,published,returned} window_replay
+                    third-rejoins reconfirm install-{staged,published,acked} damage-{false,true})
             diff -u <(printf 'ROLL,%s\n' "${stages[@]}" | sort) <(grep '^ROLL,' "$report" | sort)
           fi
           if [[ "$PROBE" == events-restart ]]; then

@@ -722,6 +722,7 @@ struct Position {
     extra: usize,
     altered: bool,
     fail_snapshot: bool,
+    fail_restore: bool,
 }
 
 impl Machine for Position {
@@ -743,6 +744,9 @@ impl Machine for Position {
 
     fn restore(&mut self, _: Group, index: u64, bytes: &[u8]) -> Result<()> {
         assert_eq!(bytes, index.to_be_bytes());
+        if self.fail_restore {
+            return Err(Error::Application);
+        }
         self.index = index;
         Ok(())
     }
@@ -957,12 +961,15 @@ fn admission_is_relative_to_the_certified_cut_and_includes_uncommitted_entries()
             from: 2,
             to: 1,
             term: 1,
-            index: MAX_SLOTS,
+            index: PROPOSAL_LIMIT,
             msg_type: MsgAppend,
             ..Default::default()
         },
     };
-    packet.message.entries.push(entry(MAX_SLOTS + 1));
+    packet
+        .message
+        .entries
+        .extend((PROPOSAL_LIMIT + 1..=MAX_SLOTS + 1).map(entry));
     let receive = || Event::Receive {
         from: 2,
         packet: Box::new(packet.clone()),
@@ -1395,4 +1402,592 @@ fn no_cut_can_exhaust_absolute_index_space() {
     peer.floor = peer.applied - 1;
     host.machine.index = peer.applied;
     assert!(matches!(host.prove(group(1)), Err(Error::Invalid)));
+}
+
+fn snapshot_message(index: u64, target: u64) -> Message {
+    let mut m = Message {
+        msg_type: MsgSnapshot,
+        from: 1,
+        to: target,
+        term: 1,
+        ..Default::default()
+    };
+    m.set_snapshot(marker(index, 1));
+    m
+}
+
+fn members() -> [Identity; 3] {
+    [1, 2, 3].map(identity)
+}
+
+fn quorum(host: &mut Host<Position>) -> Certificate {
+    let votes = certificate(host);
+    Certificate::new(members(), &votes[1..]).unwrap()
+}
+
+fn outbound() -> (TempDir, Host<Position>, Certificate, Request, Sender) {
+    let (tmp, mut host) = single(2, 2);
+    let g = group(1);
+    let cert = quorum(&mut host);
+    host.compact_certified(g, &cert).unwrap();
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.node.raft.state = StateRole::Leader;
+    peer.node.raft.msgs.push(snapshot_message(2, 3));
+    let mut out = Output::default();
+    peer.flush(&mut host.volume, &mut host.machine, &mut out)
+        .unwrap();
+    assert!(out.packets.is_empty());
+    let req = host.snapshot_requests(g).unwrap()[0];
+    let tx = host.open_snapshot(req, &cert).unwrap();
+    (tmp, host, cert, req, tx)
+}
+
+#[test]
+fn majority_requires_a_complete_trusted_allocation_and_local_signer() {
+    let (tmp, mut host) = single(2, 2);
+    let g = group(1);
+    let votes = certificate(&mut host);
+    let roster = members();
+    for wrong in [&votes[..1], &[votes[1]; 2][..], &[votes[1]; 4][..]] {
+        assert!(Certificate::new(roster, wrong).is_err());
+    }
+    for invalid in [
+        [identity(2), identity(1), identity(3)],
+        [
+            identity(1),
+            identity(2),
+            Identity {
+                deployment: id(900),
+                ..identity(3)
+            },
+        ],
+        [
+            Identity {
+                volume_incarnation: id(400),
+                ..identity(1)
+            },
+            identity(2),
+            identity(3),
+        ],
+    ] {
+        assert!(Certificate::new(invalid, &votes[1..]).is_err());
+    }
+    let cert = Certificate::new(roster, &votes[1..]).unwrap();
+    assert_eq!((cert.members(), cert.group(), cert.index()), (roster, g, 2));
+    assert_eq!(cert.anchor().digest, votes[1].statement().digest);
+    let absent = Certificate::new(roster, &[votes[0], votes[2]]).unwrap();
+    assert!(host.compact_certified(g, &absent).is_err());
+    let candidate = host.candidate(g).unwrap();
+    assert_eq!(candidate.0, votes[1]);
+    assert_eq!(candidate.1, 2u64.to_be_bytes());
+    assert!(host.candidate(group(4)).is_err());
+    assert!(host.export_snapshot(g, &cert).is_err());
+    assert!(host.export_snapshot(group(4), &cert).is_err());
+    assert_eq!(host.committed_entry(g, 2).unwrap(), entry(2));
+    assert!(host.committed_entry(g, 3).is_err());
+    assert!(host.committed_entry(group(4), 2).is_err());
+    let p = host.status(g).unwrap().progress;
+    host.compact_certified(g, &cert).unwrap();
+    assert!(host.candidate(g).is_err());
+    assert!(host.committed_entry(g, 2).is_err());
+    assert_eq!(host.export_snapshot(g, &cert).unwrap(), 2u64.to_be_bytes());
+    drop(host);
+    let db = tmp.path().join("db");
+    assert!(
+        Host::reconcile_certified(
+            &db,
+            identity(1),
+            (group(4), p),
+            None,
+            &cert,
+            id(40),
+            Position::default()
+        )
+        .is_err()
+    );
+    let mut restored =
+        Host::recover_certified(&db, identity(1), (g, p), &cert, id(41), Position::default())
+            .unwrap();
+    fs::write(db.join("roll-0000000000000002/image"), b"broken").unwrap();
+    assert!(restored.export_snapshot(g, &cert).is_err());
+    assert!(restored.snapshot_requests(g).is_err());
+    let (_tmp, mut fresh) = single(1, 1);
+    fresh.peers.get_mut(&g).unwrap().applied = 2;
+    fresh.peers.get_mut(&g).unwrap().progress.commit = 2;
+    assert!(matches!(
+        fresh.committed_entry(g, 2),
+        Err(Error::Inconsistent)
+    ));
+    assert!(matches!(fresh.local(), Err(Error::Isolated)));
+}
+
+#[test]
+fn request_lifecycle_expiration_and_raft_marker_semantics() {
+    let g = group(1);
+    let (_tmp, mut host, cert, req, sender) = outbound();
+    let peer = &host.peers[&g];
+    let store = peer.node.store();
+    assert_eq!(store.snapshot(1, 3).unwrap(), marker(2, 1));
+    assert!(store.snapshot(3, 3).is_err());
+    assert!(host.snapshot_requests(g).unwrap().is_empty());
+    assert!(matches!(host.open_snapshot(req, &cert), Err(Error::Busy)));
+    assert!(
+        host.open_snapshot(
+            Request {
+                group: group(4),
+                ..req
+            },
+            &cert
+        )
+        .is_err()
+    );
+    assert!(
+        host.open_snapshot(Request { term: 2, ..req }, &cert)
+            .is_err()
+    );
+    assert!(
+        host.snapshot_failed(Request {
+            group: group(4),
+            ..req
+        })
+        .is_err()
+    );
+    assert!(host.snapshot_failed(Request { index: 1, ..req }).is_err());
+    host.snapshot_failed(req).unwrap();
+    assert!(matches!(host.snapshot_failed(req), Err(Error::Unavailable)));
+    let ticket = sender.ticket();
+    let progress = InstallPlan::new(
+        identity(3),
+        (g, Progress::default()),
+        None,
+        identity(1),
+        &cert,
+        ticket,
+    )
+    .unwrap()
+    .progress();
+    let receipt = Receipt::authenticated(identity(3), ticket, progress).unwrap();
+    assert!(host.snapshot_accepted(receipt).is_err());
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.request(&snapshot_message(2, 3)).unwrap();
+    peer.transfers.get_mut(&3).unwrap().remaining = 2;
+    host.drive(g, Event::Tick).unwrap();
+    assert_eq!(host.snapshot_requests(g).unwrap().len(), 1);
+    host.drive(g, Event::Tick).unwrap();
+    assert!(host.snapshot_requests(g).unwrap().is_empty());
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.request(&snapshot_message(2, 3)).unwrap();
+    peer.node.raft.state = StateRole::Follower;
+    let req = host.snapshot_requests(g).unwrap()[0];
+    assert!(host.open_snapshot(req, &cert).is_err());
+    host.drive(g, Event::Tick).unwrap();
+    assert!(host.snapshot_requests(g).unwrap().is_empty());
+    host.isolated = true;
+    assert!(host.snapshot_failed(req).is_err());
+
+    let (_tmp, mut host) = single(3, 3);
+    let peer = host.peers.get_mut(&g).unwrap();
+    assert!(peer.node.store().snapshot(0, 3).is_err());
+    assert!(peer.request(&snapshot_message(1, 3)).is_err());
+    peer.roll(local_cut(1)).unwrap();
+    assert!(peer.request(&snapshot_message(1, 4)).is_err());
+    assert!(peer.request(&snapshot_message(2, 3)).is_err());
+    peer.request(&snapshot_message(1, 3)).unwrap();
+    peer.roll(local_cut(2)).unwrap();
+    assert!(peer.transfers.is_empty());
+    peer.next_transfer = u64::MAX;
+    peer.node.raft.msgs.push(snapshot_message(2, 3));
+    assert!(matches!(
+        peer.flush(&mut host.volume, &mut host.machine, &mut Output::default()),
+        Err(Error::Limit)
+    ));
+}
+
+#[test]
+fn manifest_and_full_image_digest_are_checked_before_any_installation() {
+    let (_tmp, mut host, cert, req, sender) = outbound();
+    let g = group(1);
+    let ticket = sender.ticket();
+    let target = identity(3);
+    let source = identity(1);
+    let empty = Progress::default();
+    let validate = |t| InstallPlan::new(target, (g, empty), None, source, &cert, t);
+    let plan = validate(ticket).unwrap();
+    for bad in [
+        Ticket {
+            group: group(4),
+            ..ticket
+        },
+        Ticket {
+            leader: identity(2),
+            ..ticket
+        },
+        Ticket {
+            target: identity(2),
+            ..ticket
+        },
+        Ticket {
+            sequence: 0,
+            ..ticket
+        },
+        Ticket { term: 0, ..ticket },
+        Ticket { index: 3, ..ticket },
+        Ticket {
+            cut_term: 2,
+            ..ticket
+        },
+        Ticket {
+            digest: [0; 32],
+            ..ticket
+        },
+        Ticket {
+            state: [0; 32],
+            ..ticket
+        },
+        Ticket {
+            length: MAX_SNAPSHOT_BYTES as u32 + 1,
+            ..ticket
+        },
+    ] {
+        assert!(validate(bad).is_err());
+    }
+    assert!(InstallPlan::new(target, (g, empty), None, target, &cert, ticket).is_err());
+    assert!(InstallPlan::new(identity(4), (g, empty), None, source, &cert, ticket).is_err());
+    assert!(
+        InstallPlan::new(
+            source,
+            (g, empty),
+            None,
+            source,
+            &cert,
+            Ticket {
+                target: source,
+                ..ticket
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        InstallPlan::new(
+            target,
+            (g, Progress { term: 7, ..empty }),
+            None,
+            source,
+            &cert,
+            ticket
+        )
+        .is_err()
+    );
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("lagging");
+    assert!(plan.begin(&root).is_err());
+    drop(Host::create(&root, target, &[g], id(90), Position::default()).unwrap());
+    let fragment = sender.fragments().next().unwrap();
+    for case in 0..=7 {
+        let mut recv = plan.begin(&root).unwrap();
+        let mut f = fragment;
+        let mut from = source;
+        match case {
+            0 => from = target,
+            1 => f.ticket.sequence += 1,
+            2 => f.offset += 1,
+            3 => f.bytes = &[],
+            4 => f.checksum = [0; 32],
+            5 => recv.push(from, f).unwrap(),
+            6 => {
+                f.bytes = b"wrong!!!";
+                f.checksum = ahadb_checkpoint::image_digest(f.bytes);
+                recv.push(from, f).unwrap();
+                assert!(recv.finish(id(91), Position::default()).is_err());
+                continue;
+            }
+            _ => {
+                assert!(recv.finish(id(91), Position::default()).is_err());
+                continue;
+            }
+        }
+        assert!(recv.push(from, f).is_err());
+        assert!(matches!(recv.push(source, fragment), Err(Error::Isolated)));
+        assert!(recv.finish(id(91), Position::default()).is_err());
+    }
+    let mut recv = plan.begin(&root).unwrap();
+    recv.push(source, fragment).unwrap();
+    assert!(
+        recv.finish(
+            id(92),
+            Position {
+                fail_restore: true,
+                ..Position::default()
+            }
+        )
+        .is_err()
+    );
+    let mut recv = plan.begin(&root).unwrap();
+    recv.push(source, fragment).unwrap();
+    let (installed, receipt) = recv.finish(id(93), Position::default()).unwrap();
+    let (ack, progress) = receipt.statement();
+    assert_eq!(progress, plan.progress());
+    assert_eq!(installed.local().unwrap().index, 2);
+    assert!(Receipt::authenticated(source, ack, progress).is_err());
+    assert!(
+        Receipt::authenticated(
+            target,
+            ack,
+            Progress {
+                vote: 4,
+                ..progress
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        Receipt::authenticated(
+            target,
+            ack,
+            Progress {
+                commit: 1,
+                ..progress
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        Receipt::authenticated(target, ack, progress).unwrap(),
+        receipt
+    );
+    host.snapshot_accepted(receipt).unwrap();
+    assert!(host.snapshot_failed(req).is_err());
+    drop(installed);
+    let (_ready, resend) =
+        Host::reconcile_install(&root, &plan, id(94), Position::default()).unwrap();
+    assert_eq!(resend, Some(receipt));
+}
+
+#[test]
+fn a_gap_above_the_window_reaches_raft_for_a_real_rejection_hint() {
+    let (_tmp, mut host) = single(1, 1);
+    let high = MAX_SLOTS + 8;
+    let mut message = Message {
+        msg_type: MsgAppend,
+        from: 2,
+        to: 1,
+        term: 1,
+        index: high,
+        log_term: 1,
+        ..Default::default()
+    };
+    message.entries.push(entry(high + 1));
+    let packet = Packet {
+        group: group(1),
+        deployment: identity(1).deployment,
+        message,
+    };
+    let out = host
+        .drive(
+            group(1),
+            Event::Receive {
+                from: 2,
+                packet: Box::new(packet),
+            },
+        )
+        .unwrap();
+    assert!(
+        out.packets
+            .iter()
+            .any(|p| p.message.msg_type == MsgAppendResponse && p.message.reject)
+    );
+    assert_eq!(host.local().unwrap().index, 1);
+    assert_eq!(host.status(group(1)).unwrap().progress.last_index, 1);
+}
+
+#[test]
+fn installation_binds_the_prior_voter_and_rechecks_every_recovery_path() {
+    let (_tmp, mut host, cert, req, sender) = outbound();
+    let g = group(1);
+    let source = identity(1);
+    let to = identity(3);
+    let ticket = sender.ticket();
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("target");
+    let mut v = Volume::create(&db, to, &[g]).unwrap();
+    let old = v
+        .persist(
+            g,
+            &[entry(1)],
+            Some(&HardState {
+                term: 1,
+                vote: 2,
+                commit: 1,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    drop(v);
+    let mut follower =
+        Host::recover_exact(&db, to, &[(g, old)], id(14), Position::default()).unwrap();
+    let signed = certificate(&mut follower);
+    let prior = Certificate::unanimous(&signed).unwrap();
+    let wrong = Certificate::unanimous(&signed.map(|p| {
+        attested(Statement {
+            group: group(3),
+            ..p.statement()
+        })
+    }))
+    .unwrap();
+    assert!(follower.confirm_snapshot(source, &cert, ticket).is_err());
+    assert!(InstallPlan::new(to, (g, old), Some(&wrong), source, &cert, ticket).is_err());
+    let planned = InstallPlan::new(to, (g, old), Some(&prior), source, &cert, ticket).unwrap();
+    assert!(planned.begin(&db).is_err());
+    assert!(
+        Host::reconcile_certified(
+            &db,
+            to,
+            (g, old),
+            Some(&wrong),
+            &cert,
+            id(15),
+            Position::default()
+        )
+        .is_err()
+    );
+    follower.compact_certified(g, &prior).unwrap();
+    drop(follower);
+    let mut receiver = planned.begin(&db).unwrap();
+    receiver
+        .push(source, sender.fragments().next().unwrap())
+        .unwrap();
+    let failed = receiver.finish_with(id(16), Position::default(), &mut |phase| {
+        if phase == RollPhase::PointerStaged {
+            fs::write(db.join("roll.pending"), b"torn").unwrap();
+        }
+    });
+    assert!(failed.is_err());
+    assert!(
+        Host::reconcile_install(
+            &db,
+            &planned,
+            id(17),
+            Position {
+                fail_restore: true,
+                ..Position::default()
+            }
+        )
+        .is_err()
+    );
+    let (old_host, missing) =
+        Host::reconcile_install(&db, &planned, id(18), Position::default()).unwrap();
+    assert_eq!(old_host.status(g).unwrap().progress, old);
+    assert!(missing.is_none());
+    assert!(Host::reconcile_install(&db, &planned, id(19), Position::default()).is_err());
+    drop(old_host);
+    let mut receiver = planned.begin(&db).unwrap();
+    receiver
+        .push(source, sender.fragments().next().unwrap())
+        .unwrap();
+    let (mut installed, ack) = receiver.finish(id(20), Position::default()).unwrap();
+    assert_eq!(ack.statement().1.vote, 2);
+    assert!(
+        installed
+            .confirm_snapshot(
+                source,
+                &cert,
+                Ticket {
+                    group: group(2),
+                    ..ticket
+                }
+            )
+            .is_err()
+    );
+    assert!(installed.confirm_snapshot(to, &cert, ticket).is_err());
+    assert!(
+        installed
+            .confirm_snapshot(
+                source,
+                &cert,
+                Ticket {
+                    length: 91,
+                    ..ticket
+                }
+            )
+            .is_err()
+    );
+    assert!(installed.export_snapshot(g, &wrong).is_err());
+    assert_eq!(
+        installed.confirm_snapshot(source, &cert, ticket).unwrap(),
+        ack
+    );
+    let peer = installed.peers.get_mut(&g).unwrap();
+    peer.persist(
+        &mut installed.volume,
+        &[entry(3)],
+        Some(&HardState {
+            term: 1,
+            vote: 2,
+            commit: 3,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    peer.apply(&mut installed.machine, &entry(3)).unwrap();
+    let later = installed.confirm_snapshot(source, &cert, ticket).unwrap();
+    assert_eq!(later.statement().1.last_index, 3);
+    fs::remove_file(db.join("roll-0000000000000002/log/LOCK")).unwrap();
+    assert!(installed.confirm_snapshot(source, &cert, ticket).is_err());
+    assert!(matches!(installed.local(), Err(Error::Isolated)));
+
+    let bad = Certificate::new(members(), &[signed[0], signed[2]]).unwrap();
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.transfers.get_mut(&req.target).unwrap().ticket = None;
+    assert!(host.open_snapshot(req, &bad).is_err());
+    assert!(host.open_snapshot(req, &prior).is_err());
+    assert!(
+        host.rebuild_certified(g, &bad, Position::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn confirmed_receipt_cannot_claim_an_older_term_or_a_shorter_commit() {
+    let (_tmp, _host, cert, _req, sender) = outbound();
+    let ticket = sender.ticket();
+    let prior = Progress::default();
+    let ok = InstallPlan::new(
+        identity(3),
+        (group(1), prior),
+        None,
+        identity(1),
+        &cert,
+        ticket,
+    )
+    .unwrap()
+    .progress();
+    for bad in [
+        Progress { term: 3, ..ok },
+        Progress {
+            commit: ok.commit + 1,
+            ..ok
+        },
+        Progress { last_term: 0, ..ok },
+        Progress {
+            last_term: ok.term + 1,
+            ..ok
+        },
+        Progress {
+            digest: [0; 32],
+            ..ok
+        },
+    ] {
+        assert!(Receipt::authenticated(identity(3), ticket, bad).is_err());
+    }
+    assert!(
+        Receipt::authenticated(
+            identity(3),
+            Ticket {
+                cut_term: 0,
+                ..ticket
+            },
+            ok
+        )
+        .is_err()
+    );
 }

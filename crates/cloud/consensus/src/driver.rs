@@ -1,14 +1,21 @@
+use crate::mirror::{Mirror, marker};
 use crate::*;
 use ahadb_checkpoint::{Anchor, HardState};
 use raft::{
-    Config, GetEntriesContext, RawNode, ReadOnlyOption, ReadState, StateRole, Storage,
-    eraftpb::Snapshot, storage::MemStorage,
+    Config, GetEntriesContext, RawNode, ReadOnlyOption, ReadState, SnapshotStatus, StateRole,
+    Storage, eraftpb::MessageType, storage::MemStorage,
 };
+
+struct Flight {
+    request: Request,
+    ticket: Option<Ticket>,
+    remaining: usize,
+}
 
 pub(super) struct Peer {
     pub(super) identity: Identity,
     group: Group,
-    node: RawNode<MemStorage>,
+    node: RawNode<Mirror>,
     progress: Progress,
     applied: u64,
     applied_term: u64,
@@ -16,6 +23,8 @@ pub(super) struct Peer {
     sequence: u64,
     pub(super) pending: Option<ReadId>,
     pub(super) floor: u64,
+    transfers: BTreeMap<u64, Flight>,
+    next_transfer: u64,
 }
 
 impl ReadId {
@@ -101,7 +110,7 @@ impl Peer {
         let node = Self::mirror(&storage, &entries, progress).and_then(|()| {
             RawNode::new(
                 &config,
-                storage,
+                Mirror(storage),
                 &slog::Logger::root(slog::Discard, slog::o!()),
             )
             .map_err(Error::Raft)
@@ -117,18 +126,18 @@ impl Peer {
             sequence: 0,
             pending: None,
             floor,
+            transfers: BTreeMap::new(),
+            next_transfer: 0,
         })
     }
 
     fn install(storage: &MemStorage, cut: Anchor) -> Result<()> {
         // compact() alone forgets the term at first_index - 1. Persisted
         // suffix entries and the *current* HardState follow the metadata.
-        let mut snapshot = Snapshot::default();
-        let meta = snapshot.mut_metadata();
-        meta.index = cut.index;
-        meta.term = cut.term;
-        meta.set_conf_state((vec![1, 2, 3], vec![]).into());
-        storage.wl().apply_snapshot(snapshot).map_err(Error::Raft)
+        storage
+            .wl()
+            .apply_snapshot(marker(cut.index, cut.term))
+            .map_err(Error::Raft)
     }
 
     pub(super) fn roll(&mut self, cut: Anchor) -> Result<()> {
@@ -141,6 +150,9 @@ impl Peer {
         )?;
         Self::install(storage, cut)?;
         Self::mirror(storage, &tail, self.progress)?;
+        for (id, _) in std::mem::take(&mut self.transfers) {
+            self.node.report_snapshot(id, SnapshotStatus::Failure);
+        }
         self.floor = cut.index;
         Ok(())
     }
@@ -164,7 +176,11 @@ impl Peer {
         match event {
             Event::Receive { from, packet } => {
                 policy::envelope(self.identity, self.group, *from, packet)?;
-                if let Some(last) = packet.message.entries.last() {
+                // A gap must reach Raft so the follower can return its
+                // real rejection hint and trigger an out-of-band transfer.
+                if packet.message.index <= self.progress.last_index
+                    && let Some(last) = packet.message.entries.last()
+                {
                     policy::entry(last, self.floor)?;
                 }
                 Ok(())
@@ -191,6 +207,14 @@ impl Peer {
         let mut out = Output::default();
         let dispatched = match event {
             Event::Tick => {
+                self.transfers.retain(|&id, flight| {
+                    flight.remaining -= 1;
+                    if flight.remaining == 0 {
+                        self.node.report_snapshot(id, SnapshotStatus::Failure);
+                        return false;
+                    }
+                    true
+                });
                 self.node.tick();
                 Ok(())
             }
@@ -225,6 +249,9 @@ impl Peer {
         }
         if !self.status().ready {
             self.pending = None;
+        }
+        if !self.status().leader {
+            self.transfers.clear();
         }
         Ok(out)
     }
@@ -310,12 +337,44 @@ impl Peer {
             committed,
             states,
         )?;
-        out.packets
-            .extend(messages.into_iter().map(|message| Packet {
-                deployment: self.identity.deployment,
-                group: self.group,
-                message,
-            }));
+        for message in messages {
+            if message.msg_type == MessageType::MsgSnapshot {
+                self.request(&message)?;
+            } else {
+                out.packets.push(Packet {
+                    deployment: self.identity.deployment,
+                    group: self.group,
+                    message,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn request(&mut self, message: &Message) -> Result<()> {
+        if self.floor == 0
+            || message.get_snapshot().get_metadata().index != self.floor
+            || !matches!(message.to, 1..=3)
+        {
+            return Err(Error::Inconsistent);
+        }
+        self.next_transfer = self.next_transfer.checked_add(1).ok_or(Error::Limit)?;
+        let request = Request {
+            group: self.group,
+            target: message.to,
+            boot: self.boot,
+            sequence: self.next_transfer,
+            term: self.node.raft.term,
+            index: self.floor,
+        };
+        self.transfers.insert(
+            message.to,
+            Flight {
+                request,
+                ticket: None,
+                remaining: ELECTION_TICKS * 3,
+            },
+        );
         Ok(())
     }
 
@@ -340,6 +399,100 @@ impl Peer {
         for state in states {
             out.barrier = Some(self.confirm(&state)?);
         }
+        Ok(())
+    }
+}
+
+impl<M: Machine> Host<M> {
+    /// Snapshot metadata is never sent in an ordinary Packet. Poll these
+    /// bounded requests after drive and use the dedicated catch-up lane.
+    pub fn snapshot_requests(&self, group: Group) -> Result<Vec<Request>> {
+        let peer = self.peer(group)?;
+        Ok(peer
+            .transfers
+            .values()
+            .filter(|flight| flight.ticket.is_none())
+            .map(|flight| flight.request)
+            .collect())
+    }
+
+    pub fn open_snapshot(&mut self, request: Request, votes: &Certificate) -> Result<Sender> {
+        let peer = self.peer(request.group)?;
+        if !peer.status().ready {
+            return Err(Error::Unavailable);
+        }
+        let flight = peer
+            .transfers
+            .get(&request.target)
+            .filter(|f| f.request == request)
+            .ok_or(Error::Unavailable)?;
+        if flight.ticket.is_some() {
+            return Err(Error::Busy);
+        }
+        let leader = peer.identity;
+        let (cut, _) = votes.signer(leader, request.group)?;
+        let bytes = self.export_snapshot(request.group, votes)?;
+        let ticket = Ticket {
+            leader,
+            target: votes.members()[request.target as usize - 1],
+            group: request.group,
+            boot: request.boot,
+            sequence: request.sequence,
+            term: request.term,
+            index: cut.index,
+            cut_term: cut.term,
+            digest: cut.digest,
+            state: cut.state,
+            length: bytes.len() as u32,
+        };
+        self.peers
+            .get_mut(&request.group)
+            .expect("validated peer")
+            .transfers
+            .get_mut(&request.target)
+            .expect("validated request")
+            .ticket = Some(ticket);
+        Ok(Sender {
+            ticket,
+            image: ahadb_checkpoint::Image { anchor: cut, bytes },
+        })
+    }
+
+    /// Success merely resumes probing at the installed cut. Only a real
+    /// AppendResponse can advance this voter's matched replication index.
+    pub fn snapshot_accepted(&mut self, receipt: Receipt) -> Result<()> {
+        let ticket = receipt.ticket;
+        self.report(
+            ticket.group,
+            ticket.target.node.get() as u64,
+            SnapshotStatus::Finish,
+            |flight| flight.ticket == Some(ticket),
+        )
+    }
+
+    pub fn snapshot_failed(&mut self, request: Request) -> Result<()> {
+        self.report(
+            request.group,
+            request.target,
+            SnapshotStatus::Failure,
+            |flight| flight.request == request,
+        )
+    }
+
+    fn report(
+        &mut self,
+        group: Group,
+        target: u64,
+        status: SnapshotStatus,
+        valid: impl FnOnce(&Flight) -> bool,
+    ) -> Result<()> {
+        self.local()?;
+        let peer = self.peers.get_mut(&group).ok_or(Error::Identity)?;
+        if !peer.transfers.get(&target).is_some_and(valid) {
+            return Err(Error::Unavailable);
+        }
+        peer.transfers.remove(&target);
+        peer.node.report_snapshot(target, status);
         Ok(())
     }
 }
