@@ -1,5 +1,8 @@
 //! Real TLS and multiplexed HTTP/2 through the public gateway, dispatcher,
 //! and three durable replicas. Raft packets alone use an in-process relay.
+#[path = "../../gateway-network/tests/support/close.rs"]
+mod close;
+
 use ahadb_catalog::{
     Budget, Capacity, Catalog, Credential, Fact, Limits as BudgetLimits, Plan as Quota, Rights,
     Transition,
@@ -38,6 +41,7 @@ struct Client {
     wake: Arc<Notify>,
     server: JoinHandle<Result<(), TransportError>>,
     driver: JoinHandle<Result<(), h2::Error>>,
+    retired: close::Retired,
 }
 
 fn id(n: u128) -> Id {
@@ -353,6 +357,7 @@ async fn connect(cluster: &Cluster) -> Client {
     drop(listener);
     socket.set_nodelay(true).unwrap();
     peer.set_nodelay(true).unwrap();
+    let (socket, peer, retired) = close::pair(socket, peer);
     let server = tokio::spawn(gateway.reserve().unwrap().serve(peer));
     let connector = TlsConnector::from(Arc::new(client_tls));
     let client = connector
@@ -370,6 +375,7 @@ async fn connect(cluster: &Cluster) -> Client {
         sender,
         wake: cluster.peers[&1].notifier(),
         driver: tokio::spawn(driver),
+        retired,
         server,
     }
 }
@@ -459,6 +465,9 @@ impl Client {
             self.gateway.begin_drain();
             assert_eq!(self.server.await.unwrap(), Ok(()));
             self.driver.await.unwrap().unwrap();
+            assert!(self.retired.complete(), "both TCP write halves must close");
+            assert!(self.sender.ready().await.is_err());
+            assert!(self.gateway.reserve().is_none());
         })
         .await
         .unwrap();

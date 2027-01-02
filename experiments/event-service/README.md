@@ -8,6 +8,8 @@ cargo +1.101.0 test --locked --manifest-path experiments/event-service/Cargo.tom
 
 [回环测试](tests/loopback.rs)每轮生成临时 TLS 证书和独立卷。连接绑定本机临时 TCP 端口，协商 TLS 1.3 和 HTTP/2。三个实际存储副本执行相同安装，复用[网关](../../crates/cloud/gateway/README.md)、[目录](../../crates/cloud/catalog/README.md)、[分派器](../../crates/cloud/dispatch/README.md)、[副本](../../crates/cloud/replica/README.md)和[事务服务](../../crates/cloud/transaction/README.md)。测试只装配这些正式库。每次等待入队最多 5 秒，单请求最多 15 秒，每个测试外层限时 120 秒，日志包循环和前台轮询另设次数上限。
 
+关闭连接时使用[共享回环夹具](../gateway-network/tests/support/close.rs)。两端成功关闭写半端后保留各自的原 TCP 读半端，直到网关及 h2 客户端驱动均结束。仍须在 5 秒内完成排空。必须同时核对两侧协议成功、两侧 TCP 写关闭成功、旧连接不能再创建新流以及网关拒绝新连接。夹具不读取尾部数据，不跳过错误或重试。异常关闭见[网关排空负对照](../gateway-network/README.md)。
+
 1. 同一连接上保持三条流并发。两个有 1,536 维向量的成员在同一切点决定，分别命中和未命中。普通任务另占一批。提案落地后必须经过新的读屏障才能释放回执。
 2. 用错误的原文查证，尝试空正文索取项目回执，再在入队前、提案前以及多数派已提交后分别撤权。验证三个阶段的错误和实际日志位置。恢复权限后只查证已决定的原结果。
 3. 提交完成后复位 HTTP/2 流，再查证原始字节。取消另一个尚未提交的请求，并写入整批未命中的向量请求。关闭全部副本后，使用每个卷独立记录的精确进度重开，不允许按初始安装新建。
