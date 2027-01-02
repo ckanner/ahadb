@@ -12,7 +12,7 @@ use tokio::time::{Instant, timeout_at};
 pub use pool::{Budget, Capacity, Usage};
 use pool::{Pool, Ticket};
 use projection::View;
-pub use projection::{Fact, Group, Movement, Plan, Rights, Transfer, Transition};
+pub use projection::{Fact, Group, Mount, Movement, Plan, Rights, Transfer, Transition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -69,6 +69,30 @@ impl Catalog {
             query: Pool::new(limits.query)?,
             resolution: Pool::new(limits.resolution)?,
         }))
+    }
+
+    /// Static membership only. A failed installation cannot expose a partial
+    /// view. Subject rights and windows stay fixed for this installation.
+    pub fn fixed(
+        deployment: Id,
+        local: Id,
+        limits: Limits,
+        mounts: &[Mount<'_>],
+    ) -> Result<Arc<Self>, Reject> {
+        let catalog = Self::new(deployment, 0, limits)?;
+        catalog
+            .view
+            .write()
+            .expect("catalog view")
+            .install(local, mounts)?;
+        Ok(catalog)
+    }
+
+    /// For the trusted local owner's callback only, after a verified active
+    /// quorum view. A redirect, credential, follower or timer is insufficient.
+    /// This is not a read barrier and may never authorize a response on its own.
+    pub fn confirm_local(&self, approved: Authority) -> Result<(), Reject> {
+        self.view.write().expect("catalog view").confirm(approved)
     }
 
     /// Install a monotone lower bound before consuming a new batch of receipts.
