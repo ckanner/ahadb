@@ -152,16 +152,25 @@ fn diagnostic_total_hold_ends_at_the_final_original_response_slice() {
         let clone = bytes.clone();
         let slice = bytes.slice(1..2);
         drop((body, bytes, clone));
-        assert_eq!(snapshot(&state)["lanes"][0]["active"], "1");
-        assert_eq!(snapshot(&state)["lanes"][0]["released"], "0");
-        assert_eq!(state.intake.available_permits(), 0);
+        // Join the workers before checking the final response owner. The
+        // slice alone must keep both the lease and diagnostic interval live.
+        let slots = state.intake.clone();
+        let diagnostics = state.lifecycle_diagnostics.clone().unwrap();
+        assert_eq!(Arc::strong_count(&state), 1);
+        assert_eq!(Arc::strong_count(&state.scheduler), 1);
+        drop(state);
+        let observe = || serde_json::to_value(diagnostics.registry.snapshot()).unwrap();
+        let held = observe();
+        assert_eq!(held["lanes"][0]["active"], "1");
+        assert_eq!(held["lanes"][0]["released"], "0");
+        assert_eq!(slots.available_permits(), 0);
         drop(slice);
-        let snapshot = snapshot(&state);
+        let snapshot = observe();
         assert_eq!(snapshot["valid"], true);
         assert_eq!(snapshot["lanes"][0]["active"], "0");
         assert_eq!(snapshot["lanes"][0]["released"], "1");
         assert_eq!(snapshot["lanes"][0]["intervals"][7]["completed"], "1");
-        assert_eq!(state.intake.available_permits(), 1);
+        assert_eq!(slots.available_permits(), 1);
     });
 }
 
