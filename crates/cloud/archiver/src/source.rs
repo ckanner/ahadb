@@ -234,6 +234,21 @@ impl Source {
         entries: &[Entry],
         fresh: impl Machine,
     ) -> Result<Retained> {
+        self.retain_within(plan, image, entries, fresh, self.budget)
+    }
+
+    /// Cap this attempt's *cumulative* raw bytes and object count. This
+    /// prevents a restarted or retried plan from consuming a later window's
+    /// reservation. Existing pages can be reverified even with zero headroom.
+    /// A larger grant cannot expand the original source partition.
+    pub fn retain_within(
+        &mut self,
+        plan: Plan,
+        image: &[u8],
+        entries: &[Entry],
+        fresh: impl Machine,
+        grant: Budget,
+    ) -> Result<Retained> {
         let origin = self.reader.member;
         if !plan.allows(origin) {
             return Err(Error::Identity);
@@ -250,7 +265,7 @@ impl Source {
                 .audit(plan, &mut read)
                 .map_err(transfer::local)?;
         }
-        let mut target = Local(self);
+        let mut target = Local::limited(self, grant)?;
         let mut write = transfer::Output::new(&mut target, &permit);
         let proof = plan
             .window
@@ -291,7 +306,20 @@ pub(super) fn account(
     Ok(used)
 }
 
-pub(super) struct Local<'a>(pub &'a mut Source);
+pub(super) struct Local<'a>(&'a mut Source, Budget);
+
+impl<'a> Local<'a> {
+    pub(super) fn limited(source: &'a mut Source, grant: Budget) -> Result<Self> {
+        let budget = Budget {
+            bytes: source.budget.bytes.min(grant.bytes),
+            files: source.budget.files.min(grant.files),
+        };
+        if source.used.bytes > budget.bytes || source.used.files > budget.files {
+            return Err(Error::Capacity);
+        }
+        Ok(Self(source, budget))
+    }
+}
 impl Create for Local<'_> {
     fn create_if_absent(
         &mut self,
@@ -325,7 +353,7 @@ impl Local<'_> {
         }
         self.0
             .used
-            .charge(bytes.len() as u64, self.0.budget)
+            .charge(bytes.len() as u64, self.1)
             .map_err(|_| Fault::Throttled)?;
         // Do not refund ambiguous writes. A fenced restart inventories the
         // real files without assigning them any authority.

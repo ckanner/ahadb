@@ -317,14 +317,18 @@ fn invalid_paths_sessions_aliases_permissions_and_unreadable_metadata_fail_close
     let mut reader = store.reader.clone();
     assert_eq!(reader.get_exact("k", 0), Err(Fault::Throttled));
     assert_eq!(
-        source::Local(&mut store).create_if_absent("k", &[]),
+        source::Local::limited(&mut store, budget())
+            .unwrap()
+            .create_if_absent("k", &[]),
         Err(Fault::Throttled)
     );
     assert_eq!(reader.get_exact("k", 1), Err(Fault::Missing));
     let data = reader.path("k");
     symlink(&data, &data).unwrap();
     assert_eq!(
-        source::Local(&mut store).create_if_absent("k", &[3]),
+        source::Local::limited(&mut store, budget())
+            .unwrap()
+            .create_if_absent("k", &[3]),
         Err(Fault::Unavailable)
     );
     assert_eq!(reader.get_exact("k", 1), Err(Fault::Unavailable));
@@ -347,7 +351,9 @@ fn invalid_paths_sessions_aliases_permissions_and_unreadable_metadata_fail_close
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(reader.get_exact("k", 1), Err(Fault::Credentials));
     assert_eq!(
-        source::Local(&mut store).create_if_absent("new", &[2]),
+        source::Local::limited(&mut store, budget())
+            .unwrap()
+            .create_if_absent("new", &[2]),
         Err(Fault::Credentials)
     );
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1021,7 +1027,7 @@ fn authenticated_custody_and_restart_confirm_the_same_marker_not_just_an_identit
 fn a_visible_name_without_successful_directory_sync_is_never_a_durability_receipt() {
     let dir = tempdir().unwrap();
     let mut store = source(dir.path(), 0);
-    let mut local = source::Local(&mut store);
+    let mut local = source::Local::limited(&mut store, budget()).unwrap();
     let flush = |_: &Path| Err(io::Error::other("directory sync failed"));
     let uncertain = |root: &Path, path: &Path, body: &[u8]| {
         source::publish(root, path, body)?;
@@ -1350,4 +1356,99 @@ fn a_warm_verified_seam_cannot_hide_lost_or_corrupt_local_or_remote_ancestors() 
     assert_eq!(broken.position(), None);
     assert_eq!(broken.try_offer(third, &b), Err(Error::Offline));
     broken.retire().join().unwrap();
+}
+
+#[test]
+fn cumulative_grant_protects_future_file_and_byte_credit_even_after_an_orphaned_attempt() {
+    let dir = tempdir().unwrap();
+    let seq = Batch::after(first());
+    let member = members()[0];
+    let run = |store: &mut Source, grant| {
+        store.retain_within(seq.plan, IMAGE, &seq.tail, LocalMachine, grant)
+    };
+    let mut completed = source(dir.path(), 0);
+    let full = seq.retain(&mut completed).unwrap().cost();
+    let exact = Budget {
+        files: full.puts,
+        bytes: full.created,
+    };
+    assert_eq!(run(&mut completed, exact).unwrap().cost().created, 0);
+    for smaller in [
+        Budget {
+            files: exact.files - 1,
+            ..exact
+        },
+        Budget {
+            bytes: exact.bytes - 1,
+            ..exact
+        },
+    ] {
+        assert!(matches!(run(&mut completed, smaller), Err(Error::Capacity)));
+    }
+    for (i, grant) in [
+        Budget {
+            files: 1,
+            ..budget()
+        },
+        Budget {
+            bytes: IMAGE.len() as u64,
+            ..budget()
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dir.path().join(format!("partial-{i}"));
+        let mut store = Source::create(&root, member, budget()).unwrap();
+        assert!(run(&mut store, grant).is_err());
+        let first = Occupancy {
+            files: 1,
+            bytes: IMAGE.len() as u64,
+        };
+        assert_eq!(store.occupancy(), first);
+        assert!(run(&mut store, grant).is_err());
+        assert_eq!(store.occupancy(), first);
+        drop(store);
+        source::publish(&root, &root.join("interrupted"), &[42; 17]).unwrap();
+        let mut resumed = Source::open(&root, member, budget()).unwrap();
+        assert!(matches!(run(&mut resumed, grant), Err(Error::Capacity)));
+        let consumed = resumed.occupancy();
+        assert_eq!(
+            consumed,
+            Occupancy {
+                files: 2,
+                bytes: first.bytes + 17
+            }
+        );
+        let just_used = Budget {
+            files: consumed.files,
+            bytes: consumed.bytes,
+        };
+        assert!(run(&mut resumed, just_used).is_err());
+        assert_eq!(resumed.occupancy(), consumed);
+        assert_eq!(source::inventory(&root, budget()).unwrap(), consumed);
+        // A separate, larger authorization can reuse the already synced
+        // payload. Neither the failed attempts nor the orphan are refunded.
+        let approved = Budget {
+            files: exact.files + 1,
+            bytes: exact.bytes + 17,
+        };
+        let retry = run(&mut resumed, approved).unwrap().cost();
+        assert_eq!(retry.reused, first.bytes);
+        assert_eq!(retry.created + first.bytes, full.created);
+        assert_eq!(
+            resumed.occupancy(),
+            Occupancy {
+                files: approved.files,
+                bytes: approved.bytes
+            }
+        );
+        assert_eq!(run(&mut resumed, approved).unwrap().cost().created, 0);
+        assert_eq!(fs::read(root.join("interrupted")).unwrap(), vec![42; 17]);
+        drop(resumed);
+        let tiny = dir.path().join(format!("tiny-{i}"));
+        let mut limited = Source::create(&tiny, member, grant).unwrap();
+        assert!(run(&mut limited, budget()).is_err());
+        assert_eq!(limited.occupancy(), first);
+    }
 }

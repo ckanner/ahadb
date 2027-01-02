@@ -3,6 +3,6 @@
   "test_tier": "unit",
   "required_percent": 100,
   "rust_metrics": ["lines", "functions", "regions", "branches"],
-  "rust_test_sources": ["rotation/src/tests.rs", "decision/src/tests.rs", "archiver/src/tests.rs", "catchup/src/tests.rs", "buckets/src/tests.rs", "retention/src/tests.rs", "archive/src/tests.rs", "node/src/tests.rs", "provision/src/tests.rs", "site/src/tests.rs", "snapshot/src/tests.rs", "host/src/tests.rs", "replica/src/tests.rs", "dispatch/src/tests.rs", "peer/src/tests.rs", "events/src/tests.rs", "catalog/src/tests.rs", "streams/src/tests.rs", "gateway/src/tests.rs", "transaction/src/tests.rs", "consensus/src/tests.rs", "checkpoint/src/tests.rs", "raft-io/src/tests.rs", "owner/src/tests.rs"],
+  "rust_test_sources": ["rotation/src/tests.rs", "decision/src/tests.rs", "offload/src/tests.rs", "archiver/src/tests.rs", "catchup/src/tests.rs", "buckets/src/tests.rs", "retention/src/tests.rs", "archive/src/tests.rs", "node/src/tests.rs", "provision/src/tests.rs", "site/src/tests.rs", "snapshot/src/tests.rs", "host/src/tests.rs", "replica/src/tests.rs", "dispatch/src/tests.rs", "peer/src/tests.rs", "events/src/tests.rs", "catalog/src/tests.rs", "streams/src/tests.rs", "gateway/src/tests.rs", "transaction/src/tests.rs", "consensus/src/tests.rs", "checkpoint/src/tests.rs", "raft-io/src/tests.rs", "owner/src/tests.rs"],
   "research_harness_roots": []
 }

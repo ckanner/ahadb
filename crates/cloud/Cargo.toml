@@ -1,5 +1,5 @@
 [workspace]
-members = ["rotation", "decision", "archiver", "catchup", "buckets", "retention", "archive", "node", "provision", "site", "snapshot", "host", "replica", "dispatch", "peer", "events", "catalog", "streams", "gateway", "transaction", "consensus", "checkpoint", "raft-io", "owner"]
+members = ["rotation", "decision", "offload", "archiver", "catchup", "buckets", "retention", "archive", "node", "provision", "site", "snapshot", "host", "replica", "dispatch", "peer", "events", "catalog", "streams", "gateway", "transaction", "consensus", "checkpoint", "raft-io", "owner"]
 resolver = "3"
 
 [workspace.package]

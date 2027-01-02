@@ -209,6 +209,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-offload"
+version = "0.1.0"
+dependencies = [
+ "ahadb-archive",
+ "ahadb-archiver",
+ "ahadb-checkpoint",
+ "ahadb-consensus",
+ "ahadb-rotation",
+ "ahadb-transaction",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ahadb-owner"
 version = "0.1.0"
 dependencies = [
