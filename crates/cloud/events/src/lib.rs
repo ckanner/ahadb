@@ -61,7 +61,7 @@ pub struct Position {
     pub event: u32,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub position: Position,
     pub request: Request,
@@ -142,6 +142,12 @@ impl Projection {
             return Err(Error::Inconsistent);
         }
         Ok(())
+    }
+
+    /// Whether the ordered data prefix matches the supplied scope, cut and
+    /// root. The host still needs a fresh authorization and read barrier.
+    pub fn at_head(&self, head: Head) -> bool {
+        self.check(head).is_ok()
     }
 
     fn authorize(&self, ledger: &Ledger, access: Access) -> Result<()> {
@@ -289,6 +295,15 @@ impl Projection {
         }
         next.effects.push(item);
         Ok(())
+    }
+
+    /// Trusted admission check. A binding survives a tombstone. The old
+    /// task-only API must pass None and never disclose a bound row.
+    pub fn allows_claim(&self, task: u16, subject: Id, project: Option<Id>) -> bool {
+        self.latest.get(&task).is_none_or(|&i| {
+            let prior = &self.events[i];
+            prior.request.key.subject == subject && Some(prior.change.project()) == project
+        })
     }
 
     /// Read the exact attachment at the same current head as the relation row.

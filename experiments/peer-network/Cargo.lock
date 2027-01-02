@@ -74,6 +74,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-events"
+version = "0.1.0"
+dependencies = [
+ "ahadb-decision",
+ "sha2",
+]
+
+[[package]]
 name = "ahadb-owner"
 version = "0.1.0"
 dependencies = [
@@ -145,6 +153,7 @@ version = "0.1.0"
 dependencies = [
  "ahadb-consensus",
  "ahadb-decision",
+ "ahadb-events",
  "ahadb-owner",
  "sha2",
  "thiserror 2.0.30",

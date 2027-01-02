@@ -147,6 +147,7 @@
     "experiments/catalog-fairness/tests",
     "experiments/event-outbox/tests",
     "experiments/peer-network/tests",
+    "experiments/events-restart/tests",
     "experiments/turso-boundary/tests"
   ],
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",

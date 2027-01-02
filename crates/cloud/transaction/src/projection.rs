@@ -17,6 +17,7 @@ pub(super) struct Projection {
     group: Group,
     seed: Digest,
     ledger: state::Ledger,
+    events: events::Projection,
     active: bool,
     adopted: sql::Head,
     local: RefCell<Local>,
@@ -37,7 +38,7 @@ fn batch(
     candidate: &sql::Candidate,
     physical: sql::Head,
 ) -> state::Batch {
-    let members = keys
+    let items = keys
         .into_iter()
         .zip(&candidate.members)
         .map(|(key, member)| {
@@ -46,21 +47,48 @@ fn batch(
                 expected: member.claim.expected,
                 operation: member.claim.token,
             };
-            // Bind the exact physical transition, including all offset and frame
-            // boundaries, to each member's logical receipt. No external delivery.
-            let mut event = Vec::from(physical.root);
-            event.extend(member.offset.to_be_bytes());
+            (claim.bind(key).request, op(claim), None)
+        });
+    complete(head, candidate, physical, items)
+}
+
+fn complete<'a>(
+    head: Head,
+    candidate: &sql::Candidate,
+    physical: sql::Head,
+    items: impl Iterator<Item = (Request, Operation, Option<&'a [u8]>)>,
+) -> state::Batch {
+    let members = items
+        .zip(&candidate.members)
+        .map(|((request, operation, change), member)| {
+            let mut events = Vec::from(physical.root);
+            events.extend(member.offset.to_be_bytes());
+            // The request still commits to the full input for a Miss, but an
+            // unsuccessful conditional update must never create a visible effect.
+            if let (sql::Reply::Updated(_), Some(bytes)) = (member.reply, change) {
+                events.extend(bytes);
+            }
             state::Member {
-                request: claim.bind(key).request,
-                operation: Some(op(claim)),
+                request,
+                operation: Some(operation),
                 guard: None,
                 delta: member.delta.clone(),
-                result: member.reply.bytes().into_boxed_slice(),
-                events: event.into_boxed_slice(),
+                result: member.reply.bytes().into(),
+                events: events.into(),
             }
         })
         .collect();
     state::Batch::new(head, members)
+}
+
+fn event_error(error: EventError) -> Error {
+    match error {
+        EventError::Decision(reject) => reject.into(),
+        EventError::Denied => Reject::Denied.into(),
+        EventError::Conflict => Reject::OperationConflict.into(),
+        EventError::Capacity => Reject::Capacity.into(),
+        _ => Error::Inconsistent,
+    }
 }
 
 impl Projection {
@@ -68,15 +96,25 @@ impl Projection {
         let group = seed.group();
         let adopted = seed.baseline.head()?;
         let owner = sql::Owner::recover(seed.baseline, &[], adopted)?;
+        let ledger =
+            state::Ledger::bootstrap(seed.authority, seed.digest, seed.windows, seed.limits);
+        // No node-local choice may change which decisions fit. A zero ledger
+        // budget already forbids every write, including the 40-byte envelope.
+        let limits = events::Limits {
+            max_cuts: (sql::MAX_CUT as u32)
+                .try_into()
+                .expect("nonzero SQL cut limit"),
+            max_events: seed.limits.max_entries,
+            max_bytes: std::num::NonZeroU64::new(seed.limits.max_retained_bytes)
+                .unwrap_or(std::num::NonZeroU64::MIN),
+        };
+        let events =
+            events::Projection::new(ledger.head(), limits).expect("fresh ledger at genesis");
         Ok(Self {
             group,
             seed: seed.digest,
-            ledger: state::Ledger::bootstrap(
-                seed.authority,
-                seed.digest,
-                seed.windows,
-                seed.limits,
-            ),
+            ledger,
+            events,
             adopted,
             active: true,
             local: RefCell::new(Local {
@@ -99,6 +137,35 @@ impl Projection {
         base: Head,
         writes: &[Write],
     ) -> Result<Vec<u8>> {
+        self.prepare_group(node, index, base, writes, None)
+    }
+
+    pub(super) fn prepare_events(
+        &self,
+        node: Id,
+        index: u64,
+        base: Head,
+        events: &[EventWrite],
+    ) -> Result<Vec<u8>> {
+        wire::reserve(events)?;
+        let writes: Vec<_> = events
+            .iter()
+            .map(|w| Write {
+                claim: w.claim(),
+                request: w.request(),
+            })
+            .collect();
+        self.prepare_group(node, index, base, &writes, Some(events))
+    }
+
+    fn prepare_group(
+        &self,
+        node: Id,
+        index: u64,
+        base: Head,
+        writes: &[Write],
+        events: Option<&[EventWrite]>,
+    ) -> Result<Vec<u8>> {
         if !self.active || node != self.head().authority.owner || base != self.head() {
             return Err(Error::Unavailable);
         }
@@ -107,11 +174,20 @@ impl Projection {
         }
         let mut claims = Vec::with_capacity(writes.len());
         let mut keys = BTreeSet::new();
-        for &Write { request, claim } in writes {
+        for (ordinal, &Write { request, claim }) in writes.iter().enumerate() {
             let key = request.key;
-            if !keys.insert(key) || request.fingerprint != claim.fingerprint() {
+            if !keys.insert(key) || (events.is_none() && request.fingerprint != claim.fingerprint())
+            {
                 return Err(Error::Invalid);
             }
+            let project = events.map(|items| items[ordinal].project());
+            if !self.events.allows_claim(claim.task, key.subject, project) {
+                return Err(Reject::Denied.into());
+            }
+            let operation = Operation {
+                id: claim.operation,
+                semantics: request.fingerprint,
+            };
             // No private SQL retry for either an existing attempt or a
             // business id. This local hint can only refuse, never ACK.
             if !matches!(
@@ -120,7 +196,7 @@ impl Projection {
                 state::Status::Unknown
             ) || self
                 .ledger
-                .resolve(base.authority, key.subject, op(claim), None)?
+                .resolve(base.authority, key.subject, operation, None)?
                 != state::Resolution::Unknown
             {
                 return Err(Error::LookupRequired);
@@ -133,10 +209,28 @@ impl Projection {
         }
         let mut local = self.local.borrow_mut();
         let (candidate, physical) = local.owner.prepare_sealed(&claims)?;
-        let action = Action::Write(writes.iter().map(|w| w.request.key).collect(), candidate);
+        let action = match events {
+            None => Action::Write(writes.iter().map(|w| w.request.key).collect(), candidate),
+            Some(items) => Action::Events(items.to_vec(), candidate),
+        };
         let data = action.encode(self.seed, base);
         local.pinned = Some((Ticket::new(index, &data), physical));
         Ok(data)
+    }
+
+    fn adopt(
+        &mut self,
+        candidate: &sql::Candidate,
+        approved: sql::Head,
+        data: state::Batch,
+    ) -> Result<()> {
+        self.events
+            .apply(&mut self.ledger, &data)
+            .map_err(event_error)?;
+        // No read, reply or packet may escape if physical adoption fails.
+        self.local.get_mut().owner.apply(candidate, approved)?;
+        self.adopted = approved;
+        Ok(())
     }
 
     fn decide(&mut self, basis: Digest, action: Action) -> Result<Head> {
@@ -168,11 +262,15 @@ impl Projection {
             Action::Write(keys, candidate) => {
                 let approved = candidate.commitment()?;
                 let data = batch(head, keys, &candidate, approved);
-                self.ledger.apply(&data)?;
-                // If this fails the Raft host isolates the entire projection.
-                // No reply, subsequent state or peer message can escape.
-                self.local.get_mut().owner.apply(&candidate, approved)?;
-                self.adopted = approved;
+                self.adopt(&candidate, approved, data)?;
+            }
+            Action::Events(writes, candidate) => {
+                let approved = candidate.commitment()?;
+                let items = writes
+                    .iter()
+                    .map(|w| (w.request(), w.operation(), Some(w.change_bytes())));
+                let data = complete(head, &candidate, approved, items);
+                self.adopt(&candidate, approved, data)?;
             }
         }
         Ok(self.head())
@@ -246,6 +344,9 @@ impl Projection {
                 if self.adopted_head().is_none() {
                     return Ok(Answer::PendingApply);
                 }
+                if !self.events.allows_claim(task, subject, None) {
+                    return Err(Reject::Denied);
+                }
                 let row = task
                     .checked_sub(1)
                     .and_then(|index| rows.get(usize::from(index)))
@@ -282,10 +383,104 @@ impl Projection {
         }
     }
 
+    fn read_events(&self, query: EventQuery) -> events::Result<EventAnswer> {
+        let head = self.adopted_head().ok_or(EventError::Inconsistent)?;
+        let ledger = &self.ledger;
+        let events = &self.events;
+        Ok(match query {
+            EventQuery::Row { access, task } => {
+                EventAnswer::Row(events.row(ledger, access, task)?.cloned().map(Box::new))
+            }
+            EventQuery::Search {
+                access,
+                model,
+                tag,
+                embedding,
+                k,
+            } => {
+                let hits = events.search(
+                    ledger,
+                    access,
+                    events::Search {
+                        model,
+                        tag,
+                        embedding: &embedding,
+                        k,
+                    },
+                )?;
+                EventAnswer::Hits(
+                    hits.into_iter()
+                        .map(|h| EventHit {
+                            task: h.row.task,
+                            revision: h.row.revision,
+                            stamp: h.row.stamp,
+                            score: h.score,
+                        })
+                        .collect(),
+                )
+            }
+            EventQuery::Watch {
+                access,
+                previous,
+                limit,
+            } => {
+                let page = events.page(
+                    ledger,
+                    access,
+                    previous.as_ref().map(|v| v.as_slice()),
+                    limit,
+                )?;
+                return page.events(ledger).map(|rows| EventAnswer::Page {
+                    snapshot_cut: page.snapshot_cut(),
+                    covered_through: page.covered_through(),
+                    resume: page.resume().try_into().expect("fixed cursor"),
+                    events: rows.iter().copied().cloned().collect(),
+                });
+            }
+            EventQuery::Resolve { access, write } => {
+                ledger.authorize(access.head, access.subject)?;
+                if access.subject != write.request().key.subject
+                    || access.project != write.project()
+                {
+                    return Err(EventError::Denied);
+                }
+                EventAnswer::Operation(ledger.resolve(
+                    head.authority,
+                    access.subject,
+                    write.operation(),
+                    Some(head),
+                )?)
+            }
+            EventQuery::Install { access, path } => {
+                let inbox = events::Inbox::create(&path, ledger, access)?;
+                return inbox.checkpoint().map(EventAnswer::Installed);
+            }
+            EventQuery::Deliver {
+                access,
+                path,
+                minimum,
+                limit,
+            } => {
+                let mut inbox = events::Inbox::recover(&path, ledger, access, minimum)?;
+                let page = inbox
+                    .resume()
+                    .and_then(|cursor| events.page(ledger, access, cursor, limit))?;
+                let receipt = page.deliver(ledger, access, &mut inbox)?;
+                return inbox.count().map(|count| EventAnswer::Delivered {
+                    receipt,
+                    resume: page.resume().try_into().expect("fixed cursor"),
+                    count,
+                });
+            }
+        })
+    }
+
     fn adopted_head(&self) -> Option<Head> {
         let head = self.head();
-        (self.adopted.cut == head.cut && self.local.borrow().owner.head() == Ok(self.adopted))
-            .then_some(head)
+        (self.adopted.cut == head.cut
+            && self.local.borrow().owner.head() == Ok(self.adopted)
+            && self.events.at_head(head))
+        .then_some(head)
     }
 }
 
