@@ -103,6 +103,8 @@ class ScopeTests(unittest.TestCase):
         ).rstrip(b"\0").split(b"\0")
         self.assertIn(b"clients/node/src/client.js", files)
         self.assertIn(b"clients/python/src/ahadb_cloud.py", files)
+        self.assertIn(b"clients/python/src/_ahadb_events.py", files)
+        self.assertIn(b"clients/python/tests/test_events.py", files)
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/clients.yml").read_text()
         self.assertNotIn("needs.select", workflow)
         self.assertIn("  pull_request:\n", workflow)

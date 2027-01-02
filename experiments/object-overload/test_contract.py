@@ -34,6 +34,9 @@ def arrivals_fixture():
                   'state': 'committed' if item['lane'] == 'hot' and not rejected else None,
                   'error': {'code': 'BACKPRESSURE', 'name': 'RemoteError'} if rejected else None}
         calls[item['id']] = {'item': item, 'begin': begin, 'finish': finish,
+                             'sent': {'monotonic_ns': str(scheduled + 3_000_000)},
+                             'terminal': {'dispatched_ns': str(scheduled + 4_000_000),
+                                          'monotonic_ns': str(scheduled + 18_000_000)},
                              'category': 'rejected' if rejected else 'success'}
         history.append({'event': 'call_offered', 'id': item['id'], 'monotonic_ns': str(scheduled + 1_000_000),
                         'scheduled_ns': str(scheduled), 'active': 1})
@@ -129,6 +132,8 @@ class ArrivalTests(unittest.TestCase):
         self.assertEqual(result['offered'], 1140)
         self.assertEqual(len(result['progress_windows']), 6)
         self.assertEqual(result['scheduled_per_second'], 38)
+        self.assertEqual(result['offer_lag_ms']['maximum'], 2)
+        self.assertEqual(result['dispatch_lag_ms']['maximum'], 4)
 
     def test_missing_offer_cannot_disappear_from_denominator(self):
         self.rejected('offered-denominator', lambda _calls, history: history.pop(10))
@@ -139,6 +144,23 @@ class ArrivalTests(unittest.TestCase):
     def test_generation_delay_is_bounded_against_original_time(self):
         self.rejected('offered-rate-not-reached', lambda calls, _history:
                       calls['overload-hot-0']['begin'].update(monotonic_ns=str(2_000_000_001)))
+
+    def test_timely_sdk_entry_cannot_hide_a_late_fetch(self):
+        calls, history = arrivals_fixture()
+        entry = calls['overload-hot-0']
+        entry['terminal'].update(dispatched_ns='2000000000', monotonic_ns='2000000002')
+        entry['finish']['monotonic_ns'] = '2000000003'
+        self.assertEqual(o.arrivals(calls, history)['dispatch_lag_ms']['maximum'], 1000)
+        entry['terminal']['dispatched_ns'] = '2000000001'
+        with self.assertRaises(o.Rejected) as rejected:
+            o.arrivals(calls, history)
+        self.assertEqual(rejected.exception.rule, 'dispatch-rate-not-reached')
+
+    def test_missing_or_reordered_fetch_stamp_fails_closed(self):
+        for stamp in (None, False, '', '1003000000', '1018000000', '1' * 21):
+            with self.subTest(stamp=stamp):
+                self.rejected('dispatch-clock', lambda calls, _history:
+                              calls['overload-hot-0']['terminal'].update(dispatched_ns=stamp))
 
     def test_no_backpressure_does_not_claim_overload_was_tested(self):
         def change(calls, _history):

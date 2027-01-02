@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './test_journal.mjs';
 import test from 'node:test';
 import { runArrivals } from './schedule.mjs';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
