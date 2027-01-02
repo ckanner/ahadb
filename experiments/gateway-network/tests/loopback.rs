@@ -1,5 +1,8 @@
 //! Real TLS over one loopback TCP socket. The recorder is neither a database
 //! nor an authority for success. It can only attest which calls reached it.
+#[path = "support/close.rs"]
+mod close;
+
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -85,7 +88,8 @@ struct Pair {
     gateway: Arc<Gateway<Recorder>>,
     backend: Arc<Recorder>,
     observed: mpsc::Receiver<(Action, u128, u128)>,
-    client: TlsStream<TcpStream>,
+    client: TlsStream<close::Socket>,
+    retired: close::Retired,
     server: tokio::task::JoinHandle<Result<(), TransportError>>,
 }
 
@@ -147,6 +151,7 @@ async fn connect(h2: bool, slots: u16) -> Pair {
     drop(listener);
     socket.set_nodelay(true).unwrap();
     peer.set_nodelay(true).unwrap();
+    let (socket, peer, retired) = close::pair(socket, peer);
     let server = tokio::spawn(gateway.reserve().unwrap().serve(peer));
     let connector = TlsConnector::from(Arc::new(client_tls));
     let client = connector
@@ -167,6 +172,7 @@ async fn connect(h2: bool, slots: u16) -> Pair {
         backend,
         observed,
         client,
+        retired,
         server,
     }
 }
@@ -229,6 +235,7 @@ async fn multiplex_one_eight_thirty_two_mixed_principals_on_one_socket() {
             backend,
             mut observed,
             mut client,
+            retired,
             server,
         } = connect(true, 32).await;
         let (caller, driver) = h2::client::handshake(&mut client).await.unwrap();
@@ -278,6 +285,8 @@ async fn multiplex_one_eight_thirty_two_mixed_principals_on_one_socket() {
             assert!(caller.ready().await.is_err());
         });
         done.unwrap();
+        drop(client);
+        assert!(retired.complete(), "both TCP write halves must close");
     })
     .await
     .unwrap()
@@ -291,6 +300,7 @@ async fn stream_reset_keeps_budget_and_resolution_is_a_separate_backend_command(
             backend,
             mut observed,
             mut client,
+            retired,
             server,
         } = connect(true, 1).await;
         let (caller, driver) = h2::client::handshake(&mut client).await.unwrap();
@@ -324,6 +334,8 @@ async fn stream_reset_keeps_budget_and_resolution_is_a_separate_backend_command(
             assert_eq!(server.await.unwrap(), Ok(()));
         });
         done.unwrap();
+        drop(client);
+        assert!(retired.complete(), "both TCP write halves must close");
     })
     .await
     .unwrap()
@@ -337,6 +349,7 @@ async fn deadlines_before_and_after_dispatch_are_distinct() {
             backend,
             mut observed,
             mut client,
+            retired,
             server,
         } = connect(true, 1).await;
         let (mut caller, driver) = h2::client::handshake(&mut client).await.unwrap();
@@ -370,6 +383,8 @@ async fn deadlines_before_and_after_dispatch_are_distinct() {
             assert_eq!(server.await.unwrap(), Ok(()));
         });
         done.unwrap();
+        drop(client);
+        assert!(retired.complete(), "both TCP write halves must close");
     })
     .await
     .unwrap()
@@ -383,6 +398,7 @@ async fn http1_reauthenticates_every_keep_alive_request() {
             backend,
             mut observed,
             mut client,
+            retired,
             server,
         } = connect(false, 2).await;
         let (mut sender, driver) = hyper::client::conn::http1::handshake(TokioIo::new(&mut client))
@@ -418,6 +434,8 @@ async fn http1_reauthenticates_every_keep_alive_request() {
             assert_eq!(server.await.unwrap(), Ok(()));
         });
         done.unwrap();
+        drop(client);
+        assert!(retired.complete(), "both TCP write halves must close");
     })
     .await
     .unwrap()
@@ -431,6 +449,7 @@ async fn zero_receive_window_is_charged_until_reset_and_connection_can_recover()
             backend,
             mut observed,
             mut client,
+            retired,
             server,
         } = connect(true, 1).await;
         let (caller, driver) = h2::client::Builder::new()
@@ -473,19 +492,98 @@ async fn zero_receive_window_is_charged_until_reset_and_connection_can_recover()
             assert_eq!(server.await.unwrap(), Ok(()));
         });
         done.unwrap();
+        drop(client);
+        assert!(retired.complete(), "both TCP write halves must close");
     })
     .await
     .unwrap()
 }
 
+// When HTTP/2 has an empty send queue it can finish with Ok on a
+// transport EOF. The missing shutdown must still fail our close check.
+async fn reject_truncated_tls() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Pair {
+        mut client,
+        server,
+        retired,
+        mut observed,
+        ..
+    } = connect(true, 1).await;
+    client
+        .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .unwrap();
+    client
+        .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+        .await
+        .unwrap(); // Empty SETTINGS.
+    client.flush().await.unwrap();
+    let mut header = [0; 9];
+    client.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[3], 4); // Gateway SETTINGS after the TLS handshake.
+    // End just the TCP writer without TLS close_notify. Keep the read
+    // half live to cause a deterministic EOF instead of an OS-specific reset.
+    client.get_mut().0.shutdown().await.unwrap();
+    assert_eq!(server.await.unwrap(), Ok(()));
+    drop(client);
+    assert!(!retired.complete());
+    assert!(observed.try_recv().is_err());
+}
+
+// Malformed HTTP/2 must not become a successful drain even when handling
+// the application response has already begun.
+async fn reject_interrupted_response() {
+    use tokio::io::AsyncWriteExt;
+    let Pair {
+        gateway,
+        backend,
+        mut client,
+        server,
+        retired,
+        mut observed,
+    } = connect(true, 1).await;
+    let (caller, mut driver) = h2::client::handshake(&mut client).await.unwrap();
+    let (reply, _stream) = start(
+        &caller,
+        request("transaction", 8, ALPHA, 8000),
+        Some(Bytes::from_static(INPUT)),
+    )
+    .await;
+    tokio::select! {
+        result=&mut driver => panic!("client ended before dispatch: {result:?}"),
+        call=observed.recv()=>assert_eq!(call.unwrap(),(Action::Transaction,1,8)),
+    }
+    assert_eq!(gateway.in_flight(), (1, 0));
+    drop(driver);
+    // A PING must carry exactly eight bytes. Keep the client TLS stream
+    // open until the server rejects this zero-length payload.
+    client
+        .write_all(&[0, 0, 0, 6, 0, 0, 0, 0, 0])
+        .await
+        .unwrap();
+    client.flush().await.unwrap();
+    assert_eq!(server.await.unwrap(), Err(TransportError::Http));
+    assert!(reply.await.is_err());
+    drop(client);
+    assert!(!retired.complete());
+    assert_eq!(gateway.in_flight(), (1, 0));
+    backend.release.add_permits(1);
+    empty(&gateway).await;
+    assert!(observed.try_recv().is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drain_completes_the_admitted_stream_before_goaway() {
     timeout(WALL, async {
+        reject_truncated_tls().await;
+        reject_interrupted_response().await;
         let Pair {
             gateway,
             backend,
             mut observed,
             mut client,
+            retired,
             server,
         } = connect(true, 1).await;
         let (caller, driver) = h2::client::handshake(&mut client).await.unwrap();
@@ -508,6 +606,8 @@ async fn drain_completes_the_admitted_stream_before_goaway() {
             assert_eq!(gateway.in_flight(), (0, 0));
         });
         done.unwrap();
+        drop(client);
+        assert!(retired.complete(), "both TCP write halves must close");
     })
     .await
     .unwrap()
