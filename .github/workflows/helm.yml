@@ -52,7 +52,7 @@ jobs:
         run: |
           report="$RUNNER_TEMP/helm.log"
           PYTHONPATH="$PWD/deploy/.test-tools/vendor/deps" python -B deploy/tests/verify.py | tee "$report"
-          test "$(wc -l < "$report")" = 7
+          test "$(wc -l < "$report")" -eq 7
           for mode in defaults overrides; do
             for pair in 'eks 1\.36\.8' 'eks 1\.37\.4' 'vke 1\.36\.8'; do
               grep -Ex "$pair $mode valid=33 sha256=[0-9a-f]{64}" "$report"
