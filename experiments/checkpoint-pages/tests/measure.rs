@@ -244,3 +244,168 @@ fn committed_volume_rolls() {
         p(&phases[3], 50)
     );
 }
+
+// Keep the same commits and one partially committed suffix in two independent
+// volumes. Alternate which arm runs first. The worker is actually dispatched
+// before the hot append; its join is not counted as owner thread CPU time.
+const FOLLOW: u64 = 8;
+
+fn advance(volume: &mut Volume, high: u64, commit: u64) -> ahadb_checkpoint::Progress {
+    let start = volume.progress(GROUP).unwrap().last_index + 1;
+    let entries = (start..=high)
+        .map(|index| Entry {
+            index,
+            term: 1,
+            data: index.to_be_bytes().repeat(14).into(),
+            ..Entry::default()
+        })
+        .collect::<Vec<_>>();
+    let p = volume
+        .persist(
+            GROUP,
+            &entries,
+            Some(&HardState {
+                term: 1,
+                vote: 1,
+                commit,
+                ..HardState::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(p.commit, commit);
+    assert_eq!(p.last_index, high);
+    p
+}
+
+#[derive(Default)]
+struct Sample {
+    reserve: u128,
+    worker: u128,
+    append: u128,
+    publish: u128,
+    wall: u128,
+}
+
+impl Sample {
+    fn owner(&self) -> u128 {
+        self.reserve + self.publish
+    }
+}
+
+fn timed_roll(volume: &mut Volume, cut: Anchor, bytes: &[u8], detached: bool) -> Sample {
+    let input = detached.then(|| bytes.to_vec());
+    let opened = Instant::now();
+    let mut sample = Sample::default();
+    let mut worker = None;
+    if let Some(raw) = input {
+        let job = volume.prepare_roll(GROUP, cut, raw).unwrap();
+        worker = Some(std::thread::spawn(move || {
+            let start = Instant::now();
+            let prepared = job.run().unwrap();
+            (prepared, start.elapsed().as_micros())
+        }));
+        sample.reserve = opened.elapsed().as_micros();
+    }
+    let start = Instant::now();
+    let tip = advance(volume, cut.index + FOLLOW, cut.index + FOLLOW / 2);
+    sample.append = start.elapsed().as_micros();
+    let prepared = worker.map(|t| {
+        let (ready, time) = t.join().unwrap();
+        sample.worker = time;
+        ready
+    });
+    let start = Instant::now();
+    if let Some(ready) = prepared {
+        volume.publish_prepared(ready, &mut |_| {}).unwrap();
+    } else {
+        volume.compact(GROUP, cut, bytes, &mut |_| {}).unwrap();
+    }
+    sample.publish = start.elapsed().as_micros();
+    sample.wall = opened.elapsed().as_micros();
+    assert_eq!(volume.progress(GROUP).unwrap(), tip);
+    assert_eq!(volume.anchor(), Some(cut));
+    sample
+}
+
+#[test]
+fn paired_live_rolls() {
+    let rounds: usize = std::env::var("AHADB_PREPARED_ROUNDS")
+        .unwrap_or_else(|_| "4".into())
+        .parse()
+        .unwrap();
+    assert!((1..=AUDIT_ROWS / WIDTH).contains(&rounds));
+    let started = Instant::now();
+    let temp = tempfile::tempdir().unwrap();
+    let roots = ["direct", "worker"].map(|name| temp.path().join(name));
+    let mut volumes = roots
+        .each_ref()
+        .map(|root| Volume::create(root, ID, &[GROUP]).unwrap());
+    let mut image = body();
+    let mut samples = [Vec::new(), Vec::new()];
+    println!("round,bytes,arm,reserve_us,worker_us,append_us,publish_us,owner_us,wall_us");
+    for round in 1..=rounds {
+        assert!(started.elapsed() < Duration::from_secs(900));
+        let high = (round * WIDTH) as u64;
+        let rows = AUDIT_ROWS - (rounds - round) * WIDTH;
+        let bytes = &mut image[..HEADER + rows * ROW + TAIL];
+        bytes[..8].copy_from_slice(&high.to_be_bytes());
+        let tail = HEADER + rows * ROW;
+        let mutation = 1 + (round % 254) as u8;
+        for b in &mut bytes[tail..] {
+            *b ^= mutation;
+        }
+        let committed = advance(&mut volumes[0], high, high);
+        assert_eq!(advance(&mut volumes[1], high, high), committed);
+        let cut = anchor(committed, image_digest(bytes));
+        for arm in [(round - 1) % 2, round % 2] {
+            let s = timed_roll(&mut volumes[arm], cut, bytes, arm == 1);
+            println!(
+                "{round},{},{arm},{},{},{},{},{},{}",
+                bytes.len(),
+                s.reserve,
+                s.worker,
+                s.append,
+                s.publish,
+                s.owner(),
+                s.wall
+            );
+            samples[arm].push(s);
+        }
+        let tip = volumes[0].progress(GROUP).unwrap();
+        assert_eq!(volumes[1].progress(GROUP).unwrap(), tip);
+        for index in high + 1..=tip.last_index {
+            let a = volumes[0].entry(GROUP, index).unwrap().unwrap();
+            assert_eq!(a.data.as_ref(), index.to_be_bytes().repeat(14));
+            assert_eq!(volumes[1].entry(GROUP, index).unwrap(), Some(a));
+        }
+        if round == rounds {
+            drop(volumes);
+            for root in &roots {
+                let (reopened, actual) =
+                    Volume::recover_roll(root, ID, (GROUP, tip), cut, Recovery::Strict).unwrap();
+                assert_eq!(actual.unwrap().bytes, bytes);
+                assert_eq!(reopened.progress(GROUP).unwrap(), tip);
+            }
+            break;
+        }
+        for b in &mut bytes[tail..] {
+            *b ^= mutation;
+        }
+    }
+    for (arm, values) in samples.iter().enumerate() {
+        let owner = values.iter().map(Sample::owner).collect::<Vec<_>>();
+        let publish = values.iter().map(|s| s.publish).collect::<Vec<_>>();
+        let append = values.iter().map(|s| s.append).collect::<Vec<_>>();
+        let wall = values.iter().map(|s| s.wall).collect::<Vec<_>>();
+        println!(
+            "PAIRED,rounds={rounds},arm={arm},owner_p50_us={},p95_us={},p99_us={},publish_p50_us={},append_p50_us={},wall_p50_us={},wall_p95_us={}",
+            p(&owner, 50),
+            p(&owner, 95),
+            p(&owner, 99),
+            p(&publish, 50),
+            p(&append, 50),
+            p(&wall, 50),
+            p(&wall, 95)
+        );
+    }
+}

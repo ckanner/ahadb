@@ -34,7 +34,7 @@ jobs:
               log-comparison 2 1
           - lane: storage
             suites: |
-              checkpoint-pages 1 2
+              checkpoint-pages 2 3
               rotation-restart 1
               rolling-recovery 6
               raft-io-restart 1
@@ -169,6 +169,16 @@ jobs:
             test "$(grep -Fxc 'EVENT_CLAIM tls=h2 concurrent=3 revoked=denied replay=exact cancel=checked' "$report")" = 1
           fi
           if [[ "$PROBE" == checkpoint-pages ]]; then
+            for arm in 0 1; do
+              test "$(grep -c "^PAIRED,rounds=4,arm=$arm," "$report")" = 1
+            done
+            diff -u <(printf '%s\n' \
+              'PREPARE,kill,Reserved,selected=1,commit=2,last=2' \
+              'PREPARE,kill,Detached,selected=1,commit=2,last=2' \
+              'PREPARE,kill,Appended,selected=1,commit=3,last=4' \
+              'PREPARE,kill,GenerationDurable,selected=1,commit=3,last=4' \
+              'PREPARE,kill,PointerStaged,selected=1,commit=3,last=4' \
+              'PREPARE,kill,PointerDurable,selected=2,commit=3,last=4') <(grep '^PREPARE,kill,' "$report")
             test "$(grep -c '^COST,rounds=4,' "$report")" = 1
             test "$(grep -c '^SYNC,samples=' "$report")" = 1
             diff -u <(printf '%s\n' 'PAGES,kill,GenerationDurable,selected=1' 'PAGES,kill,PointerStaged,selected=1' 'PAGES,kill,PointerDurable,selected=2') <(grep '^PAGES,kill,' "$report")

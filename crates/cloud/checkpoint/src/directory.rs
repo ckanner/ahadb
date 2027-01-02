@@ -1,11 +1,13 @@
 //! Files are private to the allocating process. A volume root is an
 //! exclusive lock domain even while the inner engine is still opening.
+use crate::roll::Reservation;
 use crate::{Error, Result};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 // All phases share one barrier implementation, including local error paths.
 pub(super) type Barrier<'a> = &'a mut dyn FnMut(&File) -> io::Result<()>;
@@ -16,7 +18,8 @@ const PENDING: &str = "pending";
 
 pub(super) struct Directory {
     pub(super) root: PathBuf,
-    pub(super) lock: File,
+    pub(super) lock: Arc<File>,
+    pub(super) reserved: Option<Arc<Reservation>>,
     pub(super) active: Option<u64>,
 }
 
@@ -41,7 +44,8 @@ impl Directory {
         lock.try_lock().map_err(io::Error::from)?;
         Ok(Self {
             root,
-            lock,
+            lock: Arc::new(lock),
+            reserved: None,
             active: None,
         })
     }
@@ -51,7 +55,7 @@ impl Directory {
     }
 
     pub(super) fn check_layout(&self) -> Result<()> {
-        if self.active.is_some() {
+        if self.active.is_some() || self.reserved.is_some() {
             return self.rolled_layout();
         }
         let entries = fs::read_dir(&self.root)?;

@@ -432,6 +432,27 @@ impl Volume {
         })
     }
 
+    /// Finish an independently built, empty-suffix generation. Only its
+    /// certified prefix is reusable. The live source owns the current vote,
+    /// term, commit and every retained (including uncommitted) entry.
+    /// Consume and close the target before the caller reopens it by path.
+    pub fn finish_roll(&mut self, group: Group, anchor: Anchor, mut target: Self) -> Result<()> {
+        let staged = target.slot(group)?;
+        if self.identity != target.identity
+            || staged.anchor != Some(anchor)
+            || staged.progress.last_index != anchor.index
+        {
+            return Err(Error::Mismatch);
+        }
+        target.verify_live()?;
+        self.verify_live()?;
+        let (slot, base) = self.cut(group, anchor)?;
+        if staged.progress != base.progress {
+            target.persist(group, &[], Some(&base.progress.hard_state()))?;
+        }
+        self.on_disk(|old| old.copy_suffix(slot, group, anchor.index, &mut target))
+    }
+
     // Keep at most one bounded write batch, even with a long tail.
     fn copy_suffix(&self, slot: Slot, group: Group, floor: u64, next: &mut Self) -> Result<()> {
         let mut batch = Vec::new();
