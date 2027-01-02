@@ -63,7 +63,7 @@ impl Runtime {
         let image = r.blob()?;
         let log = r.blob()?;
         let cuts = head.cut.checked_sub(closed).ok_or(Error::Inconsistent)?;
-        if cuts >= MAX_CUT || charged > MAX_RETAINED_BYTES - MAX_BATCH_BYTES {
+        if generation_due(cuts, charged) {
             return Err(Error::Limit);
         }
         let overhead = charged

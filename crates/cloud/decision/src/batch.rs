@@ -105,17 +105,71 @@ impl Batch {
     }
 }
 
+/// Metadata retained by a *certified* recovery image. Physical frames may
+/// already be folded into the database image, never make substitute frames.
+#[derive(Clone, Copy)]
+pub struct ReceiptMetadata<'a> {
+    pub request: Request,
+    pub operation: Option<Operation>,
+    pub guard: Option<(Id, u64)>,
+    pub frame_bytes: u64,
+    pub result: &'a [u8],
+    pub event_bytes: u64,
+}
+
+impl<'a> From<&'a Member> for ReceiptMetadata<'a> {
+    fn from(m: &'a Member) -> Self {
+        Self {
+            request: m.request,
+            operation: m.operation,
+            guard: m.guard,
+            frame_bytes: m.delta.len() as u64,
+            result: &m.result,
+            event_bytes: m.events.len() as u64,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Live(&'a Batch),
+    Certified(&'a [ReceiptMetadata<'a>], Digest),
+}
+
+impl<'a> Source<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Live(b) => b.members.len(),
+            Self::Certified(m, _) => m.len(),
+        }
+    }
+
+    fn at(self, index: usize) -> ReceiptMetadata<'a> {
+        match self {
+            Self::Live(b) => ReceiptMetadata::from(&b.members[index]),
+            Self::Certified(m, _) => m[index],
+        }
+    }
+
+    fn root(self) -> Digest {
+        match self {
+            Self::Live(b) => b.commitment(),
+            Self::Certified(_, root) => root,
+        }
+    }
+}
+
 impl Ledger {
-    fn validate(&self, batch: &Batch) -> Result<u64, Reject> {
-        self.check(batch.base)?;
+    fn validate(&self, base: Head, batch: Source<'_>) -> Result<u64, Reject> {
+        self.check(base)?;
         if !self.active {
             return Err(Reject::Inactive);
         }
-        if batch.members.is_empty() {
+        if batch.len() == 0 {
             return Err(Reject::Empty);
         }
         let slots = self.limits.max_entries.get() - self.committed;
-        if batch.members.len() > slots.min(self.limits.max_members.get()) as usize {
+        if batch.len() > slots.min(self.limits.max_members.get()) as usize {
             return Err(Reject::Capacity);
         }
         let mut keys = BTreeSet::new();
@@ -127,7 +181,8 @@ impl Ledger {
             .min(self.limits.max_retained_bytes - self.used);
         let initial = remaining;
         let mut end = self.offset;
-        for m in &batch.members {
+        for index in 0..batch.len() {
+            let m = batch.at(index);
             match self.find(m.request)? {
                 Some(Terminal::Receipt { .. }) => return Err(Reject::AlreadyCommitted),
                 Some(Terminal::Cancelled) => return Err(Reject::Cancelled),
@@ -147,13 +202,9 @@ impl Ledger {
                     return Err(Reject::GuardConflict);
                 }
             }
-            end = end
-                .checked_add(m.delta.len() as u64)
-                .ok_or(Reject::Exhausted)?;
-            for field in [&m.delta, &m.result, &m.events] {
-                remaining = remaining
-                    .checked_sub(field.len() as u64)
-                    .ok_or(Reject::Capacity)?;
+            end = end.checked_add(m.frame_bytes).ok_or(Reject::Exhausted)?;
+            for size in [m.frame_bytes, m.result.len() as u64, m.event_bytes] {
+                remaining = remaining.checked_sub(size).ok_or(Reject::Capacity)?;
             }
         }
         Ok(initial - remaining)
@@ -164,12 +215,31 @@ impl Ledger {
     /// Persist the entry (including event envelopes) and applied state before
     /// advertising progress. A fresh authorization and view check precede reply.
     pub fn apply(&mut self, batch: &Batch) -> Result<Head, Reject> {
-        let cost = self.validate(batch)?;
+        self.commit(batch.base, Source::Live(batch))
+    }
+
+    /// Reconstruct one already authenticated cut in an isolated projection.
+    /// Only the trusted recovery driver may supply the certified commitment.
+    /// The caller verifies the exact physical generation before publication.
+    /// This method neither recomputes the retired frames nor grants authority
+    /// to replace a live decision.
+    pub fn restore_members(
+        &mut self,
+        base: Head,
+        approved: Digest,
+        members: &[ReceiptMetadata<'_>],
+    ) -> Result<Head, Reject> {
+        self.commit(base, Source::Certified(members, approved))
+    }
+
+    fn commit(&mut self, base: Head, batch: Source<'_>) -> Result<Head, Reject> {
+        let cost = self.validate(base, batch)?;
         let cut = self.head.cut.checked_add(1).ok_or(Reject::Exhausted)?;
-        let root = batch.commitment();
+        let root = batch.root();
         // No fallible protocol steps below this line. All counters and ordinals
         // are bounded by the validated per-scope and per-batch limits.
-        for (ordinal, m) in batch.members.iter().enumerate() {
+        for ordinal in 0..batch.len() {
+            let m = batch.at(ordinal);
             if let Some(op) = m.operation {
                 self.operations.insert(
                     op.id,
@@ -184,8 +254,8 @@ impl Ledger {
             if let Some((guard, _)) = m.guard {
                 self.guards.insert(guard, cut);
             }
-            let frame_bytes = m.delta.len() as u64;
-            let event_bytes = m.events.len() as u64;
+            let frame_bytes = m.frame_bytes;
+            let event_bytes = m.event_bytes;
             self.offset += frame_bytes;
             self.event_bytes += event_bytes;
             let receipt = Terminal::Receipt {
@@ -193,13 +263,13 @@ impl Ledger {
                 ordinal: ordinal as u32,
                 frame_bytes,
                 event_bytes,
-                result: m.result.clone(),
+                result: m.result.into(),
             };
             self.terminals
                 .insert(m.request.key, (m.request.fingerprint, receipt));
         }
         self.used += cost;
-        self.committed += batch.members.len() as u32;
+        self.committed += batch.len() as u32;
         self.head = Head {
             cut,
             root,

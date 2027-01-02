@@ -12,7 +12,7 @@ const MEMBER: u128 = 105 + 15 + 60 + 6 + 118;
 const CUT: u128 = 32 + 32 + OUTCOME;
 const UNAPPLIED: u128 = CUT + MEMBER * sql::MAX_MEMBERS as u128 + raft::MAX_COMMAND as u128;
 
-const REJECTIONS: [Reject; 14] = [
+pub(super) const REJECTIONS: [Reject; 14] = [
     Reject::Fenced,
     Reject::Inactive,
     Reject::StaleBase,
@@ -47,11 +47,16 @@ pub(super) fn reserve_controls(windows: usize, limits: Limits) -> u128 {
 
 impl Projection {
     fn reserve(&self, growth: u128) -> Result<()> {
-        let occupied = HEADER
-            + sql::MAX_IMAGE_BYTES as u128
-            + self.ledger.snapshot_size()
-            + self.events.snapshot_size()
-            + OUTCOME * self.outcomes.len() as u128;
+        let logical = match &self.history {
+            Some(h) => (history::HEADER + h.len()) as u128,
+            None => {
+                HEADER
+                    + self.ledger.snapshot_size()
+                    + self.events.snapshot_size()
+                    + OUTCOME * self.outcomes.len() as u128
+            }
+        };
+        let occupied = logical + sql::MAX_IMAGE_BYTES as u128;
         if occupied + growth > MAX_BYTES as u128 {
             return Err(Reject::Capacity.into());
         }
@@ -95,11 +100,26 @@ impl Projection {
             return Err(Error::Inconsistent);
         }
         self.verify_image()?;
-        let mut w = Writer::new(FORMAT);
+        let mut w = Writer::new(if self.history.is_some() {
+            history::FORMAT
+        } else {
+            FORMAT
+        });
         w.put(&self.seed);
         w.put(&group.group.get().to_be_bytes());
         w.put(&group.group_incarnation.get().to_be_bytes());
         w.put(&index.to_be_bytes());
+        if let Some(h) = &self.history {
+            let physical = self.local.borrow().owner.snapshot()?;
+            h.write(
+                &mut w,
+                self.head().root,
+                self.adopted.root,
+                self.outcomes.len(),
+                &physical,
+            );
+            return w.finish().map_err(Error::from);
+        }
         let (Ok(physical), Ok(logical), Ok(history)) = (
             self.local.borrow().owner.snapshot(),
             self.ledger.snapshot(),
@@ -147,13 +167,26 @@ impl Projection {
         // The private Machine callback runs only after the host has certified
         // the complete image and its index. Child digests refer to those exact
         // authenticated slices. They are not independent sources of authority.
-        let mut r = Reader::open(bytes, digest(bytes), FORMAT)?;
+        let compact = bytes.starts_with(history::FORMAT);
+        let mut r = Reader::open(
+            bytes,
+            digest(bytes),
+            if compact { history::FORMAT } else { FORMAT },
+        )?;
         if r.fixed::<32>()? != self.seed
             || r.id()? != group.group
             || r.id()? != group.group_incarnation
             || r.u64()? != index
         {
             return Err(Error::Inconsistent);
+        }
+        if compact {
+            let native = r.u32()? as usize;
+            let (prefix, physical) = r.split_suffix(native)?;
+            let next = self.load_journal(index, physical, prefix)?;
+            next.verify_image()?;
+            *self = next;
+            return Ok(());
         }
         let physical = r.blob()?;
         let logical = r.blob()?;
@@ -192,6 +225,7 @@ impl Projection {
                 pinned: None,
             }),
             applied: index,
+            history: None,
             outcomes: BTreeMap::new(),
         };
         next.load_outcomes(&mut r)?;

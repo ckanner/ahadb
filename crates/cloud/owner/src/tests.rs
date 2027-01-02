@@ -703,6 +703,7 @@ fn physical_generations_advance_after_sixty_four_cuts_without_resetting_offsets(
         assert_eq!(writer.snapshot().unwrap(), follower.snapshot().unwrap());
         if target.cut == MAX_CUT {
             assert_eq!(writer.materialized().unwrap(), (MAX_CUT, offset));
+            assert_eq!(writer.generation_bytes(), Ok(0));
             assert!(writer.log.is_empty());
             assert_eq!(writer.charged, 0);
             follower = reopen(&seed, &follower.snapshot().unwrap()).unwrap();
@@ -732,6 +733,7 @@ fn physical_generations_advance_after_sixty_four_cuts_without_resetting_offsets(
     );
     failed(follower.snapshot(), Error::Isolated);
     failed(follower.materialized(), Error::Isolated);
+    failed(follower.generation_bytes(), Error::Isolated);
     failed(follower.offset(), Error::Isolated);
 }
 

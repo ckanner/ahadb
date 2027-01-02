@@ -1480,3 +1480,85 @@ fn restore_revalidates_membership_order_and_all_event_receipt_bindings() {
     d.p.events[0].change = embed(0.0, 0.0, 1536);
     assert_eq!(d.p.snapshot(), Err(Invalid));
 }
+
+#[test]
+fn rebuild_stages_existing_replies_under_the_live_event_rules() {
+    let mut cold = ledger();
+    let base = cold.head();
+    assert!(Restorer::new(Head { cut: 1, ..base }, limits()).is_err());
+    let empty = Restorer::new(base, limits()).unwrap().finish([0; 32]);
+    assert_eq!(empty.physical_root(), None);
+    let mut builder = Restorer::new(base, limits()).unwrap();
+    let mut wrong = ledger();
+    wrong.revoke(wrong.head().authority, id(20)).unwrap();
+    let mut different = Projection::new(
+        Head {
+            root: [0; 32],
+            ..base
+        },
+        limits(),
+    )
+    .map(Restorer)
+    .unwrap();
+    assert_eq!(
+        different.append(&mut wrong, [0; 32], &[]),
+        Err(Inconsistent)
+    );
+    let mut live = Data::new();
+    let batch = Batch::new(base, vec![added(1, 0), miss(18, 1)]);
+    let expected = live.p.apply(&mut live.l, &batch).unwrap();
+    let mut records = batch
+        .members()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| Recorded {
+            task: (i + 1) as u16,
+            expected: i as u32,
+            request: m.request,
+            operation: m.operation.unwrap(),
+            frame_bytes: m.delta.len() as u16,
+            result: m.result.to_vec(),
+            change: &m.events[40..],
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &[]),
+        Err(Decision(Reject::Empty))
+    );
+    records[1].expected = 0;
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &records),
+        Err(Inconsistent)
+    );
+    records[1].expected = 3;
+    records[1].task = 1;
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &records),
+        Err(Inconsistent)
+    );
+    records[1].task = 2;
+    records[0].task = 3;
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &records),
+        Err(Inconsistent)
+    );
+    records[0].task = 1;
+    records[1].frame_bytes = 1;
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &records),
+        Err(Inconsistent)
+    );
+    records[1].frame_bytes = 0;
+    assert_eq!(cold.head(), base);
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &records),
+        Ok(expected)
+    );
+    assert_eq!(
+        builder.append(&mut cold, expected.root, &records),
+        Err(Inconsistent)
+    );
+    let final_state = builder.finish([8; 32]);
+    assert_eq!(final_state.snapshot().unwrap(), live.p.snapshot().unwrap());
+    assert_eq!(cold.snapshot().unwrap(), live.l.snapshot().unwrap());
+}

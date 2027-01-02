@@ -1040,3 +1040,44 @@ fn malformed_slot_sets_cannot_hide_missing_duplicate_or_over_budget_receipts() {
         Reject::Exhausted,
     );
 }
+
+#[test]
+fn certified_metadata_reconstructs_the_live_ledger_without_replacing_any_frame() {
+    let mut actual = initial();
+    let mut cold = initial();
+    let base = actual.head();
+    let batch = Batch::new(base, vec![item(), empty()]);
+    let approved = actual.apply(&batch).unwrap();
+    let mut receipts = batch
+        .members()
+        .iter()
+        .map(ReceiptMetadata::from)
+        .collect::<Vec<_>>();
+    let before = cold.clone();
+    assert_eq!(
+        cold.restore_members(base, approved.root, &[]),
+        Err(Reject::Empty)
+    );
+    assert_eq!(
+        cold.restore_members(approved, approved.root, &receipts),
+        Err(Reject::StaleBase)
+    );
+    receipts[1].event_bytes = u64::MAX;
+    assert_eq!(
+        cold.restore_members(base, approved.root, &receipts),
+        Err(Reject::Capacity)
+    );
+    assert_eq!(cold, before);
+    receipts[1].event_bytes = 0;
+    assert_eq!(
+        cold.restore_members(base, approved.root, &receipts),
+        Ok(approved)
+    );
+    assert_eq!(cold, actual);
+    assert_eq!(cold.snapshot().unwrap(), actual.snapshot().unwrap());
+    assert_eq!(
+        cold.restore_members(approved, approved.root, &receipts),
+        Err(Reject::AlreadyCommitted)
+    );
+    assert_eq!(cold, actual);
+}
