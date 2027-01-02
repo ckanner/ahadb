@@ -48,6 +48,8 @@ jobs:
             cases: 6
           - probe: event-outbox
             cases: 3
+          - probe: peer-network
+            cases: 1
     env:
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 2
@@ -94,6 +96,10 @@ jobs:
           for i in "${!expected[@]}"; do
             [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]]
           done
+          if [[ "$PROBE" == peer-network ]]; then
+            stages=(reconnect multiplex partition split_vote takeover strong_reads)
+            diff -u <(printf 'PEER,%s\n' "${stages[@]}") <(grep '^PEER,' "$report")
+          fi
           if [[ "$PROBE" == transaction-restart ]]; then
             stages=(majority_loss receipt_recovery fence_revoke_cancel overwrite all_restart retained_tail)
             diff -u <(printf 'T22,%s\n' "${stages[@]}") <(grep '^T22,' "$report")

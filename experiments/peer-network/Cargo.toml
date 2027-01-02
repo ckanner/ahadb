@@ -1,0 +1,23 @@
+[package]
+name = "ahadb-peer-network"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+# Test-only integration of the driver, transport and SQL execution node.
+
+[dev-dependencies]
+ahadb-transaction = { path = "../../crates/cloud/transaction" }
+ahadb-consensus = { path = "../../crates/cloud/consensus" }
+ahadb-peer = { path = "../../crates/cloud/peer" }
+ahadb-streams = { path = "../../crates/cloud/streams" }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.1", features = ["macros","rt","net","io-util","time","sync"] }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -27,7 +27,8 @@ pub(super) fn entry(e: &Entry) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn envelope(identity: Identity, group: Group, from: u64, packet: &Packet) -> Result<()> {
+/// Verify a bounded packet using an independently authenticated source.
+pub fn envelope(identity: Identity, group: Group, from: u64, packet: &Packet) -> Result<()> {
     let m = &packet.message;
     let me = identity.node.get() as u64;
     if packet.deployment != identity.deployment
