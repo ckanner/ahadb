@@ -298,6 +298,29 @@ impl Rotation {
         Ok(signatures(s.active))
     }
 
+    /// The selected generation and progress must match the independent
+    /// witness. Recheck every required signature before disk export, even
+    /// if this leader has already committed in its current term.
+    pub fn open_attested_snapshot(
+        &self,
+        node: &mut Node,
+        request: raft::Request,
+    ) -> Result<(raft::Sender, Signatures)> {
+        self.within_budget()?;
+        let s = self.authority.signed()?;
+        let votes = self.current().ok_or(Error::Invalid)?;
+        if node.status()?.progress != self.record.tip {
+            return Err(Error::Invalid);
+        }
+        let signatures = signatures(s.active);
+        let verify = |local, cert: &Certificate| {
+            local == self.local() && s.validate(Some(*cert), signatures.as_flattened()).is_ok()
+        };
+        node.open_attested_snapshot(request, &votes, &verify)
+            .map(|sender| (sender, signatures))
+            .map_err(Error::from)
+    }
+
     pub fn verify_offer(
         &self,
         source: Identity,

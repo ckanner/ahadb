@@ -42,6 +42,6 @@ A 和 B 已经核验同一已提交前缀，C 仍缺少这一代日志。若 B �
 
 ## 调度和验证
 
-`poll_attested` 返回本机证明和签名。接收直接投票时核验会话来源后使用 `receive_attested`。接到合法 Raft 请求后用 `offer_signatures` 取已发布切点的签名。接收者用 `verify_offer` 检查并取得仅适用于该次票据和本机配置的 `Permit`。安装新镜像还要求接收方以外的两个不同签发人，包含当前发送方。下载结束必须重查原会话和任期，再用 `install_attested` 切换。已安装的切点只能用 `confirm_attested` 核验并补发新请求的收据，禁止重发旧会话凭证。
+`poll_attested` 返回本机证明和签名。接收直接投票时核验会话来源后使用 `receive_attested`。[调度器](../host/src/rejoin.rs)先验证[传输](../peer/README.md)模式和批准值。接到合法 Raft 请求后用 `open_attested_snapshot` 同时导出受证书保护的镜像和签名。`offer_signatures` 只读取已发布切点的签名，无法授权发送。接收者用 `verify_offer` 检查并取得仅适用于该次票据和本机配置的 `Permit`。安装新镜像还要求接收方以外的两个不同签发人，包含当前发送方。下载结束必须重查原会话和任期，再用 `install_attested` 切换。已安装的切点只能用 `confirm_attested` 核验并补发新请求的收据，禁止重发旧会话凭证。
 
 在 `crates/cloud` 执行 `cargo +1.101.0 test --locked --lib -p ahadb-rotation -- --test-threads=1`。单元测试使用临时独立密钥和真实本机卷，覆盖固定批准值向量、身份和世代错配、缺签、错签、持久记录逐字节损坏、签名操作失败、意图两侧恢复和拒绝降级。生产密钥管理、跨可用区和物理断电另验。

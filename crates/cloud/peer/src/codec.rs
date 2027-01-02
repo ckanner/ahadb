@@ -1,4 +1,4 @@
-//! Strict v2 CatchUp payloads. Deployment, volumes, sender, group and
+//! Strict v2/v3 CatchUp payloads. Deployment, volumes, sender, group and
 //! baseline are supplied by the authenticated lane, never a forwarded body.
 //! Fixed-width integers are big endian. No inbound length triggers allocation.
 use super::*;
@@ -12,13 +12,29 @@ const OFFER: u8 = 2;
 const PULL: u8 = 3;
 const CHUNK: u8 = 4;
 const ACK: u8 = 5;
+const ENDORSED: u8 = 6;
+const CERTIFIED: u8 = 7;
 
 pub(super) enum Outbound<'a> {
     Proof(Proof),
     Offer(Ticket),
+    Endorsed(Proof, &'a [u8; 64]),
+    Certified(Ticket, &'a [[u8; 64]; 3]),
     Pull(Ticket, u32),
     Chunk(Fragment<'a>),
     Receipt(Receipt),
+}
+
+fn compatible(session: PeerSession, kind: u8) -> Result<()> {
+    let required = match kind {
+        PROOF | OFFER => Some(false),
+        ENDORSED | CERTIFIED => Some(true),
+        _ => None,
+    };
+    if required.is_some_and(|profile| profile != session.attestation.is_some()) {
+        return Err(Error::Protocol);
+    }
+    Ok(())
 }
 
 fn write_ticket(output: &mut Vec<u8>, t: Ticket) {
@@ -40,24 +56,36 @@ fn extent(t: Ticket, offset: u32) -> Result<usize> {
 
 impl Outbound<'_> {
     pub(super) fn encode(self, session: PeerSession) -> Result<(Group, Vec<u8>)> {
-        let mut bytes = Vec::new();
-        let (kind, t, returning) = match self {
-            Self::Proof(p) => {
+        let kind = match self {
+            Self::Proof(_) => PROOF,
+            Self::Offer(_) => OFFER,
+            Self::Endorsed(..) => ENDORSED,
+            Self::Certified(..) => CERTIFIED,
+            Self::Pull(..) => PULL,
+            Self::Chunk(_) => CHUNK,
+            Self::Receipt(_) => ACK,
+        };
+        compatible(session, kind)?;
+        let mut bytes = vec![kind];
+        let (t, returning) = match self {
+            Self::Proof(p) | Self::Endorsed(p, _) => {
                 let s = p.statement();
                 if s.identity != session.local {
                     return Err(Error::Identity);
                 }
-                bytes.push(PROOF);
                 bytes.extend_from_slice(&s.index.to_be_bytes());
                 bytes.extend_from_slice(&s.term.to_be_bytes());
                 bytes.extend_from_slice(&s.digest);
                 bytes.extend_from_slice(&s.state);
+                if let Self::Endorsed(_, signature) = self {
+                    bytes.extend_from_slice(signature);
+                }
                 return Ok((s.group, bytes));
             }
-            Self::Offer(t) => (OFFER, t, false),
-            Self::Pull(t, _) => (PULL, t, true),
-            Self::Chunk(f) => (CHUNK, f.ticket, false),
-            Self::Receipt(r) => (ACK, r.statement().0, true),
+            Self::Offer(t) | Self::Certified(t, _) => (t, false),
+            Self::Pull(t, _) => (t, true),
+            Self::Chunk(f) => (f.ticket, false),
+            Self::Receipt(r) => (r.statement().0, true),
         };
         let endpoints = if returning {
             (t.target, t.leader)
@@ -67,9 +95,9 @@ impl Outbound<'_> {
         if endpoints != (session.local, session.source) {
             return Err(Error::Identity);
         }
-        bytes.push(kind);
         write_ticket(&mut bytes, t);
         match self {
+            Self::Certified(_, slots) => bytes.extend_from_slice(slots.as_flattened()),
             Self::Pull(_, offset) => {
                 extent(t, offset)?;
                 bytes.extend_from_slice(&offset.to_be_bytes());
@@ -132,11 +160,13 @@ fn read_ticket(
     Ok(t)
 }
 
-pub(super) fn decode(session: PeerSession, binding: Binding, mut bytes: &[u8]) -> Result<Transfer> {
+pub(super) fn decode(session: PeerSession, binding: Binding, mut bytes: &[u8]) -> Result<Delivery> {
     let [kind] = take(&mut bytes)?;
+    compatible(session, kind)?;
     let (source, local, group) = (session.source, session.local, binding.group);
+    let normal = |event| Delivery::Ordinary(Arrival { session, event });
     let item = match kind {
-        PROOF => {
+        PROOF | ENDORSED => {
             let s = Statement {
                 identity: source,
                 group,
@@ -145,14 +175,38 @@ pub(super) fn decode(session: PeerSession, binding: Binding, mut bytes: &[u8]) -
                 digest: take(&mut bytes)?,
                 state: take(&mut bytes)?,
             };
-            Transfer::Proof(Proof::authenticated(source, s).map_err(|_| Error::Protocol)?)
+            let proof = Proof::authenticated(source, s).map_err(|_| Error::Protocol)?;
+            if kind == ENDORSED {
+                Delivery::Endorsed {
+                    session,
+                    proof,
+                    signature: take(&mut bytes)?,
+                }
+            } else {
+                normal(Transfer::Proof(proof))
+            }
         }
-        OFFER => Transfer::Offer(read_ticket(&mut bytes, source, local, group)?),
+        OFFER | CERTIFIED => {
+            let ticket = read_ticket(&mut bytes, source, local, group)?;
+            if kind == CERTIFIED {
+                let mut signatures = [[0; 64]; 3];
+                for slot in &mut signatures {
+                    *slot = take(&mut bytes)?;
+                }
+                Delivery::Certified {
+                    session,
+                    ticket,
+                    signatures,
+                }
+            } else {
+                normal(Transfer::Offer(ticket))
+            }
+        }
         PULL => {
             let ticket = read_ticket(&mut bytes, local, source, group)?;
             let offset = u32::from_be_bytes(take(&mut bytes)?);
             extent(ticket, offset)?;
-            Transfer::Pull { ticket, offset }
+            normal(Transfer::Pull { ticket, offset })
         }
         CHUNK => {
             let ticket = read_ticket(&mut bytes, source, local, group)?;
@@ -163,12 +217,12 @@ pub(super) fn decode(session: PeerSession, binding: Binding, mut bytes: &[u8]) -
             }
             // The installer verifies this checksum, each offset and the
             // whole image against the independently supplied certificate.
-            return Ok(Transfer::Chunk(Chunk {
+            return Ok(normal(Transfer::Chunk(Chunk {
                 ticket,
                 offset,
                 checksum,
                 bytes: bytes.to_vec(),
-            }));
+            })));
         }
         ACK => {
             let t = read_ticket(&mut bytes, local, source, group)?;
@@ -180,7 +234,9 @@ pub(super) fn decode(session: PeerSession, binding: Binding, mut bytes: &[u8]) -
                 last_term: integer(&mut bytes)?,
                 digest: take(&mut bytes)?,
             };
-            Transfer::Receipt(Receipt::authenticated(source, t, p).map_err(|_| Error::Protocol)?)
+            normal(Transfer::Receipt(
+                Receipt::authenticated(source, t, p).map_err(|_| Error::Protocol)?,
+            ))
         }
         _ => return Err(Error::Protocol),
     };

@@ -5,7 +5,8 @@ use crate::{rolling::restore, transfer::Assembly, *};
 use ahadb_checkpoint::{Image, Replacement};
 
 /// Only the configured two other voters may authorize replacement. Callers
-/// bind both proofs to live, direct transport sessions until hand-off.
+/// bind the sender to the live session. Both proofs require independent
+/// authentication via direct sessions or the signed checkpoint authority.
 pub struct Download {
     ticket: Ticket,
     votes: Certificate,

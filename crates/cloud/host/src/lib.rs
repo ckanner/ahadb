@@ -124,8 +124,17 @@ impl Host {
 
     fn verify_network(&self, network: &Network) -> Result<()> {
         for (&group, replica) in &self.groups {
+            let policy = replica.attestation();
+            if policy != network.attestation() {
+                return Err(Error::Installation);
+            }
             if let Some((identity, members, seed)) = replica.binding()
-                && !network.supports_rotation(identity, members, Binding { group, seed })
+                && !network.supports_installation(
+                    identity,
+                    members,
+                    Binding { group, seed },
+                    policy,
+                )
             {
                 return Err(Error::Installation);
             }
@@ -217,8 +226,15 @@ impl Host {
         }
         // At most one foreground turn per installed group on every sweep.
         for replica in self.groups.values_mut() {
-            for proof in replica.rotate(tick)?.into_iter().flatten() {
-                self.stats.broadcast(wire, proof)?;
+            if replica.attestation().is_some() {
+                let net = wire.rolling().ok_or(Error::Installation)?;
+                for (proof, signature) in replica.rotate_attested(tick)?.into_iter().flatten() {
+                    self.stats.announce(net, proof, signature)?;
+                }
+            } else {
+                for proof in replica.rotate(tick)?.into_iter().flatten() {
+                    self.stats.broadcast(wire, proof)?;
+                }
             }
             let turn = replica.drive(Input::Poll, publish)?;
             self.stats.forward(wire, turn.packets)?;
@@ -229,6 +245,20 @@ impl Host {
 }
 
 impl Activity {
+    fn announce(
+        &mut self,
+        net: &Network,
+        proof: Proof,
+        signature: ahadb_replica::Signature,
+    ) -> Result<()> {
+        for to in 1..=3 {
+            if proof.statement().identity.node.get() != u128::from(to) {
+                self.account(net.try_send_endorsed(to, proof, &signature))?;
+            }
+        }
+        Ok(())
+    }
+
     fn forward(&mut self, wire: &mut dyn Channels, packets: Vec<Envelope>) -> Result<()> {
         for packet in packets {
             self.account(wire.send(&packet))?;

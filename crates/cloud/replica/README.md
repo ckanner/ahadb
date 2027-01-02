@@ -18,7 +18,9 @@
 
 ## 已认证的落后票
 
-使用 `Replica::open_rotating` 和显式配置的 `Workspace::with_rejoin()` 由 [Host](../host/README.md) 调度追赶。当前安装的本机切点可由 `Replica::certified()` 观察，不能当作强读凭证或其他节点的直接证明。替换前后由 [Rotation](../rotation/README.md) 持久化进度。成功后清空旧请求轮次，先让 Raft 补齐后缀。重新当选时仍须通过正常的所有权切换和权限核对。
+v2 使用 `Replica::open_rotating` 和显式配置的 `Workspace::with_rejoin()` 由 [Host](../host/README.md) 调度追赶。当前安装的本机切点可由 `Replica::certified()` 观察，不能当作强读凭证或其他节点的直接证明。替换前后由 [Rotation](../rotation/README.md) 持久化进度。成功后清空旧请求轮次，先让 Raft 补齐后缀。重新当选时仍须通过正常的所有权切换和权限核对。
+
+v3 通过 `Workspace::attested` 或 `attested_external` 绑定[独立签名配置](../rotation/attestation.md)。以 `accept_attested` 和 `rotate_attested` 交换已认证的直接投票。损坏的签名无法计票，两份经认证但冲突的投票使实例退出服务。导出使用 `offer_attested`，接收方用 `verify_offer` 取得与当前请求及本机配置绑定的 `Permit`，只在[现有存储循环](../host/src/rejoin.rs)验证会话后交给 `install_attested` 或 `confirm_attested`。普通发送接口不能降级导出。任何已隔离实例均不得再发布收据。
 
 ## 本地复现与限制
 

@@ -149,17 +149,8 @@ impl Route {
                 }
                 Destination::CatchUp(q, session) => {
                     let slot = self.slot(frame.group)?;
-                    let event = codec::decode(*session, self.bindings[slot], payload)?;
-                    q.push(
-                        frame.lane,
-                        slot,
-                        payload.len(),
-                        Arrival {
-                            session: *session,
-                            event,
-                        },
-                        &self.wake,
-                    )?;
+                    let item = codec::decode(*session, self.bindings[slot], payload)?;
+                    q.push(frame.lane, slot, payload.len(), item, &self.wake)?;
                 }
             }
         }

@@ -6,6 +6,8 @@ use raft::{
     Storage, eraftpb::MessageType, storage::MemStorage,
 };
 
+type Authorization<'a> = &'a dyn Fn(Identity, &Certificate) -> bool;
+
 struct Flight {
     request: Request,
     ticket: Option<Ticket>,
@@ -437,10 +439,32 @@ impl<M: Machine> Host<M> {
     }
 
     pub fn open_snapshot(&mut self, request: Request, votes: &Certificate) -> Result<Sender> {
-        let peer = self.peer(request.group)?;
-        if !peer.status().ready {
+        if !self.peer(request.group)?.status().ready {
             return Err(Error::Unavailable);
         }
+        self.open_checked(request, votes, None)
+    }
+
+    /// Internal storage authority only. An elected leader with a compacted
+    /// log may need to transfer an already committed prefix before it can
+    /// replicate its current-term no-op. Require the installed authority
+    /// to recheck a signed quorum. This cannot make the leader ready.
+    pub fn open_attested_snapshot(
+        &mut self,
+        request: Request,
+        votes: &Certificate,
+        authorize: &dyn Fn(Identity, &Certificate) -> bool,
+    ) -> Result<Sender> {
+        self.open_checked(request, votes, Some(authorize))
+    }
+
+    fn open_checked(
+        &mut self,
+        request: Request,
+        votes: &Certificate,
+        authorize: Option<Authorization<'_>>,
+    ) -> Result<Sender> {
+        let peer = self.peer(request.group)?;
         let flight = peer
             .transfers
             .get(&request.target)
@@ -448,6 +472,21 @@ impl<M: Machine> Host<M> {
             .ok_or(Error::Unavailable)?;
         if flight.ticket.is_some() {
             return Err(Error::Busy);
+        }
+        if let Some(check) = authorize {
+            let status = peer.status();
+            if !status.leader
+                || u128::from(peer.node.raft.leader_id) != peer.identity.node.get()
+                || request.term != peer.node.raft.term
+                || request.term != status.progress.term
+                || request.boot != peer.boot
+                || request.index != peer.floor
+                || request.index != votes.index()
+                || request.index > status.applied.min(status.progress.commit)
+                || !check(peer.identity, votes)
+            {
+                return Err(Error::Unavailable);
+            }
         }
         let leader = peer.identity;
         let (cut, _) = votes.signer(leader, request.group)?;

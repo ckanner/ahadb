@@ -79,8 +79,25 @@ fn operation(n: u32) -> tx::Write {
     claim.bind(key)
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct Signing {
+    approved: [u8; 32],
+    public_keys: [[u8; 32]; 3],
+    pkcs8: Vec<u8>,
+}
+
+fn enrollment(bundle: [u8; 32], public_keys: [[u8; 32]; 3]) -> ahadb_rotation::Enrollment {
+    ahadb_rotation::Enrollment {
+        revision: id(9),
+        bundle,
+        members: ALL.map(identity),
+        public_keys,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Initial {
+    signing: Option<Signing>,
     n: u64,
     owner: u64,
     fault: u8,

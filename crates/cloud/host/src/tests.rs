@@ -3,7 +3,7 @@ use super::*;
 use ahadb_catalog::{Budget, Capacity, Catalog, Limits as BudgetLimits};
 use ahadb_dispatch::Router;
 use ahadb_peer::{Binding, Credentials, Endpoint, Link, PrivateKeyDer, Remote};
-use ahadb_replica::{Installation, Ownership};
+use ahadb_replica::{Attestor, Enrollment, Installation, Ownership, Workspace};
 use ahadb_transaction::{Id, Identity, Limits, Open, Scope, Seed};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use std::{
@@ -72,6 +72,16 @@ fn local(root: &Path, node: u64, seed: Seed, rotating: bool) -> Replica {
     configure(root, node, seed, rotating, false)
 }
 fn configure(root: &Path, node: u64, seed: Seed, rotating: bool, rejoin: bool) -> Replica {
+    configure_profile(root, node, seed, rotating, rejoin, None)
+}
+fn configure_profile(
+    root: &Path,
+    node: u64,
+    seed: Seed,
+    rotating: bool,
+    rejoin: bool,
+    signer: Option<Attestor>,
+) -> Replica {
     let cap = Capacity {
         node: n(32),
         tenant: n(16),
@@ -107,14 +117,13 @@ fn configure(root: &Path, node: u64, seed: Seed, rotating: bool, rejoin: bool) -
     };
     let path = root.join(node.to_string());
     if rotating {
-        let workspace = ahadb_replica::Workspace::local(
-            root.join(format!("authority-{node}")),
-            [1, 2, 3].map(identity),
-        );
-        let workspace = if rejoin {
-            workspace.with_rejoin()
-        } else {
-            workspace
+        let store = root.join(format!("authority-{node}"));
+        let workspace = match signer {
+            Some(key) => Workspace::attested(store, key),
+            None => {
+                let base = Workspace::local(store, [1, 2, 3].map(identity));
+                if rejoin { base.with_rejoin() } else { base }
+            }
         };
         Replica::open_rotating(&path, install, queue, workspace).unwrap()
     } else {
@@ -566,6 +575,10 @@ fn rolling_pair(path: &Path, seed: &Seed) -> [Replica; 3] {
 }
 
 async fn mesh(seed: &Seed) -> [Network; 3] {
+    bound_mesh(seed, None).await
+}
+
+async fn bound_mesh(seed: &Seed, approved: Option<[u8; 32]>) -> [Network; 3] {
     let mut root = CertificateParams::new(Vec::new()).unwrap();
     root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     root.key_usages = vec![
@@ -614,18 +627,21 @@ async fn mesh(seed: &Seed) -> [Network; 3] {
                 },
             })
             .collect::<Vec<_>>();
-        Network::start_rolling(
-            identity(n),
-            &[Binding {
-                group: seed.group(),
-                seed: seed.digest(),
-            }],
-            remotes.try_into().unwrap_or_else(|_| panic!("two peers")),
-            ahadb_peer::Roster {
-                members: [1, 2, 3].map(identity),
-                launch: NonZeroU32::MIN,
-            },
-        )
+        let remote = remotes.try_into().unwrap_or_else(|_| panic!("two peers"));
+        let roster = ahadb_peer::Roster {
+            members: [1, 2, 3].map(identity),
+            launch: NonZeroU32::MIN,
+        };
+        let bindings = [Binding {
+            group: seed.group(),
+            seed: seed.digest(),
+        }];
+        match approved {
+            Some(approval) => {
+                Network::start_attested(identity(n), &bindings, remote, roster, approval)
+            }
+            None => Network::start_rolling(identity(n), &bindings, remote, roster),
+        }
         .unwrap()
     });
     let until = Instant::now() + Duration::from_secs(10);
@@ -886,7 +902,11 @@ async fn catchup_lanes_are_bounded_fair_and_never_count_a_superseded_session() {
 }
 
 fn lagged(seed: &Seed, path: &Path) -> [Replica; 3] {
-    let [mut a, b, mut c] = rolling_pair(path, seed);
+    lagged_pair(seed, rolling_pair(path, seed))
+}
+
+fn lagged_pair(seed: &Seed, voters: [Replica; 3]) -> [Replica; 3] {
+    let [mut a, b, mut c] = voters;
     let mut packet = VecDeque::from(a.drive(Input::Tick, &mut |_| true).unwrap().packets);
     let mut count = 0;
     while let Some(p) = packet.pop_front() {
@@ -982,7 +1002,7 @@ async fn ordered_credit_and_failed_digests_never_publish_partial_bytes() {
     assert!(r.certified().is_none());
     assert_eq!(r.status().unwrap().progress.commit, 0);
     route.begin(net, &mut r, &mut stats, session, t).unwrap();
-    route.incoming.as_mut().unwrap().sources = [b, b];
+    route.incoming.as_mut().unwrap().grant = Grant::Direct([b, b]);
     route
         .chunk(net, &mut r, &mut stats, session, first)
         .unwrap();
@@ -1143,7 +1163,7 @@ async fn final_fragment_is_bound_to_both_live_sessions_and_the_current_follower(
     for (session, p) in [a, b].into_iter().zip(votes.proofs()) {
         route.remember(session, p.unwrap());
     }
-    route.offer = Some((a, t));
+    route.admit(a, t, None);
     route.remaining = 2;
     route
         .turn(&nets[0], &mut leader, &mut stats, false, true)
@@ -1169,7 +1189,7 @@ async fn final_fragment_is_bound_to_both_live_sessions_and_the_current_follower(
     // A failed owner must not be revived by any older completed download.
     let d = Download::new(t.leader, t.target, t, votes).unwrap();
     route.incoming = Some(Box::new(Incoming {
-        sources: [a, b],
+        grant: Grant::Direct([a, b]),
         ticket: t,
         next: 0,
         download: d,
@@ -1206,4 +1226,356 @@ async fn distinct_groups_rotate_the_only_image_slot_while_an_export_turn_has_pri
     assert_eq!(h.stats.skipped, 2);
     assert_eq!(h.image_cursor, 0);
     assert!(!h.reserve_export);
+}
+
+fn signed(path: &Path, seed: &Seed) -> ([Replica; 3], [u8; 32]) {
+    let members = [1, 2, 3].map(identity);
+    let keys = members.map(|_| KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap());
+    let list = Enrollment {
+        revision: id(12),
+        bundle: seed.digest(),
+        members,
+        public_keys: keys
+            .each_ref()
+            .map(|k| k.public_key_raw().try_into().unwrap()),
+    };
+    let approved = list.digest().unwrap();
+    let mut voters = [1, 2, 3].map(|i| {
+        let key = list
+            .unlock(approved, identity(i), &keys[i as usize - 1].serialize_der())
+            .unwrap();
+        configure_profile(path, i, seed.clone(), true, true, Some(key))
+    });
+    elect_pair(&mut voters);
+    (voters, approved)
+}
+
+#[tokio::test]
+async fn attested_rotations_certify_over_mtls_before_admitting_the_third_replica() {
+    let root = tempdir().unwrap();
+    let seed = seed();
+    let g = seed.group();
+    let (voters, approval) = signed(root.path(), &seed);
+    let mut hosts = voters.map(|v| Host::new(vec![v], n(20)).unwrap());
+    let mut nets = bound_mesh(&seed, Some(approval)).await;
+    for i in 0..3 {
+        hosts[i].verify_network(&nets[i]).unwrap();
+        assert!(matches!(
+            hosts[i].verify_network(&wire(&seed, true)),
+            Err(Error::Installation)
+        ));
+    }
+    let start = Instant::now();
+    while hosts[..2]
+        .iter()
+        .any(|h| h.groups[&g].certified().is_none())
+    {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        for i in 0..2 {
+            hosts[i].sweep(false, &mut nets[i], &mut |_| true).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let votes = hosts[0].groups[&g].certified().unwrap();
+    assert!(votes.proofs()[2].is_none());
+    let mut turns = 0;
+    while hosts[2].groups[&g].certified().is_none() || hosts[0].transfers[&g].outgoing.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(25));
+        for i in 0..3 {
+            hosts[i]
+                .sweep(i == 0 && turns % 8 == 0, &mut nets[i], &mut |_| true)
+                .unwrap();
+        }
+        turns += 1;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(
+        hosts[2].groups[&g].certified().unwrap().anchor(),
+        votes.anchor()
+    );
+    assert_eq!(hosts[2].groups[&g].status().unwrap().progress.commit, 1);
+    // Even with a live transport swapped in after startup, the next
+    // scheduled signature announcement cannot go out on the legacy wire.
+    let mut legacy = mesh(&seed).await;
+    for _ in 0..4 {
+        hosts[2].sweep(true, &mut legacy[2], &mut |_| true).unwrap();
+    }
+    assert!(matches!(
+        hosts[2].sweep(true, &mut legacy[2], &mut |_| true),
+        Err(Error::Network(LinkError::Protocol))
+    ));
+    // A typed scheduling mismatch retires the owner. Never drop down to
+    // unsigned polling after a publication, even for an empty round.
+    let victim = &mut hosts[0];
+    victim.transfers.clear();
+    assert!(matches!(
+        victim.sweep(false, &mut Bus::default(), &mut |_| true),
+        Err(Error::Installation)
+    ));
+    assert!(matches!(
+        victim.stats.announce(&nets[0], statement(2, g), [0; 64]),
+        Err(Error::Network(_))
+    ));
+    assert!(
+        victim
+            .groups
+            .get_mut(&g)
+            .unwrap()
+            .offer_snapshot(0)
+            .is_err()
+    );
+    assert!(victim.sweep(false, &mut nets[0], &mut |_| true).is_err());
+    let spare = tempdir().unwrap();
+    let mut wrong = configure(spare.path(), 2, seed.clone(), true, true);
+    assert!(wrong.offer_attested(0).is_err());
+}
+
+async fn signed_delivery(net: &mut Network) -> Delivery {
+    let start = Instant::now();
+    loop {
+        if let Some(item) = net.try_recv_delivery() {
+            return item;
+        }
+        assert!(start.elapsed() < Duration::from_secs(6));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+fn signed_lag(path: &Path, seed: &Seed) -> ([Replica; 3], [u8; 32]) {
+    let (mut voters, approved) = signed(path, seed);
+    let start = Instant::now();
+    while voters[..2].iter().any(|r| r.certified().is_none()) {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        for i in 0..2 {
+            for (proof, sig) in voters[i]
+                .rotate_attested(false)
+                .unwrap()
+                .into_iter()
+                .flatten()
+            {
+                voters[1 - i].accept_attested(proof, sig).unwrap();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (lagged_pair(seed, voters), approved)
+}
+
+#[tokio::test]
+async fn a_stale_session_missing_signature_or_wrong_donor_cannot_replace_a_volume() {
+    let root = tempdir().unwrap();
+    let seed = seed();
+    let g = seed.group();
+    let ([mut a, mut b, target], approval) = signed_lag(root.path(), &seed);
+    assert!(b.offer_attested(0).unwrap().is_none());
+    let (_, sender, signatures) = a.offer_attested(0).unwrap().unwrap();
+    let ticket = sender.ticket();
+    let mut nets = bound_mesh(&seed, Some(approval)).await;
+    let alternate = wire(&seed, true);
+    let mut host = Host::new(vec![target], n(20)).unwrap();
+    let votes = a.certified().unwrap().proofs();
+    let p = votes[0].unwrap();
+    let q = votes[1].unwrap();
+    assert!(b.accept_attested(q, signatures[1]).is_err());
+    nets[0].try_send_endorsed(3, p, &signatures[0]).unwrap();
+    let Delivery::Endorsed { session, .. } = signed_delivery(&mut nets[2]).await else {
+        panic!()
+    };
+    let signed_vote = |proof| Delivery::Endorsed {
+        session,
+        proof,
+        signature: signatures[0],
+    };
+    let frame = |ticket, signatures| Delivery::Certified {
+        session,
+        ticket,
+        signatures,
+    };
+    host.route(&alternate, signed_vote(p)).unwrap();
+    host.route(&nets[2], signed_vote(q)).unwrap();
+    host.route(&nets[2], signed_vote(statement(1, g))).unwrap();
+    host.route(&nets[2], signed_vote(p)).unwrap();
+    let foreign = group_seed(81).group();
+    assert!(matches!(
+        host.route(&nets[2], signed_vote(statement(1, foreign))),
+        Err(Error::UnknownGroup)
+    ));
+    assert!(matches!(
+        host.route(
+            &nets[2],
+            frame(
+                Ticket {
+                    group: foreign,
+                    ..ticket
+                },
+                signatures
+            )
+        ),
+        Err(Error::UnknownGroup)
+    ));
+    host.route(&alternate, frame(ticket, signatures)).unwrap();
+    host.route(&nets[2], frame(ticket, [signatures[0], [0; 64], [0; 64]]))
+        .unwrap();
+    host.route(
+        &nets[2],
+        frame(ticket, [signatures[0], signatures[0], [0; 64]]),
+    )
+    .unwrap();
+    assert!(host.transfers[&g].offer.is_none());
+    let saved = host.transfers.remove(&g).unwrap();
+    assert!(matches!(
+        host.route(&nets[2], frame(ticket, signatures)),
+        Err(Error::Installation)
+    ));
+    host.transfers.insert(g, saved);
+    let issue = frame(ticket, signatures);
+    host.route(&nets[2], issue).unwrap();
+    let target = host.groups.get_mut(&g).unwrap();
+    let route = host.transfers.get_mut(&g).unwrap();
+    let mut stats = Activity::default();
+    route
+        .turn(&alternate, target, &mut stats, false, true)
+        .unwrap();
+    assert!(route.incoming.is_none());
+    let fragment = sender.fragments().next().unwrap();
+    let permit = || {
+        Box::new(
+            target
+                .verify_offer(identity(1), ticket, signatures)
+                .unwrap(),
+        )
+    };
+    let permits = [(); 5].map(|_| permit());
+    for (i, permit) in permits.into_iter().enumerate() {
+        if i == 4 {
+            assert_eq!(stats.queued, 3);
+            let beat = a
+                .drive(Input::Tick, &mut |_| true)
+                .unwrap()
+                .packets
+                .into_iter()
+                .find(|p| p.packet.message.to == 3)
+                .unwrap();
+            target
+                .drive(
+                    Input::Receive {
+                        from: 1,
+                        packet: Box::new(beat),
+                    },
+                    &mut |_| true,
+                )
+                .unwrap();
+        }
+        let offer = if i == 0 {
+            Ticket {
+                length: 0,
+                ..ticket
+            }
+        } else {
+            ticket
+        };
+        route
+            .begin_attested(&nets[2], target, &mut stats, session, offer, permit)
+            .unwrap();
+        if i == 0 {
+            assert!(route.incoming.is_none());
+        } else if i < 3 {
+            let wire = if i == 1 { &alternate } else { &nets[2] };
+            route
+                .chunk(wire, target, &mut stats, session, fragment)
+                .unwrap();
+            assert_eq!(target.status().unwrap().progress.commit, u64::from(i == 2));
+        } else {
+            // No repeat install. The new local Raft instance must first
+            // observe its current leader before confirming a lost receipt.
+            assert!(route.incoming.is_none());
+        }
+    }
+    assert_eq!(stats.queued, 4);
+    assert_eq!(target.certified().unwrap().index(), 1);
+    let permit = Box::new(
+        target
+            .verify_offer(identity(1), ticket, signatures)
+            .unwrap(),
+    );
+    let pull = || Arrival {
+        session,
+        event: Transfer::Pull { ticket, offset: 0 },
+    };
+    host.deliver(&nets[2], pull()).unwrap();
+    assert!(host.groups.get_mut(&g).unwrap().offer_snapshot(0).is_err());
+    assert!(host.deliver(&nets[2], pull()).is_err());
+    assert!(
+        host.transfers
+            .get_mut(&g)
+            .unwrap()
+            .begin_attested(
+                &nets[2],
+                host.groups.get_mut(&g).unwrap(),
+                &mut stats,
+                session,
+                ticket,
+                permit
+            )
+            .is_err()
+    );
+    assert!(host.route(&nets[2], signed_vote(p)).is_err());
+    assert!(
+        host.groups[&g]
+            .verify_offer(identity(1), ticket, signatures)
+            .is_none()
+    );
+    let isolated = tempdir().unwrap();
+    let unsigned = replica(isolated.path(), 3, seed);
+    assert!(
+        unsigned
+            .verify_offer(identity(1), ticket, signatures)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_queued_image_for_a_different_term_loses_credit_and_is_retired() {
+    let root = tempdir().unwrap();
+    let seed = seed();
+    let group = seed.group();
+    let ([mut a, _, _], approved) = signed_lag(root.path(), &seed);
+    let (mut request, sender, signatures) = a.offer_attested(0).unwrap().unwrap();
+    let mut host = Host::new(vec![a], n(50)).unwrap();
+    let nets = bound_mesh(&seed, Some(approved)).await;
+    let session = nets[0].try_send_certified(&sender, &signatures).unwrap();
+    // Model an offer retained from another term while transport stays up.
+    let ticket = sender.ticket();
+    request.term += 1;
+    host.transfers.get_mut(&group).unwrap().outgoing = Some(Outgoing {
+        request,
+        session,
+        sender,
+        next: 0,
+        remaining: TICKS,
+    });
+    let pull = Arrival {
+        session,
+        event: Transfer::Pull {
+            ticket: Ticket {
+                term: request.term,
+                ..ticket
+            },
+            offset: 0,
+        },
+    };
+    host.deliver(&nets[0], pull).unwrap();
+    let route = host.transfers.get_mut(&group).unwrap();
+    assert_eq!(route.outgoing.as_ref().unwrap().next, 0);
+    route
+        .turn(
+            &nets[0],
+            host.groups.get_mut(&group).unwrap(),
+            &mut host.stats,
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(route.outgoing.is_none());
+    assert_eq!(host.stats.queued, 0);
 }

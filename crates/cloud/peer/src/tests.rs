@@ -103,12 +103,28 @@ fn peers() -> [Remote; 2] {
 async fn routes() -> (Network, Arc<Route>) {
     let (a, b) = keys(1, 2);
     let wake = Arc::new(Notify::new());
-    let (left, _) = Route::build(identity(1), &[A, B], dial(2, a), wake.clone(), None).unwrap();
-    let (other, _) = Route::build(identity(1), &[A, B], dial(3, keys(1, 3).0), wake, None).unwrap();
+    let (left, _) =
+        Route::build(identity(1), &[A, B], dial(2, a), wake.clone(), None, None).unwrap();
+    let (other, _) = Route::build(
+        identity(1),
+        &[A, B],
+        dial(3, keys(1, 3).0),
+        wake,
+        None,
+        None,
+    )
+    .unwrap();
     let mut server = dial(1, b);
     server.endpoint = Endpoint::Listen(bind().await);
-    let (right, _) =
-        Route::build(identity(2), &[B, A], server, Arc::new(Notify::new()), None).unwrap();
+    let (right, _) = Route::build(
+        identity(2),
+        &[B, A],
+        server,
+        Arc::new(Notify::new()),
+        None,
+        None,
+    )
+    .unwrap();
     (
         Network {
             routes: [left, other],
@@ -565,15 +581,33 @@ fn roster(launch: u32) -> Roster {
     }
 }
 async fn rolling_pair() -> (Network, Network) {
+    profile_pair([None, None]).await
+}
+async fn profile_pair(approved: [Option<Digest>; 2]) -> (Network, Network) {
     let (a, b) = keys(1, 2);
     let mut server = dial(1, b);
     server.endpoint = Endpoint::Listen(bind().await);
     let pair = |n, bindings: &[Binding], r| {
         let wake = Arc::new(Notify::new());
         let current = Some(roster(3));
-        let (local, _) = Route::build(identity(n), bindings, r, wake.clone(), current).unwrap();
-        let (other, _) =
-            Route::build(identity(n), bindings, dial(3, keys(n, 3).0), wake, current).unwrap();
+        let (local, _) = Route::build(
+            identity(n),
+            bindings,
+            r,
+            wake.clone(),
+            current,
+            approved[n as usize - 1],
+        )
+        .unwrap();
+        let (other, _) = Route::build(
+            identity(n),
+            bindings,
+            dial(3, keys(n, 3).0),
+            wake,
+            current,
+            approved[n as usize - 1],
+        )
+        .unwrap();
         Network {
             routes: [local, other],
             cursor: 0,
@@ -783,10 +817,10 @@ async fn higher_launch_retires_all_lanes_and_invalidates_predecoded_packets() {
             Lane::CatchUp,
             0,
             81,
-            Arrival {
+            Delivery::Ordinary(Arrival {
                 session: key,
                 event: Transfer::Proof(claim(2)),
-            },
+            }),
             &route.wake,
         )
     };
@@ -994,6 +1028,7 @@ async fn startup_eof_stale_lease_and_foreign_groups_discard_catchup_frames() {
         dial(2, keys(1, 2).0),
         Arc::new(Notify::new()),
         Some(roster(3)),
+        None,
     )
     .unwrap();
     let (mut a, _b) = sessions(l, r, Lane::Control, FIRST).await;
@@ -1073,14 +1108,139 @@ async fn rolling_bindings_and_proof_only_driver_are_exact() {
             Lane::CatchUp,
             0,
             117,
-            Arrival {
+            Delivery::Ordinary(Arrival {
                 session: key,
                 event,
-            },
+            }),
             &route.wake,
         )
         .unwrap();
     }
     assert_eq!(left.try_recv_proof(), None);
     assert_eq!(left.try_recv_proof(), Some(claim(2)));
+    q.push(
+        Lane::CatchUp,
+        0,
+        145,
+        Delivery::Endorsed {
+            session: key,
+            proof: claim(2),
+            signature: [3; 64],
+        },
+        &route.wake,
+    )
+    .unwrap();
+    assert!(left.try_recv_transfer().is_none());
+}
+
+#[tokio::test]
+async fn all_lanes_reject_mixed_or_stale_signature_rosters() {
+    let approved = [23; 32];
+    let net = Network::start_attested(identity(1), &[A], peers(), roster(3), approved).unwrap();
+    assert_eq!(net.attestation(), Some(approved));
+    assert!(net.supports_installation(identity(1), roster(3).members, A, Some(approved)));
+    assert!(!net.supports_rotation(identity(1), roster(3).members, A));
+    assert!(!net.supports_installation(identity(1), roster(3).members, A, Some([22; 32])));
+    let mut wrong = roster(3);
+    wrong.members.swap(1, 2);
+    for (members, digest) in [(wrong, approved), (roster(3), [0; 32])] {
+        assert!(matches!(
+            Network::start_attested(identity(1), &[A], peers(), members, digest),
+            Err(Error::Identity)
+        ));
+    }
+    for lane in [Lane::Control, Lane::Replication, Lane::CatchUp] {
+        for stale in [None, Some([22; 32])] {
+            let (left, right) = profile_pair([Some(approved), stale]).await;
+            let (a, b) = (&left.routes[0], &right.routes[0]);
+            let (mut x, mut y) = sessions(a, b, lane, FIRST).await;
+            let (p, q) = timeout(SHORT, async {
+                tokio::join!(a.negotiate(&mut x), b.negotiate(&mut y))
+            })
+            .await
+            .unwrap();
+            assert_eq!(p, Err(Error::Identity));
+            assert_eq!(q, Err(Error::Identity));
+            assert!(left.generation(2, lane).is_none());
+            assert!(right.generation(1, lane).is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn signed_frame_widths_and_profile_fences_are_exact() {
+    use codec::Outbound;
+    let (left, right) = profile_pair([Some([23; 32]); 2]).await;
+    let a = PeerSession::admitted(&left.routes[0], 3, FIRST).unwrap();
+    let b = PeerSession::admitted(&right.routes[0], 3, FIRST).unwrap();
+    let (v, w) = rolling_pair().await;
+    let v = PeerSession::admitted(&v.routes[0], 3, FIRST).unwrap();
+    let w = PeerSession::admitted(&w.routes[0], 3, FIRST).unwrap();
+    let t = ticket();
+    for (item, len) in [
+        (Outbound::Endorsed(claim(1), &[3; 64]), 145),
+        (Outbound::Certified(t, &[[5; 64]; 3]), 309),
+    ] {
+        let (group, mut bytes) = item.encode(a).unwrap();
+        assert_eq!((group, bytes.len()), (A.group, len));
+        for n in 0..len {
+            assert!(codec::decode(b, A, &bytes[..n]).is_err());
+        }
+        codec::decode(b, A, &bytes).unwrap();
+        assert!(matches!(codec::decode(w, A, &bytes), Err(Error::Protocol)));
+        bytes.push(0);
+        assert!(codec::decode(b, A, &bytes).is_err());
+    }
+    for item in [Outbound::Proof(claim(1)), Outbound::Offer(t)] {
+        let (_, bytes) = item.encode(v).unwrap();
+        assert!(matches!(codec::decode(b, A, &bytes), Err(Error::Protocol)));
+    }
+    assert!(Outbound::Endorsed(claim(1), &[3; 64]).encode(v).is_err());
+    assert!(Outbound::Certified(t, &[[3; 64]; 3]).encode(v).is_err());
+}
+
+async fn delivery(net: &mut Network) -> Delivery {
+    loop {
+        assert!(net.try_recv_transfer().is_none());
+        if let Some(d) = net.try_recv_delivery() {
+            return d;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn signed_transport_preserves_exact_signer_slots_and_direct_identity() {
+    let sender = snapshot();
+    let (mut left, mut right) = profile_pair([Some([23; 32]); 2]).await;
+    let (l, r) = (left.routes[0].clone(), right.routes[0].clone());
+    let (s, t) = sessions(&l, &r, Lane::CatchUp, FIRST).await;
+    let (x,y,())=timeout(SHORT,async {
+        tokio::join!(l.serve(Some(s)),r.serve(Some(t)),async {
+            while right.generation(1,Lane::CatchUp).is_none() || left.generation(2,Lane::CatchUp).is_none() {
+                tokio::task::yield_now().await;
+            }
+            let slots = [[7;64],[0;64],[9;64]];
+            assert_eq!(left.try_send_proof(2,claim(1)),Err(Error::Protocol));
+            assert_eq!(left.try_send_snapshot(&sender),Err(Error::Protocol));
+            assert_eq!(left.try_send_endorsed(1,claim(1),&slots[0]),Err(Error::Identity));
+            assert_eq!(left.try_send_endorsed(2,claim(3),&slots[0]),Err(Error::Identity));
+            assert_eq!(right.try_send_certified(&sender,&slots),Err(Error::Identity));
+            left.try_send_endorsed(2,claim(1),&slots[0]).unwrap();
+            let Delivery::Endorsed{proof,session,signature}=delivery(&mut right).await else {panic!()};
+            assert_eq!(proof,claim(1));
+            assert_eq!(signature,slots[0]);
+            assert_eq!(session.source(),identity(1));
+            let token=left.try_send_certified(&sender,&slots).unwrap();
+            let Delivery::Certified{session:next,ticket,signatures}=delivery(&mut right).await else {panic!()};
+            assert_eq!(next,session);
+            assert_eq!(signatures,slots);
+            assert_eq!(ticket,sender.ticket());
+            right.try_pull(next,ticket,0).unwrap();
+            assert!(matches!(delivery(&mut left).await,Delivery::Ordinary(Arrival{event:Transfer::Pull{ticket:t,offset:0},session:s}) if s==token && t==ticket));
+            right.reset(1).unwrap();
+            assert!(!right.transfer_active(next));
+        })
+    }).await.unwrap();
+    assert!(x && y);
 }
