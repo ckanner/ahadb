@@ -199,6 +199,17 @@ fn profile_reserves_each_independent_volume_and_excludes_nonempty_genesis() {
         Profile::new(other, roster(), genesis, reservations(1)),
         Err(Error::Profile)
     );
+    // Keep the canonical empty digest and change *only* the signed index.
+    // Reject this even if the trusted issuer supplied consistent peer votes.
+    let wrong_index = Progress {
+        last_index: 2,
+        ..start()
+    };
+    let forged = Certificate::new(roster(), &votes(wrong_index, b"seed")).unwrap();
+    assert_eq!(
+        Profile::new(stream(), roster(), forged, reservations(1)),
+        Err(Error::Profile)
+    );
     for mut progress in [extend(start(), 1, 0).0, start()] {
         progress.digest = [9; 32];
         let genesis = Certificate::new(roster(), &votes(progress, b"seed")).unwrap();
@@ -1088,11 +1099,13 @@ fn single_member_and_batch_proposals_share_credits_and_short_stop_blocks_later_a
     assert_eq!(book.remaining(4, Admission::Business), Ok(205));
     drive(&mut cluster, pending);
     let votes = [0, 1].map(|i| cluster[i].stop(&book).unwrap());
-    assert!(
-        cluster[0]
-            .propose(&book, Proposal::Write(base, &[write(1)]))
-            .is_err()
-    );
+    // Closing this voter must precede the outer intent CAS. A later
+    // rejection by SQL, stale ownership or a full inbox is insufficient.
+    assert!(matches!(
+        cluster[0].propose(&book, Proposal::Write(base, &[write(1)])),
+        Err(Failure::Custody(Error::Fenced))
+    ));
+    assert_eq!(cluster[0].status().unwrap().progress.last_index, 4);
     let mut holders = [0, 1].map(|i| {
         book.keeper(
             &dir.path().join(format!("holder-{i}")),
@@ -1321,7 +1334,14 @@ fn lost_progress_approval_fences_elections_client_responses_reads_and_release() 
         Err(Failure::Rotation(_))
     ));
     let book = Catalog::create(profile(1), Memory::default()).unwrap();
-    assert!(candidate.event(Event::Tick).is_err());
+    assert!(matches!(
+        candidate.status(),
+        Err(Failure::Custody(Error::Fenced))
+    ));
+    assert!(matches!(
+        candidate.event(Event::Tick),
+        Err(Failure::Custody(Error::Fenced))
+    ));
     assert!(candidate.capture(&book).is_err());
     assert!(candidate.poll(Some(&book), true).is_err());
     assert!(candidate.stop(&book).is_err());
@@ -1389,6 +1409,11 @@ fn changed_member_or_seed_or_scope_stale_and_same_revision_substitutions_are_rej
     book.begin(pending(1), Boundary::Stopped).unwrap();
     other.begin(pending(2), Boundary::Stopped).unwrap();
     voters[0].poll(Some(&book), true).unwrap();
+    let stale = Catalog::create(p, Memory::default()).unwrap();
+    assert!(matches!(
+        voters[0].poll(Some(&stale), true),
+        Err(Failure::Custody(Error::Evidence))
+    ));
     assert!(matches!(
         voters[0].poll(Some(&other), true),
         Err(Failure::Custody(Error::Evidence))
