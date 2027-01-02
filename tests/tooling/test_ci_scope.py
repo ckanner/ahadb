@@ -132,6 +132,20 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))
         self.assertEqual(run(*files,old), ci_scope.FULL)
+        service = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "experiments/mesh-events"],
+            cwd=Path(__file__).resolve().parents[2],
+        ).rstrip(b"\0").split(b"\0")
+        self.assertIn(b"experiments/mesh-events/rehearsal.py", service)
+        self.assertEqual(run(*service), ci_scope.Runs(False,False,False))
+        self.assertEqual(run(*service,old), ci_scope.FULL)
+        self.assertEqual(run(b"experiments/mesh-events/unknown.py"), ci_scope.FULL)
+        pg = (Path(__file__).resolve().parents[2] / ".github/workflows/cloud-native.yml").read_text().split("\n  postgres:\n")[1]
+        self.assertNotIn("needs: select", pg)
+        self.assertNotIn("    if:", pg.split("    steps:")[0])
+        self.assertIn("build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node", pg)
+        self.assertIn("python -B experiments/mesh-events/run.py service", pg)
+        self.assertIn("owner_change=1 originals=9 events=9 reverse=2 resumed=1", pg)
         migration = subprocess.check_output(
             ["git", "ls-files", "-z", "--", "experiments/mesh-migration"],
             cwd=Path(__file__).resolve().parents[2],
@@ -209,7 +223,7 @@ class ScopeTests(unittest.TestCase):
             self.assertIn(field + ": " + "$" + "{{ steps.select.outputs." + field + " }}", selector)
         for suite,expected in (("quality", ["runtime"] + ["legacy"]*6),
                                ("next-runtime", ["legacy"]), ("control-plane", ["legacy"]*3),
-                               ("cloud-native", ["native"]*3), ("cloud-execution", ["runtime"])):
+                               ("cloud-native", ["native"]*2), ("cloud-execution", ["runtime"])):
             with self.subTest(workflow=suite):
                 text = (workflows / (suite + ".yml")).read_text()
                 self.assertIn("uses: ./.github/workflows/change-scope.yml", text)
