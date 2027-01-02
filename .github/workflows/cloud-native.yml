@@ -258,6 +258,40 @@ jobs:
           test "$(grep -Fxc 'NOT_RUN Mesh runtime, live ACL mutation, online freeze, production cutover or clouds' "$report")" = 1
           test "$(grep -Exc 'PRIVATE tenants=2 old=(1 new=[23]|2 new=[13]|3 new=[12]) revoked_tokens=2 cursors=3' "$report")" = 1
           git diff --exit-code -- .
+      - name: Freeze one live group, reconcile original receipts and resume PostgreSQL
+        shell: bash
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          export PG_BIN="$RUNNER_TEMP/pg/bin" AHADB_NODE="$RUNNER_TEMP/cluster/debug/ahadb-node"
+          report="$RUNNER_TEMP/mesh-stop.txt"
+          timeout 5m python -B experiments/mesh-stop/run.py service "$PG_BIN" "$AHADB_NODE" | tee "$report"
+          test "$(wc -l < "$report")" -eq 3
+          test "$(grep -Fxc "postgres (PostgreSQL) $VERSION pgvector 1.0.0 private Unix socket" "$report")" = 1
+          test "$(grep -Exc 'STOP PASS schedule=race owners=(1->[23]|2->[13]|3->[12])->[123] index=[1-9][0-9]* (cut=6 rows=5 terminal=8 race_cancelled=1|cut=6 rows=5 terminal=7 race_cancelled=0|cut=5 rows=4 terminal=7 race_cancelled=1|cut=5 rows=4 terminal=6 race_cancelled=0) epoch=4' "$report")" = 1
+          test "$(grep -Fxc 'NOT_RUN live Mesh, signed control receipts, external effects or production cutover' "$report")" = 1
+          timeout 4m python -B experiments/mesh-stop/run.py isolation "$AHADB_NODE" | tee "$report.isolation"
+          test "$(wc -l < "$report.isolation")" -eq 1
+          grep -Fx 'ISOLATION wrong_boot=6 recovered=2 unlike_votes=2 same_mode_cut=1' "$report.isolation"
+          if [ "$VERSION" = 18.7 ]; then
+            schedules=(both-first stop-first)
+          else
+            schedules=(write-first cancel-first)
+          fi
+          for order in "${schedules[@]}"; do
+            case "$order" in
+            both-first) result='cut=6 rows=5 terminal=8 race_cancelled=1' ;;
+            write-first) result='cut=6 rows=5 terminal=7 race_cancelled=0' ;;
+            cancel-first) result='cut=5 rows=4 terminal=7 race_cancelled=1' ;;
+            stop-first) result='cut=5 rows=4 terminal=6 race_cancelled=0' ;;
+            esac
+            timeout 5m python -B experiments/mesh-stop/run.py service "$PG_BIN" "$AHADB_NODE" --schedule "$order" | tee "$report.$order"
+            test "$(wc -l < "$report.$order")" -eq 3
+            grep -Fx "postgres (PostgreSQL) $VERSION pgvector 1.0.0 private Unix socket" "$report.$order"
+            grep -Ex "STOP PASS schedule=$order owners=(1->[23]|2->[13]|3->[12])->[123] index=[1-9][0-9]* $result epoch=4" "$report.$order"
+            grep -Fx 'NOT_RUN live Mesh, signed control receipts, external effects or production cutover' "$report.$order"
+          done
+          git diff --exit-code -- .
       - name: Keep the test report only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -267,6 +301,7 @@ jobs:
             ${{ runner.temp }}/pg.tap
             ${{ runner.temp }}/migration.tap
             ${{ runner.temp }}/mesh-events.txt
+            ${{ runner.temp }}/mesh-stop.txt*
             ${{ runner.temp }}/mesh-workspace.txt
             ${{ runner.temp }}/mesh-session-live.txt
           if-no-files-found: warn

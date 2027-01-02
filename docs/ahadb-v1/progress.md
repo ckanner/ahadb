@@ -2,17 +2,17 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-02 UTC，T62 本机受控模式与启动隔离送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-02 UTC，T62 三票在线停写与 PG 交接送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
 | [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 以 18e83d5 合入，33/33。[#11](https://github.com/ckanner/ahadb/pull/11) 设计以 52f511b 合入，8 通过、11 按范围跳过。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
 | [M1](https://github.com/ckanner/ahadb/issues/3) | 隔离验证中 | [旧 Raft 差分](raft-replay.md)、[快照实验](snapshot-probe.md)、[协议反例](protocol-models.md)。[本地合成业务](../../experiments/mesh-acceptance/README.md)、[Turso](../../experiments/turso-boundary/README.md)、[Raft Engine](../../experiments/raft-durability/README.md)、[RocksDB](../../experiments/rocks-durability/README.md) 和 [SlateDB](../../experiments/slate-readiness/README.md) 已分开验证 | T10–T14 逐项验收，旧原型和内核单测不能证明新协议可用 |
-| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [持久化、复制与任务条件写](quorum.md)已在本机验证。出现两种不同的失联结局 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
+| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [三票多数派](quorum.md)、查证与进程崩溃恢复已做本机验证，旧主可在签名补票后归队 | 多主机和长期故障负载，独立进度存储的运行合同 |
 | [M3](https://github.com/ckanner/ahadb/issues/5) | 局部实现 | [外部网关与内部双向流](network-io.md)已完成固定三投票进程和双 SDK 本地联验 | 新运行时多主机、多租户、并行事务与 SDK 验收 |
-| [M4](https://github.com/ckanner/ahadb/issues/6) | NOT_RUN | 已有对象合同作为负对照 | 连续归档、断桶换主、配额耗尽、恢复与回切 |
+| [M4](https://github.com/ckanner/ahadb/issues/6) | 局部实现 | 本地归档、增量链、保留与分支恢复对照 | 在线接入、断桶持续写与换主、配额耗尽、独立恢复与回切 |
 | [M5](https://github.com/ckanner/ahadb/issues/7) | 本地验证中 | [隔离 CI](local-cluster.md) 与拓扑已设计，真实云 NOT_RUN | 本地集群、EKS/S3、VKE/TOS 分别核验 |
-| [M6](https://github.com/ckanner/ahadb/issues/8) | NOT_RUN | Mesh 只读盘点和小样 | 真实适配器、旁路差分、切换演练与观察窗口 |
+| [M6](https://github.com/ckanner/ahadb/issues/8) | 合成演练中 | [十表往返](mesh-rehearsal.md)、[私有项目](mesh-events.md)、[会话](mesh-session-live.md)及[在线回切](mesh-stop.md) | [组织共享和来源作者权限](mesh-workspace.md)、未知请求盘点、真实适配器和旁路差分 |
 | [M7](https://github.com/ckanner/ahadb/issues/9) | NOT_RUN | 未触碰业务环境 | 全局等价、可恢复的退役计划与显式放量 |
 
 ## 本机对照
@@ -345,6 +345,10 @@ TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定
 ## T62 本机受控模式与启动隔离
 
 [本机入口](stop-writes.md)支持按组和完整作用域发起不可逆停写、用原身份查证。固定、轮转、签名启动均保留原有要求。空日志跨模式重开的反例已纳入安装库单测，管理路径使用独立种子与卷布局。还需验证真实三进程停写和回切。
+
+## T62 三票在线停写与 PG 交接
+
+[在线演练](mesh-stop.md)在原库、数据切点和全量已知终态逐项一致之后，才把写入权交还给 PG 新世代。六次自由竞速和八次指定顺序覆盖四种结果。记录了一次并发变异实验的提前未知，未计入预期拒绝。没有真实业务放量或签名交接证明。
 
 ## 更新方式
 

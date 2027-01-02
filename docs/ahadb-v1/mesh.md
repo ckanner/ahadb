@@ -1,6 +1,6 @@
 # Mesh 的落点与迁移条件
 
-[ahadb 方案](README.md) · [提交协议](commit-protocol.md) · [原型实验](evidence.md) · [PG 评审](../review-2026-12-31/mesh-decision.md) · [PG 对照实验](../review-2026-12-31/mesh-evidence.md)
+[ahadb 方案](README.md) · [合成在线回切](mesh-stop.md) · [权限差异](mesh-workspace.md) · [提交协议](commit-protocol.md) · [原型实验](evidence.md) · [PG 评审](../review-2026-12-31/mesh-decision.md) · [PG 对照实验](../review-2026-12-31/mesh-evidence.md)
 
 **目标是逐步替换 Mesh 的数据库。第一条真实业务线建议选工作区内的 Agent 协作与会话事件，先让现有系统和 ahadb 产生可核对的结果。** 当前主库仍承担 PG 的强语义。替换完成要以业务行为、回放和回切演练签字。改连接串无法迁移这些约定。
 
