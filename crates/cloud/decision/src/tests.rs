@@ -740,3 +740,22 @@ fn business_reference_is_scoped_and_cannot_repeat_the_side_effect() {
         Err(Reject::Denied)
     );
 }
+
+#[test]
+fn data_authorization_requires_an_active_exact_head_and_current_membership() {
+    let mut ledger = initial();
+    let h = ledger.head();
+    assert_eq!(ledger.authorize(h, id(21)), Ok(()));
+    assert_eq!(
+        ledger.authorize(Head { cut: 7, ..h }, id(21)),
+        Err(Reject::StaleBase)
+    );
+    assert_eq!(ledger.authorize(h, id(23)), Err(Reject::Denied));
+    let next = ledger.fence(h.authority, id(99)).unwrap();
+    assert_eq!(ledger.authorize(h, id(21)), Err(Reject::Fenced));
+    assert_eq!(ledger.authorize(next, id(21)), Err(Reject::Inactive));
+    ledger.activate(next).unwrap();
+    assert_eq!(ledger.authorize(next, id(21)), Ok(()));
+    ledger.revoke(next.authority, id(21)).unwrap();
+    assert_eq!(ledger.authorize(ledger.head(), id(21)), Err(Reject::Denied));
+}

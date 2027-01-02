@@ -144,6 +144,12 @@ impl Owner {
     /// Up to 16 independent connections execute real concurrent DML. The sole
     /// unresolved group pins this owner until an ordered decision is known.
     pub fn prepare(&mut self, claims: &[Claim]) -> Result<Candidate> {
+        self.prepare_sealed(claims).map(|(proposal, _)| proposal)
+    }
+
+    /// Return the already computed private identity along with its candidate.
+    /// This is a correlation token only, never a decision or an ACK.
+    pub fn prepare_sealed(&mut self, claims: &[Claim]) -> Result<(Candidate, Head)> {
         self.head()?;
         if !matches!(self.phase, Phase::Ready) {
             return Err(Error::Pending);
@@ -159,7 +165,7 @@ impl Owner {
         self.finish(private, capture)
     }
 
-    fn finish(&mut self, private: Engine, capture: Capture) -> Result<Candidate> {
+    fn finish(&mut self, private: Engine, capture: Capture) -> Result<(Candidate, Head)> {
         let (candidate, log) = capture.checked(self.head)?;
         let head = self.runtime.call(|| candidate.commitment())?;
         let mut expected = self.rows.clone();
@@ -177,7 +183,7 @@ impl Owner {
             rows: replayed.recovered,
             log,
         });
-        Ok(candidate)
+        Ok((candidate, head))
     }
 
     /// Only an authoritative rejection of this exact proposal can release

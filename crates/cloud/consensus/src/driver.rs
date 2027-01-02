@@ -121,7 +121,7 @@ impl Peer {
             Event::Propose(bytes)
                 if bytes.is_empty()
                     || bytes.len() > MAX_COMMAND
-                    || self.progress.last_index >= MAX_SLOTS - 16 =>
+                    || self.progress.last_index >= PROPOSAL_LIMIT =>
             {
                 Err(Error::Limit)
             }

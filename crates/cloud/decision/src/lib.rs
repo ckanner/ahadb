@@ -195,6 +195,19 @@ impl Ledger {
         Ok(())
     }
 
+    /// Authorize a current data projection under a new read barrier. The
+    /// caller authenticates the principal and checks the operation privilege.
+    pub fn authorize(&self, head: Head, subject: Id) -> Result<(), Reject> {
+        self.check(head)?;
+        if !self.active {
+            return Err(Reject::Inactive);
+        }
+        if !self.windows.contains_key(&subject) {
+            return Err(Reject::Denied);
+        }
+        Ok(())
+    }
+
     fn find(&self, request: Request) -> Result<Option<&Terminal>, Reject> {
         let epoch = self
             .windows

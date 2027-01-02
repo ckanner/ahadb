@@ -17,6 +17,7 @@ pub const ELECTION_TICKS: usize = 10;
 pub const HEARTBEAT_TICKS: usize = 1;
 pub const MAX_COMMAND: usize = 128 * 1024;
 pub const MAX_SLOTS: u64 = 256;
+pub const PROPOSAL_LIMIT: u64 = MAX_SLOTS - 16;
 pub const GROUP_LIMIT: usize = 8;
 pub const MAX_WIRE_BYTES: usize = 768 * 1024;
 
@@ -184,8 +185,17 @@ impl<M: Machine> Host<M> {
     }
 
     pub fn status(&self, group: Group) -> Result<Status> {
-        self.local()?;
-        Ok(self.peers.get(&group).ok_or(Error::Identity)?.status())
+        self.inspect(group).map(|(status, _)| status)
+    }
+
+    /// Inspect both fields at one event position. Requires the same
+    /// operation-specific read barrier as local() for any client answer.
+    pub fn inspect(&self, group: Group) -> Result<(Status, &M)> {
+        let machine = self.local()?;
+        Ok((
+            self.peers.get(&group).ok_or(Error::Identity)?.status(),
+            machine,
+        ))
     }
 
     /// Invalid input fails before dispatch. Once a transition begins a failure

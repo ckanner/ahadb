@@ -1,5 +1,5 @@
 [workspace]
-members = ["decision", "consensus", "checkpoint", "raft-io", "owner"]
+members = ["decision", "transaction", "consensus", "checkpoint", "raft-io", "owner"]
 resolver = "3"
 
 [workspace.package]
