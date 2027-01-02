@@ -1097,3 +1097,46 @@ async fn unknown_receipts_only_deny_the_particular_disallowed_attempt() {
     assert_eq!(earlier.await.unwrap().unwrap(), bytes);
     assert_eq!(c.peers[&1].status().unwrap().applied, before);
 }
+
+#[tokio::test]
+async fn receipt_targets_belong_to_writes_only_even_with_original_evidence() {
+    let mut c = Cluster::new();
+    let event = event_write(3, 0);
+    for action in [Action::Transaction, Action::Lookup, Action::Cancel] {
+        let pending = event_request(&c, action, &event, true).await;
+        let items = c
+            .peers
+            .get_mut(&1)
+            .unwrap()
+            .inbox
+            .as_mut()
+            .unwrap()
+            .take(width());
+        assert_eq!(items.len(), 1);
+        let check = receipt_check(&items[0]);
+        assert_eq!(check.lookup.request, event.request());
+        assert_eq!(
+            check.attempted.map(|target| (target.task, target.project)),
+            (action == Action::Transaction).then_some((3, Some(id(200))))
+        );
+        drop(items);
+        assert_eq!(pending.await.unwrap(), Err(Outcome::Unknown));
+    }
+    let pending = c.enqueue(1, Action::Transaction, 7).await;
+    let items = c
+        .peers
+        .get_mut(&1)
+        .unwrap()
+        .inbox
+        .as_mut()
+        .unwrap()
+        .take(width());
+    let check = receipt_check(&items[0]);
+    assert_eq!(check.lookup, lookup(7));
+    assert_eq!(
+        check.attempted.map(|target| (target.task, target.project)),
+        Some((7, None))
+    );
+    drop(items);
+    assert_eq!(pending.await.unwrap(), Err(Outcome::Unknown));
+}
