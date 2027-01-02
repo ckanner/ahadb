@@ -241,6 +241,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-retention"
+version = "0.1.0"
+dependencies = [
+ "ahadb-archive",
+ "sha2",
+]
+
+[[package]]
 name = "ahadb-rotation"
 version = "0.1.0"
 dependencies = [

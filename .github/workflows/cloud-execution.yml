@@ -54,6 +54,7 @@ jobs:
               peer-network 1
           - lane: archive
             suites: |
+              branch-restore 1
               archive-recovery 1
     env:
       CARGO_INCREMENTAL: 0
@@ -119,6 +120,9 @@ jobs:
           if [[ "$PROBE" == archive-recovery ]]; then
             diff -u <(printf 'ARCHIVE_WORKER %s\n' publish missing corrupt corrupt stale restore) <(grep '^ARCHIVE_WORKER ' "$report")
             test "$(grep -Fxc 'ARCHIVE children=6 objects=6 stale=1 missing=1 corrupt=2 resumed=49' "$report")" = 1
+          fi
+          if [[ "$PROBE" == branch-restore ]]; then
+            test "$(grep -Fxc 'BRANCH reclaimed=6 independent=1 restore=1 sandbox=1' "$report")" = 1
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1
