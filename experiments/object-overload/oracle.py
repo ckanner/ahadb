@@ -274,6 +274,19 @@ def arrivals(calls, history):
         delay = (moment(call['begin']) - scheduled) / 1e6
         need(delay <= spec.MAX_OFFER_LAG_MS, 'offered-rate-not-reached')
         lag.append(delay)
+    # The SDK observer can now wait asynchronously for durable evidence.
+    # A timely invocation alone cannot certify a timely fetch.
+    dispatched = []
+    for call in group.values():
+        terminal = call['terminal']
+        stamp = terminal.get('dispatched_ns')
+        need(type(stamp) is str and stamp.isascii() and stamp.isdecimal() and len(stamp) <= 20,
+             'dispatch-clock')
+        scheduled = origin + call['item']['offset_ns']
+        need(moment(call['begin']) < moment(call['sent']) < int(stamp) < moment(terminal), 'dispatch-clock')
+        delay = (int(stamp) - scheduled) / 1e6
+        need(delay <= spec.MAX_OFFER_LAG_MS, 'dispatch-rate-not-reached')
+        dispatched.append(delay)
     hot = [c for c in group.values() if c['item']['lane'] == 'hot']
     need(any(c['finish']['error'] and c['finish']['error'].get('code') == 'BACKPRESSURE' for c in hot),
          'overload-not-observed')
@@ -292,7 +305,8 @@ def arrivals(calls, history):
         windows.append({'offset_ms': offset, 'lanes': progress})
     return {'duration_ms': spec.DURATION_MS, 'offered': len(group),
             'scheduled_per_second': len(group) * 1000 / spec.DURATION_MS,
-            'generator_rejected': 0, 'offer_lag_ms': percentiles(lag), 'progress_windows': windows}
+            'generator_rejected': 0, 'offer_lag_ms': percentiles(lag),
+            'dispatch_lag_ms': percentiles(dispatched), 'progress_windows': windows}
 
 
 def results(directory, calls):
