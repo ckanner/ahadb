@@ -714,3 +714,36 @@ async fn a_completed_worker_cannot_turn_an_expired_wait_into_success() {
     assert_eq!(call.await, Err(UNKNOWN));
     assert_eq!(gateway.in_flight(), (0, 0));
 }
+
+#[tokio::test]
+async fn resolution_accepts_only_an_explicitly_framed_original_document_or_empty_body() {
+    let (gateway, _) = fixture(b"h2");
+    let proof = br#"{"event_claim":"00"}"#;
+    for action in [Action::Lookup, Action::Cancel] {
+        let mut empty = request("");
+        empty.headers_mut().remove("content-type");
+        gateway.handle(action, empty).await.unwrap();
+        for content_type in [None, Some("text/plain"), Some("application/json")] {
+            let mut req = request(proof.as_slice());
+            req.headers_mut().remove("content-type");
+            set(&mut req, "content-length", &proof.len().to_string());
+            if let Some(mime) = content_type {
+                set(&mut req, "content-type", mime);
+            }
+            let result = gateway.handle(action, req).await;
+            if content_type == Some("application/json") {
+                assert!(result.is_ok());
+                let seen = gateway.backend.seen.lock().unwrap();
+                assert_eq!(seen.last().unwrap().body.as_ref(), proof);
+            } else {
+                assert_eq!(result, Err(BAD));
+            }
+        }
+        for length in [1, proof.len() + 1] {
+            let mut wrong = request(proof.as_slice());
+            set(&mut wrong, "content-length", &length.to_string());
+            assert_eq!(gateway.handle(action, wrong).await, Err(BAD));
+        }
+    }
+    assert_eq!(gateway.backend.seen.lock().unwrap().len(), 4);
+}

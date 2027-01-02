@@ -290,6 +290,9 @@ pub struct Lookup {
 #[derive(Debug)]
 pub struct Decision {
     pub lookup: Lookup,
+    /// An untyped lookup or cancellation must never disclose this receipt.
+    /// The host must verify the exact original command and current project.
+    pub requires_original: bool,
     pub result: std::result::Result<Answer, Reject>,
 }
 

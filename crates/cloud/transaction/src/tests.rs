@@ -2769,6 +2769,8 @@ fn legacy_certificate_reopens_byte_for_byte_and_preserves_its_suffix_encoding() 
     assert_eq!(recovered.snapshot(g, 4).unwrap(), second);
     assert_eq!(recovered.read(event_lookup(&w)).unwrap(), receipt);
     assert_eq!(recovered.read(lookup(tail)), cold.read(lookup(tail)));
+    assert!(recovered.requires_original(1));
+    assert!(recovered.requires_original(2));
 }
 
 #[test]
@@ -3005,4 +3007,54 @@ fn detached_replay_and_live_projection_issue_identical_cut() {
     let cut = live.statement().index;
     let prepared = voter.segment(cut).unwrap().replay(&mut detached).unwrap();
     assert_eq!(voter.stage(prepared).unwrap(), live);
+}
+
+#[test]
+fn evidence_tracks_only_committed_data_cuts_including_an_all_miss_event_after_restart() {
+    let s = seed();
+    let g = s.group();
+    let mut p = Projection::open(s.clone()).unwrap();
+    let plain = write(1, 1, 0);
+    let event = attached(2, 2, 12);
+    let next = write(3, 3, 0);
+    assert_eq!(event.batch_bytes(), event.bytes().len() - 22 + 91);
+    assert_eq!(
+        EventWrite::BATCH_BYTES,
+        raft::MAX_COMMAND - sql::MAX_BATCH_BYTES - 114
+    );
+    assert_eq!(EventWrite::MAX_BYTES, 8214);
+    let command = p.prepare(id(1), 1, p.head(), &[plain]).unwrap();
+    p.apply(g, &entry(1, command)).unwrap();
+    p.apply(g, &entry(2, vec![])).unwrap();
+    apply_command(&mut p, Action::Cancel(id(90), write(4, 4, 0).request));
+    apply_command(&mut p, Action::Cancel(id(90), plain.request));
+    let command = p
+        .prepare_events(id(1), 5, p.head(), std::slice::from_ref(&event))
+        .unwrap();
+    p.apply(g, &entry(5, command)).unwrap();
+    let command = p.prepare(id(1), 6, p.head(), &[next]).unwrap();
+    p.apply(g, &entry(6, command)).unwrap();
+    let image = p.snapshot(g, 6).unwrap();
+    assert!(image.starts_with(b"AHATXS02"));
+    let mut restored = Projection::open(s).unwrap();
+    restored.restore(g, 6, &image).unwrap();
+    assert_eq!(restored.snapshot(g, 6).unwrap(), image);
+    for state in [&p, &restored] {
+        assert_eq!(state.head().cut, 3);
+        assert!(state.requires_original(0));
+        assert!(!state.requires_original(1));
+        assert!(state.requires_original(2));
+        assert!(!state.requires_original(3));
+        assert!(state.requires_original(u64::MAX));
+        assert!(
+            matches!(state.read(event_lookup(&event)), Ok(Answer::Committed(r)) if r.cut == 2 && r.result[0] == 0)
+        );
+        assert_eq!(
+            state.read_events(EventQuery::Row {
+                access: access(state.head()),
+                task: 2
+            }),
+            Ok(EventAnswer::Row(None))
+        );
+    }
 }

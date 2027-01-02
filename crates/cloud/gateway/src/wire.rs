@@ -157,7 +157,9 @@ pub(crate) fn parse(action: Action, parts: &Parts) -> Result<Head<'_>, Failure> 
     } else {
         None
     };
-    if action == Action::Transaction && field(headers, "content-type")? != "application/json" {
+    if (action == Action::Transaction || length.is_some_and(|n| n > 0))
+        && field(headers, "content-type")? != "application/json"
+    {
         return Err(Malformed);
     }
     let bearer = field(headers, "authorization")?
@@ -199,7 +201,8 @@ pub(crate) async fn body(
 ) -> Result<Box<[u8]>, Failure> {
     let ceiling = match action {
         Action::Transaction => length.unwrap_or(BODY_BYTES),
-        Action::Lookup | Action::Cancel => 0,
+        // A control without explicit framing remains an empty-body operation.
+        Action::Lookup | Action::Cancel => length.unwrap_or(0),
     };
     let mut data = Vec::with_capacity(ceiling);
     let mut frames = 0;
@@ -217,7 +220,7 @@ pub(crate) async fn body(
         }
         data.extend_from_slice(&chunk);
     }
-    if length.is_some_and(|n| n != data.len()) || data.is_empty() == (action == Action::Transaction)
+    if length.is_some_and(|n| n != data.len()) || (data.is_empty() && action == Action::Transaction)
     {
         return Err(Failure::Malformed);
     }

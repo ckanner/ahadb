@@ -14,6 +14,14 @@ pub struct EventWrite {
 }
 
 impl EventWrite {
+    pub const MAX_BYTES: usize = HEADER + events::MAX_CHANGE_BYTES;
+    /// The log's remaining space after the header and worst-case SQL batch.
+    pub const BATCH_BYTES: usize = wire::EVENT_BUDGET;
+
+    pub fn batch_bytes(&self) -> usize {
+        wire::EVENT_MEMBER + self.change_bytes().len()
+    }
+
     pub fn new(key: Key, claim: Claim, change: Change) -> Result<Self> {
         let bytes = change.encode().map_err(|_| Error::Invalid)?;
         Self::checked(key, claim, change.project(), &bytes)

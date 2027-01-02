@@ -26,6 +26,10 @@ type Outcome = std::result::Result<Head, Reject>;
 pub(super) struct Journal {
     roster: Arc<[(Id, u64)]>,
     limits: Limits,
+    // Only approved data batches advance the cut. An event batch may be
+    // entirely Miss, so the event index alone cannot classify its receipts.
+    // One bool per data cut, derived from the certified journal, never stored.
+    original: Vec<bool>,
     pages: Vec<Arc<[u8]>>,
     tail: Vec<u8>,
     last: u64,
@@ -40,9 +44,25 @@ impl Journal {
                 .map(|(&id, &window)| (id, window))
                 .collect(),
             limits: seed.limits,
+            original: vec![true],
             pages: Vec::new(),
             tail: Vec::new(),
             last: 0,
+        }
+    }
+
+    // Slot zero is the non-data genesis. Unknown or legacy cuts fail closed.
+    pub(super) fn requires_original(&self, cut: u64) -> bool {
+        usize::try_from(cut)
+            .ok()
+            .and_then(|i| self.original.get(i))
+            .copied()
+            .unwrap_or(true)
+    }
+
+    fn index(&mut self, kind: u8) {
+        if (1..=32).contains(&kind) {
+            self.original.push(kind > 16);
         }
     }
 
@@ -193,6 +213,7 @@ impl Journal {
             }
         }
         self.put(&out)?;
+        self.index(kind);
         self.last = ticket.index;
         Ok(())
     }
@@ -383,6 +404,7 @@ impl Rebuild {
                 .ok_or(Error::Inconsistent)?),
             _ => Ok(self.control(kind, r, ticket)?),
         };
+        self.journal.index(kind);
         self.journal.last = ticket.index;
         self.outcomes.insert(ticket.index, (ticket.digest, outcome));
         Ok(())
@@ -390,6 +412,14 @@ impl Rebuild {
 }
 
 impl Projection {
+    /// Legacy snapshots contain no per-cut format. An all-Miss event
+    /// transaction is indistinguishable there without the original evidence.
+    pub(super) fn requires_original(&self, cut: u64) -> bool {
+        self.history
+            .as_ref()
+            .is_none_or(|h| h.requires_original(cut))
+    }
+
     pub(super) fn load_journal(
         &self,
         index: u64,
@@ -407,6 +437,7 @@ impl Projection {
             journal: Journal {
                 roster: original.roster.clone(),
                 limits: original.limits,
+                original: vec![true],
                 pages: Vec::new(),
                 tail: Vec::new(),
                 last: 0,

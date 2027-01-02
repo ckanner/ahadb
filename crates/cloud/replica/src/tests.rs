@@ -152,7 +152,10 @@ fn installed() -> (Arc<Catalog>, Arc<Service>, Inbox) {
         cat.observe(((index + 1) as u64).try_into().unwrap(), fact)
             .unwrap();
     }
-    let mut router = Service::new(cat.clone(), token);
+    let mut router =
+        Service::new(cat.clone(), token).with_projects(|route, subject, project, _| {
+            route.scope == authority().scope && subject == id(9) && project == id(200)
+        });
     let inbox = router
         .register(group(), a.scope, n(16), n(16), n(16))
         .unwrap();
@@ -185,6 +188,21 @@ async fn enqueue(
     action: Action,
     task: u16,
 ) -> JoinHandle<Reply> {
+    let body: Box<[u8]> = if action == Action::Transaction {
+        claim(task).bytes().into()
+    } else {
+        Box::new([])
+    };
+    submit(service, wake, action, lookup(task).request, body).await
+}
+
+async fn submit(
+    service: &Arc<Service>,
+    wake: Arc<Notify>,
+    action: Action,
+    request: ahadb_transaction::Request,
+    body: Box<[u8]>,
+) -> JoinHandle<Reply> {
     // A notification is a wake-up, not a permit. Only the consumer pops work.
     let scope = authority().scope;
     let target = Target {
@@ -202,13 +220,9 @@ async fn enqueue(
     let cmd = Command {
         scope,
         action,
-        request: lookup(task).request,
+        request,
         deadline,
-        body: if action == Action::Transaction {
-            claim(task).bytes().into()
-        } else {
-            Box::new([])
-        },
+        body,
     };
     let router = service.clone();
     let job = tokio::spawn(async move { router.dispatch(cmd, proof).await });
@@ -526,6 +540,7 @@ fn answers(nums: &[u16]) -> Receipts {
             .iter()
             .map(|i| Decision {
                 lookup: lookup(*i),
+                requires_original: false,
                 result: Ok(Answer::Cancelled),
             })
             .collect(),
@@ -831,4 +846,90 @@ fn rotation_refuses_equivocation_and_retires_the_inbox_on_any_error() {
         Err(Error::Inconsistent)
     ));
     assert!(other.status().is_err());
+}
+
+fn event_write(task: u16, expected: u32) -> EventWrite {
+    EventWrite::new(
+        key(task),
+        Claim {
+            expected,
+            ..claim(task)
+        },
+        ahadb_transaction::Change::Put {
+            project: id(200),
+            model: id(201),
+            tag: id(202),
+            content: vec![task as u8].into(),
+            embedding: 1.0_f32.to_le_bytes().repeat(1536).into(),
+            payload: vec![5, 6].into(),
+        },
+    )
+    .unwrap()
+}
+
+async fn event_request(
+    c: &Cluster,
+    action: Action,
+    event: &EventWrite,
+    carry: bool,
+) -> JoinHandle<Reply> {
+    let body = if carry {
+        let hex: String = event.bytes().iter().map(|b| format!("{b:02x}")).collect();
+        format!(r#"{{"event_claim":"{hex}"}}"#).into_bytes()
+    } else {
+        Vec::new()
+    };
+    submit(
+        &c.clients[&1],
+        c.peers[&1].notifier(),
+        action,
+        event.request(),
+        body.into(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn v2_proposals_are_separate_from_plain_claims_and_use_project_bound_receipts() {
+    let mut c = Cluster::new();
+    let event = event_write(1, 0);
+    let miss = event_write(2, 11);
+    let before = c.peers[&1].status().unwrap().applied;
+    let one = event_request(&c, Action::Transaction, &event, true).await;
+    let two = event_request(&c, Action::Transaction, &miss, true).await;
+    let other = c.enqueue(1, Action::Transaction, 3).await;
+    assert!(c.run(1, Input::Poll));
+    assert!(!one.is_finished() && !two.is_finished() && !other.is_finished());
+    assert_eq!(c.peers[&1].status().unwrap().applied, before + 1);
+    c.poll(1);
+    let first = one.await.unwrap().unwrap();
+    let second = two.await.unwrap().unwrap();
+    assert!(first.starts_with(br#"{"cut":"1","ordinal":0,"result":"01"#));
+    assert!(second.starts_with(br#"{"cut":"1","ordinal":1,"result":"00"#));
+    assert!(
+        other
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with(br#"{"cut":"2","ordinal":0,"result":"01"#)
+    );
+    assert_eq!(c.peers[&1].status().unwrap().applied, before + 2);
+    for (write, bytes) in [(&event, first), (&miss, second)] {
+        for action in [Action::Lookup, Action::Cancel] {
+            let raw = event_request(&c, action, write, false).await;
+            let proved = event_request(&c, action, write, true).await;
+            c.poll(1);
+            assert_eq!(raw.await.unwrap(), Err(Outcome::Denied));
+            assert_eq!(proved.await.unwrap().unwrap(), bytes);
+        }
+        let replay = event_request(&c, Action::Transaction, write, true).await;
+        c.poll(1);
+        assert_eq!(replay.await.unwrap().unwrap(), bytes);
+    }
+    let cancelled = event_write(4, 0);
+    for action in [Action::Cancel, Action::Transaction, Action::Lookup] {
+        let attempt = event_request(&c, action, &cancelled, true).await;
+        c.poll(1);
+        assert_eq!(attempt.await.unwrap(), Err(Outcome::Cancelled));
+    }
 }

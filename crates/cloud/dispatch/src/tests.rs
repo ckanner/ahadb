@@ -62,6 +62,10 @@ fn verify(token: &str) -> Option<Credential> {
 }
 type Service = Router<fn(&str) -> Option<Credential>>;
 fn router() -> Service {
+    with_lookup(true)
+}
+
+fn with_lookup(lookup: bool) -> Service {
     let cap = Capacity {
         node: n(64),
         tenant: n(64),
@@ -113,7 +117,7 @@ fn router() -> Service {
             rights: Rights {
                 write: true,
                 query: true,
-                lookup: true,
+                lookup,
                 cancel: true,
             },
         }),
@@ -199,6 +203,15 @@ fn query(item: &Item) -> Request {
     assert_eq!((scope, subject), (authority().scope, id(9)));
     request
 }
+fn complete(item: Item, authority: Authority, result: Result<Answer, Reason>) {
+    let decision = Decision {
+        lookup: item.receipt(),
+        requires_original: false,
+        result,
+    };
+    item.complete(authority, decision);
+}
+
 fn receipt() -> Receipt {
     Receipt {
         cut: 17,
@@ -328,14 +341,14 @@ async fn saturated_writes_leave_a_bounded_control_lane() {
     let c = inbox.take(unit(3)).pop().unwrap();
     assert!(c.is_cancel() && c.write().is_none());
     assert_eq!(query(&c).key.request, id(4));
-    c.complete(authority(), Ok(Answer::Cancelled));
+    complete(c, authority(), Ok(Answer::Cancelled));
     let lookup = send(&service, command(Action::Lookup, 1, 7, 9)).await;
     let w = inbox.take(unit(3)).pop().unwrap();
     assert_eq!(w.write().unwrap().request, query(&w));
-    w.complete(authority(), Ok(Answer::Committed(receipt())));
+    complete(w, authority(), Ok(Answer::Committed(receipt())));
     let r = inbox.take(unit(3)).pop().unwrap();
     assert!(!r.is_cancel());
-    r.complete(authority(), Err(Reason::IdentityMismatch));
+    complete(r, authority(), Err(Reason::IdentityMismatch));
     assert_eq!(write.await.unwrap().unwrap().as_ref(), receipt().json());
     assert_eq!(cancel.await.unwrap(), Err(Outcome::Cancelled));
     assert_eq!(lookup.await.unwrap(), Err(Outcome::IdentityMismatch));
@@ -406,7 +419,7 @@ async fn disconnected_waiter_keeps_resource_charge_until_real_completion() {
     assert!(tx.await.unwrap_err().is_cancelled());
     assert_eq!(service.catalog.usage(Access::Write).running, 1);
     assert_eq!(item.current().unwrap(), authority());
-    item.complete(authority(), Ok(Answer::Committed(receipt())));
+    complete(item, authority(), Ok(Answer::Committed(receipt())));
     assert_eq!(service.catalog.usage(Access::Write).running, 0);
     let mut pairs = Vec::new();
     for i in 1..=6 {
@@ -419,11 +432,12 @@ async fn disconnected_waiter_keeps_resource_charge_until_real_completion() {
         (Err(Reason::WrongWindow), Outcome::Unknown),
     ] {
         let (result, item) = pairs.remove(0);
-        item.complete(authority(), answer);
+        complete(item, authority(), answer);
         assert_eq!(result.await.unwrap(), Err(expected));
     }
     let (result, item) = pairs.remove(0);
-    item.complete(
+    complete(
+        item,
         Authority {
             owner_epoch: 3,
             ..authority()
@@ -433,7 +447,7 @@ async fn disconnected_waiter_keeps_resource_charge_until_real_completion() {
     assert_eq!(result.await.unwrap(), Err(Outcome::Unknown));
     let (result, item) = pairs.remove(0);
     tokio::time::advance(item.deadline() - Instant::now()).await;
-    item.complete(authority(), Ok(Answer::Committed(receipt())));
+    complete(item, authority(), Ok(Answer::Committed(receipt())));
     assert_eq!(result.await.unwrap(), Err(Outcome::Unknown));
     service
         .catalog
@@ -446,6 +460,229 @@ async fn disconnected_waiter_keeps_resource_charge_until_real_completion() {
         )
         .unwrap();
     let (result, item) = pairs.remove(0);
-    item.complete(authority(), Ok(Answer::Committed(receipt())));
+    complete(item, authority(), Ok(Answer::Committed(receipt())));
     assert_eq!(result.await.unwrap(), Err(Outcome::Denied));
+}
+
+fn event_call(action: Action, task: u16, project: u128) -> Command {
+    use ahadb_transaction::Change;
+    let key = u128::from(task);
+    let mut cmd = command(action, task, key + 100, key);
+    let original = EventWrite::new(
+        cmd.request.key,
+        Claim {
+            task,
+            expected: 0,
+            operation: id(key + 100),
+        },
+        Change::Put {
+            project: id(project),
+            model: id(201),
+            tag: id(202),
+            content: vec![b'c'; 768].into(),
+            embedding: 1.0f32.to_le_bytes().repeat(1536).into(),
+            payload: vec![b'm'; 768].into(),
+        },
+    )
+    .unwrap();
+    let hex: String = original
+        .bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    cmd.body = format!(r#"{{"event_claim":"{hex}"}}"#).into_bytes().into();
+    cmd.request = original.request();
+    cmd
+}
+
+fn projects(
+    check: impl Fn(Authority, Id, Id, Access) -> bool + Send + Sync + 'static,
+) -> (Arc<Service>, Inbox) {
+    let mut service = router().with_projects(check);
+    let inbox = service
+        .register(group(), authority().scope, n(64), n(32), n(4))
+        .unwrap();
+    (Arc::new(service), inbox)
+}
+
+#[tokio::test]
+async fn each_event_requires_a_canonical_body_same_fingerprint_and_project_grant() {
+    let (service, _owner) = setup(1);
+    for action in [Action::Transaction, Action::Lookup, Action::Cancel] {
+        let make = || event_call(action, 1, 11);
+        refused(&service, make(), Outcome::Denied).await;
+        let mut bad = make();
+        bad.request.fingerprint[31] ^= 1;
+        refused(&service, bad, Outcome::IdentityMismatch).await;
+        for hex in [
+            "",
+            "a",
+            "AF",
+            "0F",
+            "00",
+            "gg",
+            "aa",
+            &"00".repeat(EventWrite::MAX_BYTES + 1),
+        ] {
+            let mut bad = make();
+            bad.body = format!(r#"{{"event_claim":"{hex}"}}"#).into_bytes().into();
+            refused(&service, bad, Outcome::NotAdmitted).await;
+        }
+        let mut extra = make();
+        extra.body = [extra.body.as_ref(), b" "].concat().into();
+        refused(&service, extra, Outcome::NotAdmitted).await;
+    }
+    assert_eq!(service.catalog.usage(Access::Write), Usage::default());
+    assert_eq!(service.catalog.usage(Access::Lookup), Usage::default());
+}
+
+#[tokio::test]
+async fn event_batches_split_before_overflow_and_never_mix_projects_or_protocols() {
+    let (service, mut owner) = projects(|a, subject, project, right| {
+        a == authority()
+            && subject == id(9)
+            && [id(11), id(12)].contains(&project)
+            && right == Access::Write
+    });
+    let mut pending = Vec::new();
+    for i in 1..=9 {
+        pending.push(send(&service, event_call(Action::Transaction, i, 11)).await);
+    }
+    pending.push(send(&service, event_call(Action::Transaction, 10, 12)).await);
+    pending.push(send(&service, command(Action::Transaction, 11, 111, 11)).await);
+    pending.push(send(&service, event_call(Action::Transaction, 12, 12)).await);
+    for (begin, count, project) in [(1, 8, 11), (9, 1, 11), (10, 1, 12), (11, 1, 0), (12, 1, 12)] {
+        let batch = owner.take(unit(16));
+        assert_eq!(batch.len(), count);
+        let bytes: usize = batch
+            .iter()
+            .filter_map(Item::event_write)
+            .map(EventWrite::batch_bytes)
+            .sum();
+        assert!(bytes <= EventWrite::BATCH_BYTES);
+        if begin == 1 {
+            assert!(
+                bytes + batch[0].event_write().unwrap().batch_bytes() > EventWrite::BATCH_BYTES
+            );
+        }
+        for (offset, item) in batch.into_iter().enumerate() {
+            assert_eq!(
+                item.receipt().request.key.request.get(),
+                begin + offset as u128
+            );
+            assert_eq!(
+                item.event_write().map(EventWrite::project),
+                Id::new(project)
+            );
+            assert_eq!(item.write().is_some(), project == 0);
+            item.refuse();
+        }
+    }
+    for reply in pending {
+        assert_eq!(reply.await.unwrap(), Err(Outcome::NotAdmitted));
+    }
+    assert!(owner.take(unit(16)).is_empty());
+}
+
+#[tokio::test]
+async fn receipt_requires_fresh_project_access_and_evidence_even_when_lookup_is_empty() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let allowed = Arc::new(AtomicBool::new(true));
+    let grant = allowed.clone();
+    let (service, mut owner) =
+        projects(move |_, _, _, right| right == Access::Cancel || grant.load(Ordering::Acquire));
+    for action in [Action::Lookup, Action::Cancel] {
+        for proof in [false, true] {
+            allowed.store(true, Ordering::Release);
+            let mut cmd = event_call(action, 1, 11);
+            if !proof {
+                cmd.body = Box::new([]);
+            }
+            let reply = send(&service, cmd).await;
+            let item = owner.take(unit(16)).pop().unwrap();
+            assert!(item.write().is_none() && item.event_write().is_none());
+            let answer = Decision {
+                lookup: item.receipt(),
+                result: Ok(Answer::Committed(receipt())),
+                requires_original: true,
+            };
+            item.complete(authority(), answer);
+            let result = reply.await.unwrap();
+            if proof {
+                assert_eq!(result.unwrap().as_ref(), receipt().json());
+            } else {
+                assert_eq!(result, Err(Outcome::Denied));
+            }
+        }
+        let reply = send(&service, event_call(action, 1, 11)).await;
+        let item = owner.take(unit(16)).pop().unwrap();
+        allowed.store(false, Ordering::Release);
+        let answer = Decision {
+            lookup: item.receipt(),
+            result: Ok(Answer::Committed(receipt())),
+            requires_original: true,
+        };
+        item.complete(authority(), answer);
+        assert_eq!(reply.await.unwrap(), Err(Outcome::Denied));
+    }
+    let mut plain = command(Action::Transaction, 1, 1, 1);
+    plain.action = Action::Lookup;
+    let reply = send(&service, plain).await;
+    let item = owner.take(unit(16)).pop().unwrap();
+    let mut lookup = item.receipt();
+    lookup.request.key.request = id(99);
+    item.complete(
+        authority(),
+        Decision {
+            lookup,
+            requires_original: false,
+            result: Ok(Answer::Committed(receipt())),
+        },
+    );
+    assert_eq!(reply.await.unwrap(), Err(Outcome::Unknown));
+}
+
+#[tokio::test]
+async fn authority_to_cancel_alone_never_releases_a_previously_committed_result() {
+    let mut endpoint = with_lookup(false).with_projects(|_, _, _, _| true);
+    let mut inbox = endpoint
+        .register(group(), authority().scope, n(16), n(2), n(2))
+        .unwrap();
+    let service = Arc::new(endpoint);
+    for action in [
+        command(Action::Cancel, 1, 1, 1),
+        event_call(Action::Cancel, 2, 11),
+    ] {
+        let outcome = send(&service, action).await;
+        let item = inbox.take(unit(1)).pop().unwrap();
+        complete(item, authority(), Ok(Answer::Committed(receipt())));
+        assert_eq!(outcome.await.unwrap(), Err(Outcome::Denied));
+    }
+    let outcome = send(&service, event_call(Action::Cancel, 3, 11)).await;
+    complete(
+        inbox.take(unit(1)).pop().unwrap(),
+        authority(),
+        Ok(Answer::Cancelled),
+    );
+    assert_eq!(outcome.await.unwrap(), Err(Outcome::Cancelled));
+}
+
+#[tokio::test]
+async fn canonical_plain_evidence_recovers_a_legacy_receipt_but_a_new_fingerprint_does_not() {
+    let (service, mut owner) = setup(2);
+    let mut cmd = command(Action::Transaction, 1, 4, 12);
+    cmd.action = Action::Lookup;
+    let pending = send(&service, cmd).await;
+    let item = owner.take(unit(1)).pop().unwrap();
+    let decision = Decision {
+        lookup: item.receipt(),
+        requires_original: true,
+        result: Ok(Answer::Committed(receipt())),
+    };
+    item.complete(authority(), decision);
+    assert_eq!(pending.await.unwrap().unwrap().as_ref(), receipt().json());
+    let mut wrong = command(Action::Transaction, 1, 4, 12);
+    wrong.action = Action::Lookup;
+    wrong.request.fingerprint[0] ^= 1;
+    refused(&service, wrong, Outcome::IdentityMismatch).await;
 }

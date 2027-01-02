@@ -41,6 +41,7 @@ jobs:
               consensus-network 1
           - lane: transactions
             suites: |
+              event-service 1
               owner-restart 1
               transaction-restart 1
               event-outbox 3
@@ -161,6 +162,9 @@ jobs:
             for slot in 0 1 2; do
               test "$(grep -c "^SPOOL_CHILD cold SPOOL_COLD slot=$slot " "$report")" = 1
             done
+          fi
+          if [[ "$PROBE" == event-service ]]; then
+            test "$(grep -Fxc 'EVENT_CLAIM tls=h2 concurrent=3 revoked=denied replay=exact cancel=checked' "$report")" = 1
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1

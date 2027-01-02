@@ -5,7 +5,8 @@ use super::*;
 pub struct Item {
     pub(super) route: Authority,
     pub(super) work: Work,
-    pub(super) claim: Option<Claim>,
+    pub(super) payload: Option<Payload>,
+    pub(super) projects: Arc<ProjectPolicy>,
     pub(super) reply: oneshot::Sender<Reply>,
 }
 
@@ -15,7 +16,25 @@ impl Item {
     }
 
     pub fn current(&self) -> Result<Authority, Reject> {
-        self.work.current()
+        let route = self.work.current()?;
+        if !self.allowed(self.work.action()) {
+            return Err(Reject::Denied);
+        }
+        Ok(route)
+    }
+
+    fn allowed(&self, right: Access) -> bool {
+        self.payload
+            .as_ref()
+            .and_then(Payload::event)
+            .is_none_or(|event| {
+                (self.projects)(
+                    self.route,
+                    self.work.request().key.subject,
+                    event.project(),
+                    right,
+                )
+            })
     }
 
     pub fn is_cancel(&self) -> bool {
@@ -23,10 +42,20 @@ impl Item {
     }
 
     pub fn write(&self) -> Option<Write> {
-        self.claim.map(|claim| Write {
-            claim,
-            request: self.work.request(),
-        })
+        match (&self.payload, self.work.action()) {
+            (Some(Payload::Plain(claim)), Access::Write) => Some(Write {
+                claim: *claim,
+                request: self.work.request(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn event_write(&self) -> Option<&EventWrite> {
+        match (&self.payload, self.work.action()) {
+            (Some(Payload::Event(write)), Access::Write) => Some(write),
+            _ => None,
+        }
     }
 
     /// Used for transactions, explicit cancellations and original receipt
@@ -61,9 +90,20 @@ impl Item {
 
     /// The owner supplies the exact authority and correlated authoritative
     /// lookup. Re-check policy, owner, generation and deadline at disclosure.
-    pub fn complete(self, authority: Authority, lookup: Result<Answer, Reason>) {
+    pub fn complete(self, authority: Authority, decision: Decision) {
+        if decision.lookup != self.receipt() {
+            return;
+        }
         let result = match self.current() {
-            Ok(view) if view == authority => match lookup {
+            Ok(view) if view == authority => match decision.result {
+                Ok(Answer::Committed(_))
+                    if (decision.requires_original && self.payload.is_none())
+                        || (self.is_cancel()
+                            && (self.work.current_for(Access::Lookup) != Ok(authority)
+                                || !self.allowed(Access::Lookup))) =>
+                {
+                    Err(Outcome::Denied)
+                }
                 Ok(Answer::Committed(receipt)) => Ok(receipt.json().into_boxed_slice()),
                 Ok(Answer::Cancelled) => Err(Outcome::Cancelled),
                 Err(Reason::IdentityMismatch) => Err(Outcome::IdentityMismatch),
@@ -120,14 +160,17 @@ impl Inbox {
         }
         self.prefer_control = true;
         let mut batch = Vec::new();
+        let mut budget = EventWrite::BATCH_BYTES;
         while batch.len() < usize::from(limit.get()).min(ahadb_owner::MAX_MEMBERS) {
             let Some(next) = self.held.take().or_else(|| self.data.try_recv().ok()) else {
                 break;
             };
-            if batch.iter().any(|item| conflict(item, &next)) {
+            let charge = next.event_write().map_or(0, EventWrite::batch_bytes);
+            if charge > budget || batch.iter().any(|item| conflict(item, &next)) {
                 self.held = Some(next);
                 break;
             }
+            budget -= charge;
             batch.push(next);
         }
         if batch.is_empty()
@@ -141,9 +184,11 @@ impl Inbox {
 }
 
 fn conflict(left: &Item, right: &Item) -> bool {
-    let a = left.claim.expect("write lane");
-    let b = right.claim.expect("write lane");
-    a.task == b.task
-        || a.operation == b.operation
+    let a = left.payload.as_ref().expect("write lane");
+    let b = right.payload.as_ref().expect("write lane");
+    let scope = |p: &Payload| p.event().map(|e| (e.project(), e.request().key.subject));
+    scope(a) != scope(b)
+        || a.claim().task == b.claim().task
+        || a.claim().operation == b.claim().operation
         || left.work.request().key == right.work.request().key
 }
