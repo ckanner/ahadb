@@ -74,6 +74,39 @@ class Codec(unittest.TestCase):
         self.assertLessEqual(len(journal), 17 * 1024)
         self.assertEqual(sdk._restore(journal, p, t)[3:], (256, END))
 
+    def test_opaque_content_without_vectors_is_a_live_row_and_an_exact_event(self):
+        change = sdk.put_content("200", b"A\x00\xff", b"\x01p")
+        self.assertEqual(change.hex(),
+                         "61686164622f6368616e67652f310003000000000000000000000000000000c800034100ff00020170")
+        self.assertEqual(sdk.decode_change(change),
+                         sdk.Change("200", None, None, b"A\x00\xff", None, b"\x01p"))
+        item = sdk.prepare_event(P, T, R, task=3, expected=2, operation="123", change=change)
+        self.assertEqual(hashlib.sha256(item).hexdigest(),
+                         "6b7ccafd030f691a1892992be8f698590ebd6b934a62352fbba796162a81f799")
+        req, body, fingerprint, task, expected = sdk._restore(item, P, T)
+        self.assertEqual((req, task, expected), (R, 3, 2))
+        self.assertEqual(fingerprint, "08b03311e2744eade3cf0ea63c820a0837a6ffa6ee0a60d6ed137557ec637351")
+        self.assertEqual(bytes.fromhex(json.loads(body)["event_claim"])[22:], change)
+        self.assertEqual(decoded(ROW, 3, b"\x01" + record(change)).value.change, change)
+        self.assertEqual(decoded(WATCH, 3, page(3, record(change))).value.event.change, change)
+        foreign = record(sdk.put_content("201", b"a", b"b"))
+        for query, binary in [(ROW, b"\x01" + foreign), (WATCH, page(3, foreign))]:
+            with self.assertRaises(ValueError):
+                decoded(query, 3, binary)
+
+    def test_document_codec_refuses_untyped_fields_unknown_tags_and_trailing_bytes(self):
+        for invalid in (b"", bytes(769), bytearray(b"x"), None):
+            with self.assertRaises(ValueError):
+                sdk.put_content("200", invalid, b"x")
+            with self.assertRaises(ValueError):
+                sdk.put_content("200", b"x", invalid)
+        data = sdk.put_content("200", bytes(768), bytes(768))
+        self.assertEqual(len(data), 1572)
+        self.assertEqual(sdk.decode_change(data).content, bytes(768))
+        for bad in [data[:15] + b"\x04" + data[16:], data[:-1], data + b"x", data[:32] + b"\x00\x00" + data[34:]]:
+            with self.assertRaises(ValueError):
+                sdk.decode_change(bad)
+
     def test_change_refuses_truncation_nonfinite_and_unbounded_input(self):
         for bad in [None, b"", bytearray(PUT), PUT + b"x", b"z" * 8193,
                     DELETE[:15] + b"\x03" + DELETE[16:], DELETE[:16] + bytes(16) + DELETE[32:],

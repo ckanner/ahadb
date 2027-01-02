@@ -26,6 +26,7 @@
 
 ## v2 事件与读取
 
+- 对明确启用普通内容的库，`put_content(project, content, payload)` 或 `putContent(project, content, payload)` 保存一条非向量内容。两个字节字段各 1 至 768 B。读取的 `content` 保留原文，`model`、`tag`、`embedding` 为空。该写入完整替换原附件，会移除原向量结果。删除则 `content` 也为空。新类型需要升级所有读写端并显式启用，原项目权限仍须满足。
 - `prepareEvent` 与 `prepare_event` 在 v1 的任务条件后附加规范事件二进制。凭据上限 17 KiB，整体校验域为 `ahadb/journal/2` 加单个零字节。指纹采用 `ahadb/claim/2` 加单个零字节和原始二进制。将同一 `event_claim` 包装保留给提交、查证和取消。凭据含业务数据，按数据库相同的权限和持久性保护。
 - `POST /v1/query` 每次使用新的请求号。规范 `event_query` 字节的指纹、字段和游标契约见[服务端协议](../crates/cloud/dispatch/README.md)。成功为 `READ`，切点允许为零。只读错误另有 409 `CURSOR_INVALID` 和 422 `QUERY_INVALID`，不接受写专有的取消或退休结果。未知结果必须由调用方决定后续动作。
 

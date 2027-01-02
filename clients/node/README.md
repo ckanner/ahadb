@@ -50,6 +50,8 @@ export async function writeAndInspect(client, principal, target, token, nextRequ
 }
 ```
 
+- `putContent(project, content, payload)` 生成不带向量的活跃内容。例如 `putContent('200', Buffer.from('会话内容'), Buffer.from('message.created'))`。`decodeChange` 还原原始内容与载荷，`model`、`tag` 和 `embedding` 均为 `null`。替换原向量行后仍可查行和续读，当前内容退出向量检索。只有删除会让 `content` 变为 `null`。
+- 使用前确认[目标组代已启用第三种变更](../../crates/cloud/dispatch/README.md)，升级所有读取方。旧客户端无法解码新事件，未确认时应保留原文和游标。不可自动跳过未知事件或换成带虚假向量的命令重发。
 - `content` 和 `payload` 是 1 到 768 字节的 Buffer。`embedding` 为 512 或 1,536 个小端 float32，不能含非有限值或全部为零。`remove(project, payload)` 生成墓碑。`decodeChange(bytes)` 校验并还原字段。`task` 范围 1 到 256，实际范围还受部署配置约束。
 - `transaction` 返回 `COMMITTED` 时须检查 `result[0]` 区分任务命中和条件未命中。v2 的 `lookup` 与 `cancel` 自动携带事件原文。对需要原文的旧 v1 快照，确认服务端支持后可传第四个布尔参数 `true`，默认仍为空体。
 - `query(request, bytes, token, timeoutMs = 5000)` 成功时返回 `code === 'READ'`、`cut`、`result` 和 `value`。示例中的三次读取各有独立读屏障。行结果为记录或 `null`，搜索结果为按分数降序、任务号升序排列的数组。省略 `tag` 表示任意标签，`k` 为 1 到 256。

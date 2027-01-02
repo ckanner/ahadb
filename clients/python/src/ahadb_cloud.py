@@ -7,14 +7,14 @@ import ssl
 from dataclasses import dataclass
 
 from _ahadb_events import (
-    Change, Hit, Page, Position, Record, decode_change, put, remove, row, search, watch,
+    Change, Hit, Page, Position, Record, decode_change, put, put_content, remove, row, search, watch,
     _id, _identity, _number, _read_value, _require, _validate_query,
 )
 
 
 __all__ = [
     "Client", "Result", "Change", "Hit", "Page", "Position", "Record",
-    "prepare", "prepare_event", "put", "remove", "decode_change", "row", "search", "watch",
+    "prepare", "prepare_event", "put", "put_content", "remove", "decode_change", "row", "search", "watch",
 ]
 
 
