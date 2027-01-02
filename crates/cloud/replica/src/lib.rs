@@ -1,6 +1,8 @@
 //! Drive one fixed-voter transaction replica on its storage thread.
 //! This crate has no credentials, timers, shared connection or async executor.
 mod flow;
+mod migration;
+pub use migration::{Boundary, Coordinator};
 mod rejoin;
 
 use ahadb_consensus::Proof;
@@ -70,6 +72,7 @@ enum Plan {
     Campaign,
     Receive(u64, Box<Envelope>),
     Inspect,
+    Boundary,
     Control(Head, Control),
     Write(Head, Vec<Write>),
     Events(Head, Vec<EventWrite>),
@@ -85,6 +88,7 @@ impl Plan {
             Self::Campaign => node.campaign(),
             Self::Receive(from, packet) => node.receive(from, *packet),
             Self::Inspect => node.read(Query::Inspect),
+            Self::Boundary => node.read(Query::FreezeStatus),
             Self::Control(head, change) => node.control(head, change),
             Self::Write(head, batch) => node.write(head, &batch),
             Self::Events(head, batch) => node.write_events(head, &batch),
@@ -180,6 +184,11 @@ impl Replica {
         self.group
     }
 
+    /// Scoped to this exact group. Do not pass this to the SDK router.
+    pub fn coordinator(&self) -> Coordinator {
+        self.flow.controls.coordinator(self.ready.clone())
+    }
+
     pub fn notifier(&self) -> Arc<Notify> {
         self.ready.clone()
     }
@@ -234,7 +243,13 @@ impl Replica {
                 }
             }
         };
-        let request = matches!(plan, Plan::Write(..) | Plan::Events(..) | Plan::Cancel(..));
+        let request = matches!(
+            plan,
+            Plan::Write(..)
+                | Plan::Events(..)
+                | Plan::Cancel(..)
+                | Plan::Control(_, Control::Freeze(_))
+        );
         let outcome = plan.issue(&mut self.node);
         let status = self.node.status()?;
         if let Some(rotation) = &mut self.rotation {
