@@ -271,7 +271,11 @@ fn cursor_key(root: &Path, expected: [u8; 32]) -> Result<zeroize::Zeroizing<[u8;
     Ok(key)
 }
 
-pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)> {
+pub(super) async fn open(
+    root: &Path,
+    data: &Path,
+    socket: Option<&Path>,
+) -> Result<(Site, Connections, Option<control::Control>)> {
     let config = load(&root.join("boot.json"), MAX_CONFIG)?;
     let boot: Boot = serde_json::from_slice(&config).map_err(|_| Error::Document)?;
     let mut expected = [0; 32];
@@ -290,7 +294,42 @@ pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)
         .map_err(|_| Error::Document)?;
     let members = roster.members;
     let connections = boot.connections(root, roster).await?;
+    let listener = if let Some(socket) = socket {
+        let mut roots = vec![root, data];
+        match &boot.mode {
+            Mode::Create | Mode::Fenced => {}
+            Mode::Install(path) | Mode::Resume(path) => roots.push(path),
+            Mode::InstallAttested(a) | Mode::ResumeAttested(a) => roots.push(&a.progress),
+        }
+        Some(control::bind(socket, &roots).map_err(|_| Error::Bind)?)
+    } else {
+        None
+    };
     let mount = boot.mode.mount(data).map_err(|_| Error::Startup)?;
+    if let Some(listener) = listener {
+        use ahadb_site::Rotation;
+        let databases = if signer.is_some() {
+            installation.into_attested_databases(&mount.data, mount.open)
+        } else {
+            installation.into_databases(&mount.data, mount.open)
+        };
+        let rotation = match signer {
+            Some(signer) => Some(Rotation::Attested(
+                mount
+                    .progress
+                    .as_deref()
+                    .expect("attested volume requires witness"),
+                signer,
+            )),
+            None => mount
+                .progress
+                .as_deref()
+                .map(|path| Rotation::Local(path, members)),
+        };
+        let (site, ports) = Site::open_controlled(settings, databases, verify, rotation)
+            .map_err(|_| Error::Startup)?;
+        return Ok((site, connections, Some((listener, ports))));
+    }
     let site = if let Some(signer) = signer {
         let progress = mount
             .progress
@@ -305,5 +344,5 @@ pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)
         }
     }
     .map_err(|_| Error::Startup)?;
-    Ok((site, connections))
+    Ok((site, connections, None))
 }

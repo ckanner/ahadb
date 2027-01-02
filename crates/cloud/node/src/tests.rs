@@ -95,7 +95,7 @@ impl Setup {
     async fn outcome(&self) -> Result<()> {
         let (send, stop) = oneshot::channel();
         send.send(()).unwrap();
-        serve(&self.cfg, &self.data, Ok(stop)).await
+        serve(&self.cfg, &self.data, None, Ok(stop)).await
     }
 }
 
@@ -147,7 +147,7 @@ async fn independent_signals_complete_or_reject_before_open() {
     assert_eq!(listen(first, invalid).err(), Some(Error::Signal));
     let cfg = tempdir().unwrap();
     assert_eq!(
-        serve(cfg.path(), cfg.path(), Err(Error::Signal)).await,
+        serve(cfg.path(), cfg.path(), None, Err(Error::Signal)).await,
         Err(Error::Signal)
     );
     for sig in ["-USR1", "-USR2"] {
@@ -235,7 +235,7 @@ async fn occupied_addresses_and_partial_or_wrong_state_cannot_authorize_recreati
     assert_eq!(me.outcome().await, Err(Error::Startup));
     assert_eq!(me.data.read_dir().unwrap().count(), 0);
     me.write(&me.boot);
-    let (site, connections) = boot::open(&me.cfg, &me.data).await.unwrap();
+    let (site, connections, _) = boot::open(&me.cfg, &me.data, None).await.unwrap();
     let roster = connections.roster.unwrap();
     assert_eq!(roster.launch.get(), 2);
     assert_eq!(
@@ -326,7 +326,7 @@ async fn progress_must_be_absolute_disjoint_and_empty_at_install() {
     let alias = root.join("link");
     std::os::unix::fs::symlink(data, &alias).unwrap();
     assert!(matches!(
-        boot::open(&me.cfg, Path::new(".")).await,
+        boot::open(&me.cfg, Path::new("."), None).await,
         Err(Error::Startup)
     ));
     fs::write(store.path().join("old"), b"not empty").unwrap();
@@ -357,7 +357,7 @@ async fn unreadable_or_missing_roots_do_not_authorize_fresh_installation() {
     fs::write(&file, b"keep").unwrap();
     for data in [&file, &missing] {
         assert!(matches!(
-            boot::open(&me.cfg, data).await,
+            boot::open(&me.cfg, data, None).await,
             Err(Error::Startup)
         ));
         let mut b = me.boot.clone();
@@ -370,7 +370,7 @@ async fn unreadable_or_missing_roots_do_not_authorize_fresh_installation() {
     b["mode"] = json!("fenced");
     me.write(&b);
     assert!(matches!(
-        boot::open(&me.cfg, &file).await,
+        boot::open(&me.cfg, &file, None).await,
         Err(Error::Startup)
     ));
     assert_eq!(fs::read(file).unwrap(), b"keep");
@@ -441,7 +441,7 @@ async fn events_require_the_exact_key_before_mount_or_bind() {
             assert_eq!(me.outcome().await, Err(Error::Document));
             fs::remove_file(file).unwrap();
         } else {
-            assert!(boot::open(&me.cfg, &me.data).await.is_ok());
+            assert!(boot::open(&me.cfg, &me.data, None).await.is_ok());
         }
     }
 }
@@ -716,7 +716,7 @@ async fn signed_restart_uses_the_same_witness_even_before_the_first_cut() {
         assert_eq!(me.outcome().await, Err(Error::Startup));
         // Even passing the inner directory directly cannot bypass v3.
         assert!(matches!(
-            boot::open(&me.cfg, &storage).await,
+            boot::open(&me.cfg, &storage, None).await,
             Err(Error::Startup)
         ));
     }
@@ -765,7 +765,7 @@ async fn signed_boot_rejects_config_nested_in_either_writable_root_and_aliases()
     fs::write(&regular, b"invalid directory").unwrap();
     me.write(&signer.config(&me, witness.path(), 2));
     assert!(matches!(
-        boot::open(&me.cfg, &regular).await,
+        boot::open(&me.cfg, &regular, None).await,
         Err(Error::Startup)
     ));
     let child = me.cfg.join("writable");
@@ -777,7 +777,7 @@ async fn signed_boot_rejects_config_nested_in_either_writable_root_and_aliases()
         assert_eq!(me.outcome().await, Err(Error::Startup));
         me.write(&signer.config(&me, witness.path(), 1));
         assert!(matches!(
-            boot::open(&me.cfg, bad).await,
+            boot::open(&me.cfg, bad, None).await,
             Err(Error::Startup)
         ));
     }
@@ -803,4 +803,291 @@ fn open_signer_fails_closed_on_descriptor_stat_and_read_errors() {
     assert_eq!(denied.err().unwrap().kind(), ErrorKind::PermissionDenied);
     // Reading this still-open descriptor must fail even with valid metadata.
     assert!(boot::signing::checked_key(write_only, File::metadata).is_err());
+}
+
+const CONTROL_LINE: &str = concat!(
+    r#"{"op":"freeze","deployment":93,"group":45,"group_incarnation":2,"tenant":8,"database":5,"branch":1,"#,
+    r#""incarnation":10,"generation":11,"freeze_id":111}"#,
+    "\n"
+);
+
+#[test]
+fn control_protocol_is_a_single_strict_named_record_and_has_stable_replies() {
+    use ahadb_site::Boundary;
+    use ahadb_transaction::Freeze;
+    use control::Request;
+    let id = |n| Id::new(n).unwrap();
+    let valid = CONTROL_LINE;
+    for invalid in [
+        valid.trim().to_owned(),
+        format!("{valid}{valid}"),
+        format!("{valid} "),
+        format!("{} \n", valid),
+        valid.replace('\n', "\r\n"),
+        valid.replace("111", "0"),
+        valid.replace("111", "true"),
+        valid.replace("111", "\"111\""),
+        valid.replace("111", "111,\"freeze_id\":111"),
+        valid.replace("111", "111,\"other\":1"),
+        valid.replace("freeze\"", "unlock\""),
+        valid.replace("group_incarnation", "missing"),
+        "[\"freeze\",93,45,2,8,5,1,10,11,111]\n".into(),
+        format!("{}{}", " ".repeat(1025 - valid.len()), valid),
+    ] {
+        assert!(Request::parse(invalid.as_bytes()).is_none(), "{invalid}");
+    }
+    assert!(
+        Request::parse(format!("{}{}", " ".repeat(1024 - valid.len()), valid).as_bytes()).is_some()
+    );
+    let response = |raw: &str, f| Request::parse(raw.as_bytes()).unwrap().response(Some(f));
+    let state = Boundary::Frozen {
+        decision: Freeze {
+            id: id(111),
+            index: 92,
+        },
+        cut: 14,
+        root: [171; 32],
+    };
+    let inspect = valid.replace("freeze\"", "inspect\"");
+    assert_eq!(response(&inspect, Boundary::Open), r#"{"code":"OPEN"}"#);
+    assert_eq!(
+        response(&valid.replace("111", "112"), state),
+        r#"{"code":"CONFLICT"}"#
+    );
+    let record = response(valid, state);
+    assert_eq!(record, response(&inspect, state));
+    let mut expected: Value = serde_json::from_str(valid).unwrap();
+    expected.as_object_mut().unwrap().remove("op");
+    expected["code"] = json!("FROZEN");
+    expected["cut"] = json!(14);
+    expected["index"] = json!(92);
+    expected["root"] = json!("ab".repeat(32));
+    assert_eq!(serde_json::from_str::<Value>(&record).unwrap(), expected);
+}
+
+fn private_dir() -> TempDir {
+    let dir = tempfile::Builder::new()
+        .prefix("aha")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn control_requires_an_independent_single_owner_endpoint_and_never_unlinks_a_name() {
+    use control::{bind, owner, private};
+    let dir = private_dir();
+    let root = dir.path();
+    let socket = root.join("request");
+    let child = root.join("child");
+    fs::create_dir(&child).unwrap();
+    let uid = owner();
+    assert!(!private(&root.metadata().unwrap(), uid.wrapping_add(1)));
+    assert!(bind(Path::new("relative"), &[]).is_err());
+    assert!(bind(Path::new("/"), &[]).is_err());
+    assert!(bind(&socket, &[&child]).is_err());
+    assert!(bind(&socket, &[root]).is_err());
+    assert!(bind(&socket, &[root.parent().unwrap()]).is_err());
+    assert!(bind(&socket, &[&root.join("missing")]).is_err());
+    let missing = root.join("missing");
+    assert!(bind(&missing.join("port"), &[]).is_err());
+    assert!(control::disjoint(&missing, &[]).is_err());
+    let detached = root.join("detached");
+    let early = tokio::net::UnixListener::bind(&detached).unwrap();
+    fs::remove_file(&detached).unwrap();
+    assert!(control::secure(&detached, early).is_err());
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&child, &alias).unwrap();
+    assert!(bind(&alias.join("request"), &[]).is_err());
+    fs::set_permissions(root, fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(bind(&socket, &[]).is_err());
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&socket, b"old").unwrap();
+    assert!(!private(&socket.metadata().unwrap(), uid));
+    assert!(bind(&socket, &[]).is_err());
+    assert_eq!(fs::read(&socket).unwrap(), b"old");
+    let path = root.join("fresh");
+    let listener = bind(&path, &[]).unwrap();
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(bind(&path, &[]).is_err());
+    drop(listener);
+    assert!(bind(&path, &[]).is_err());
+}
+
+async fn control_exchange(path: &Path, line: &str) -> Vec<u8> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut conn = tokio::net::UnixStream::connect(path).await.unwrap();
+    conn.write_all(line.as_bytes()).await.unwrap();
+    conn.shutdown().await.unwrap();
+    let mut response = vec![];
+    conn.read_to_end(&mut response).await.unwrap();
+    response
+}
+
+#[tokio::test]
+async fn control_handles_bad_frames_unknown_groups_and_shutdown_during_io() {
+    use tokio::net::UnixStream;
+    let (mut server, _client) = UnixStream::pair().unwrap();
+    assert!(
+        control::read(&mut server, Ok(control::owner().wrapping_add(1)))
+            .await
+            .is_none()
+    );
+    let dir = private_dir();
+    assert!(
+        control::read(&mut server, Err(std::io::ErrorKind::Interrupted.into()))
+            .await
+            .is_none()
+    );
+    struct Fault;
+    impl tokio::io::AsyncRead for Fault {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+        }
+    }
+    assert!(
+        control::read(&mut Fault, Ok(control::owner()))
+            .await
+            .is_none()
+    );
+    let socket = dir.path().join("private");
+    let listener = control::bind(&socket, &[]).unwrap();
+    let empty = ahadb_site::Controls::new();
+    control::turn(Err(std::io::ErrorKind::Interrupted.into()), &empty).await;
+    let node = async {
+        assert!(control_exchange(&socket, "not JSON\n").await.is_empty());
+        assert_eq!(
+            control_exchange(&socket, CONTROL_LINE).await,
+            b"{\"code\":\"UNKNOWN\"}\n"
+        );
+        let request = CONTROL_LINE.replace("freeze\"", "inspect\"");
+        assert_eq!(
+            control_exchange(&socket, &request).await,
+            b"{\"code\":\"UNKNOWN\"}\n"
+        );
+        let _incomplete = UnixStream::connect(&socket).await.unwrap();
+        tokio::task::yield_now().await;
+        17
+    };
+    assert_eq!(
+        timeout(
+            Duration::from_secs(2),
+            control::drive(node, Some((listener, empty)))
+        )
+        .await
+        .unwrap(),
+        17
+    );
+}
+
+#[tokio::test]
+async fn control_restarts_only_in_its_own_generation_in_all_storage_modes() {
+    let socket_dir = private_dir();
+    for mode in 0..3 {
+        let me = Setup::new();
+        let witness = tempdir().unwrap();
+        let signed = (mode == 2).then(|| Signed::new(&me));
+        if let Some(proof) = &signed {
+            proof.write(&me);
+        }
+        let boot = |generation| {
+            if let Some(proof) = &signed {
+                return proof.config(&me, witness.path(), generation);
+            }
+            let mut b = me.boot.clone();
+            b["boot"] = json!(300 + generation);
+            b["launches"] = json!([1, generation, 1]);
+            b["mode"] = match (mode, generation) {
+                (0, 1) => json!("create"),
+                (0, _) => json!("fenced"),
+                (_, 1) => json!({"install":witness.path()}),
+                _ => json!({"resume":witness.path()}),
+            };
+            b
+        };
+
+        for generation in [1, 2] {
+            me.write(&boot(generation));
+            let path = socket_dir
+                .path()
+                .join(format!("control-{mode}-{generation}"));
+            let (site, connections, endpoint) =
+                boot::open(&me.cfg, &me.data, Some(&path)).await.unwrap();
+            let (listener, ports) = endpoint.unwrap();
+            assert_eq!(ports.len(), 1);
+            let request = control::Request::parse(CONTROL_LINE.as_bytes()).unwrap();
+            let pending = request.execute(&ports);
+            tokio::pin!(pending);
+            tokio::select! {
+                biased;
+                _=&mut pending=>panic!("no local status can prove a quorum"),
+                _=tokio::task::yield_now()=>{},
+            }
+            // One queued, unserviced request already owns the entire
+            // coordinator inbox. A second attempt cannot assert an outcome.
+            assert!(
+                timeout(Duration::from_secs(1), request.execute(&ports))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            drop((site, connections, listener));
+            assert!(
+                timeout(Duration::from_secs(1), pending)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        me.write(&boot(3));
+        assert!(boot::open(&me.cfg, &me.data, None).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn control_rejects_missing_and_unsafe_sockets_before_creation_or_plain_reopen() {
+    let setup = Setup::new();
+    let path = setup.data.join("port");
+    let mut cmd = vec![
+        OsString::from("serve-controlled"),
+        setup.cfg.clone().into_os_string(),
+        setup.data.clone().into_os_string(),
+    ];
+    assert_eq!(entry(&cmd).await, Err(Error::Usage));
+    cmd.push(path.into_os_string());
+    assert_eq!(entry(&cmd).await, Err(Error::Bind));
+    assert_eq!(setup.data.read_dir().unwrap().count(), 0);
+    cmd[0] = OsString::from("other");
+    assert_eq!(entry(&cmd).await, Err(Error::Usage));
+    assert_eq!(setup.outcome().await, Ok(()));
+    let mut restart = setup.boot.clone();
+    restart["boot"] = json!(113);
+    restart["mode"] = json!("fenced");
+    restart["launches"] = json!([1, 4, 3]);
+    setup.write(&restart);
+    let root = private_dir();
+    let endpoint = root.path().join("ctrl");
+    assert!(matches!(
+        boot::open(&setup.cfg, &setup.data, Some(&endpoint)).await,
+        Err(Error::Startup)
+    ));
+}
+
+#[tokio::test]
+async fn control_drives_a_real_site_to_shutdown_with_no_admin_connection() {
+    let setup = Setup::new();
+    let root = private_dir();
+    let endpoint = root.path().join("stop");
+    let (send, stop) = oneshot::channel();
+    send.send(()).unwrap();
+    assert_eq!(
+        serve(&setup.cfg, &setup.data, Some(&endpoint), Ok(stop)).await,
+        Ok(())
+    );
+    assert!(endpoint.exists());
 }

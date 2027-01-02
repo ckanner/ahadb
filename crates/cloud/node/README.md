@@ -2,6 +2,10 @@
 
 一个进程拥有本机的 Raft 投票卷、Turso 事务投影、内部双向 TLS 和外部 HTTPS。运行在 Linux 或 macOS，目标是先验证固定三票安装。一个部署可装多个租户和数据库。对外使用[类型化命令](../transaction/README.md)和[流式入口](../gateway/README.md)，不提供裸 SQLite 文件共享、任意 SQL 或 PG 协议。
 
+## 迁移控制
+
+需要在线永久停写时，首次安装即在三票选择 `serve-controlled CONFIG DATA SOCKET`。参见[操作权限、目录和请求协议](../../../docs/ahadb-v1/stop-writes.md)。与普通模式的卷不能互换，即使尚未写入第一行也要遵守这一约束。普通租户没有管理入口。
+
 ## 初始安装
 
 在仓库根目录构建。命令里的文件都应位于仓库外。安装端和节点须使用相同版本。
