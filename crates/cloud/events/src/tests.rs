@@ -1562,3 +1562,157 @@ fn rebuild_stages_existing_replies_under_the_live_event_rules() {
     assert_eq!(final_state.snapshot().unwrap(), live.p.snapshot().unwrap());
     assert_eq!(cold.snapshot().unwrap(), live.l.snapshot().unwrap());
 }
+
+fn document(project: u128) -> Change {
+    Change::Content {
+        project: id(project),
+        content: vec![65, 0, 255].into(),
+        payload: vec![1, 112].into(),
+    }
+}
+
+#[test]
+fn opaque_documents_have_a_distinct_closed_wire_format_and_keep_legacy_bytes() {
+    let c = document(200);
+    let bytes = c.encode().unwrap();
+    let hex = |input: &[u8]| input.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(
+        hex(&bytes),
+        "61686164622f6368616e67652f310003000000000000000000000000000000c800034100ff00020170"
+    );
+    assert_eq!(Change::decode(&bytes), Ok(c.clone()));
+    assert_eq!(
+        hex(&c.fingerprint(3, 2, id(123)).unwrap()),
+        "08b03311e2744eade3cf0ea63c820a0837a6ffa6ee0a60d6ed137557ec637351"
+    );
+    for n in 0..bytes.len() {
+        assert_eq!(Change::decode(&bytes[..n]), Err(Invalid));
+    }
+    let mut wrong = bytes.into_vec();
+    wrong[15] = 4;
+    assert_eq!(Change::decode(&wrong), Err(Invalid));
+    wrong[15] = 3;
+    wrong.push(0);
+    assert_eq!(Change::decode(&wrong), Err(Invalid));
+    for (n, m) in [(0, 1), (1, 0), (769, 1), (1, 769), (768, 768)] {
+        let change = Change::Content {
+            project: id(1),
+            content: vec![0; n].into(),
+            payload: vec![0; m].into(),
+        };
+        if n == 768 {
+            let max = change.encode().unwrap();
+            assert_eq!(max.len(), 1572);
+            assert_eq!(Change::decode(&max), Ok(change));
+        } else {
+            assert_eq!(change.encode(), Err(Invalid));
+        }
+    }
+    // Independently generated using history() in the last pre-content codec.
+    let previous = history();
+    let image = previous.p.snapshot().unwrap();
+    assert_eq!(image.len(), 13088);
+    assert_eq!(
+        hex(&Sha256::digest(&image)),
+        "02693cedf2d336e88e5a9fab66da914327d93d6aeca71a15686761020655fa3b"
+    );
+    assert_eq!(
+        hex(&Sha256::digest(delete().encode().unwrap())),
+        "b8c018e4ffe8bfe27416de428bfeef9919b6234bb6157798b065b5854b23cd7d"
+    );
+    assert_eq!(
+        restore_history(&previous, &image)
+            .unwrap()
+            .snapshot()
+            .unwrap(),
+        image
+    );
+}
+
+#[test]
+fn documents_replace_vectors_without_leaving_hits_or_dropping_history() {
+    let mut d = Data::new();
+    let axis = vector(1.0, 0.0, 512);
+    let query = Search {
+        model: id(12),
+        tag: None,
+        embedding: &axis,
+        k: 8,
+    };
+    let hits = |d: &Data| {
+        d.p.search(&d.l, d.grant(), query)
+            .unwrap()
+            .iter()
+            .map(|hit| (hit.row.task, hit.row.revision))
+            .collect::<Vec<_>>()
+    };
+    d.apply(vec![update(1, 1, 21, 0, Some(document(11)))])
+        .unwrap();
+    assert_eq!(d.p.search(&d.l, d.grant(), query).err(), Some(Invalid));
+    d.reject(vec![update(1, 2, 22, 1, Some(document(12)))], Denied);
+    d.reject(vec![update(1, 2, 22, 1, None)], Conflict);
+    d.apply(vec![update(1, 2, 22, 1, Some(put()))]).unwrap();
+    assert_eq!(hits(&d), [(1, 2)]);
+    d.apply(vec![update(1, 3, 23, 2, Some(document(11))), added(2, 3)])
+        .unwrap();
+    assert_eq!(hits(&d), [(2, 1)]);
+    let bytes = d.p.snapshot().unwrap();
+    d.p = restore_history(&d, &bytes).unwrap();
+    assert_eq!(d.p.snapshot().unwrap(), bytes);
+    assert_eq!(d.p.snapshot_size(), bytes.len() as u128);
+    assert_eq!(hits(&d), [(2, 1)]);
+    let access = d.grant();
+    let row = d.p.row(&d.l, access, 1).unwrap().unwrap();
+    assert_eq!(row.revision, 3);
+    assert_eq!(row.change, document(11));
+    let other = Access {
+        project: id(12),
+        ..access
+    };
+    assert_eq!(d.p.row(&d.l, other, 1).unwrap(), None);
+    assert!(
+        d.p.page(&d.l, other, None, 16)
+            .unwrap()
+            .events(&d.l)
+            .unwrap()
+            .is_empty()
+    );
+    let (_folder, path) = inbox_path();
+    let mut inbox = Inbox::create(&path, &d.l, access).unwrap();
+    let before = inbox.checkpoint().unwrap();
+    let page = d.page(None, 16);
+    let changes: Vec<_> = page
+        .events(&d.l)
+        .unwrap()
+        .iter()
+        .map(|e| e.change.clone())
+        .collect();
+    assert_eq!(changes, [document(11), put(), document(11), put()]);
+    let Delivery::Applied(receipt) = page.deliver(&d.l, access, &mut inbox).unwrap() else {
+        panic!()
+    };
+    drop(inbox);
+    let mut inbox = Inbox::recover(&path, &d.l, access, before).unwrap();
+    assert_eq!(
+        page.deliver(&d.l, access, &mut inbox),
+        Ok(Delivery::Duplicate(receipt))
+    );
+    assert_eq!(
+        inbox.effect(&d.l, access, row.operation).unwrap(),
+        Some([1, 112].as_slice())
+    );
+    assert_eq!(inbox.effect(&d.l, other, row.operation), Err(Denied));
+    d.apply(vec![update(1, 4, 25, 4, Some(delete()))]).unwrap();
+    assert_eq!(d.p.row(&d.l, d.grant(), 1).unwrap(), None);
+    assert_eq!(hits(&d), [(2, 1)]);
+    d.reject(vec![update(1, 5, 26, 5, Some(document(12)))], Denied);
+    d.apply(vec![update(1, 5, 26, 5, Some(document(11)))])
+        .unwrap();
+    assert_eq!(hits(&d), [(2, 1)]);
+    d.reject(
+        vec![update(1, 6, 27, 6, Some(embed(1.0, 0.0, 1536)))],
+        Conflict,
+    );
+    d.apply(vec![update(1, 6, 27, 6, Some(put()))]).unwrap();
+    assert_eq!(hits(&d), [(1, 6), (2, 1)]);
+}

@@ -20,6 +20,12 @@ pub enum Change {
         project: Id,
         payload: Box<[u8]>,
     },
+    /// A live row without a model, tag or vector. Replaces the full attachment.
+    Content {
+        project: Id,
+        content: Box<[u8]>,
+        payload: Box<[u8]>,
+    },
 }
 
 pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
@@ -92,13 +98,17 @@ pub(crate) fn magnitude(bytes: &[u8]) -> Result<f64> {
 impl Change {
     pub fn project(&self) -> Id {
         match self {
-            Self::Put { project, .. } | Self::Delete { project, .. } => *project,
+            Self::Put { project, .. }
+            | Self::Delete { project, .. }
+            | Self::Content { project, .. } => *project,
         }
     }
 
     pub fn payload(&self) -> &[u8] {
         match self {
-            Self::Put { payload, .. } | Self::Delete { payload, .. } => payload,
+            Self::Put { payload, .. }
+            | Self::Delete { payload, .. }
+            | Self::Content { payload, .. } => payload,
         }
     }
 
@@ -120,6 +130,16 @@ impl Change {
                 field(&mut out, content, MAX_FIELD)?;
                 field(&mut out, embedding, 6144)?;
                 magnitude(embedding)?;
+                field(&mut out, payload, MAX_FIELD)?;
+            }
+            Self::Content {
+                project,
+                content,
+                payload,
+            } => {
+                out.push(3);
+                out.extend(project.get().to_be_bytes());
+                field(&mut out, content, MAX_FIELD)?;
                 field(&mut out, payload, MAX_FIELD)?;
             }
             Self::Delete { project, payload } => {
@@ -155,6 +175,11 @@ impl Change {
             }
             [2] => Self::Delete {
                 project: r.id()?,
+                payload: r.field(MAX_FIELD)?,
+            },
+            [3] => Self::Content {
+                project: r.id()?,
+                content: r.field(MAX_FIELD)?,
                 payload: r.field(MAX_FIELD)?,
             },
             _ => return Err(Error::Invalid),

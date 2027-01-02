@@ -465,7 +465,21 @@ async fn disconnected_waiter_keeps_resource_charge_until_real_completion() {
 }
 
 fn event_call(action: Action, task: u16, project: u128) -> Command {
-    use ahadb_transaction::Change;
+    attachment(
+        action,
+        task,
+        ahadb_transaction::Change::Put {
+            project: id(project),
+            model: id(201),
+            tag: id(202),
+            content: vec![b'c'; 768].into(),
+            embedding: 1.0f32.to_le_bytes().repeat(1536).into(),
+            payload: vec![b'm'; 768].into(),
+        },
+    )
+}
+
+fn attachment(action: Action, task: u16, change: ahadb_transaction::Change) -> Command {
     let key = u128::from(task);
     let mut cmd = command(action, task, key + 100, key);
     let original = EventWrite::new(
@@ -475,14 +489,7 @@ fn event_call(action: Action, task: u16, project: u128) -> Command {
             expected: 0,
             operation: id(key + 100),
         },
-        Change::Put {
-            project: id(project),
-            model: id(201),
-            tag: id(202),
-            content: vec![b'c'; 768].into(),
-            embedding: 1.0f32.to_le_bytes().repeat(1536).into(),
-            payload: vec![b'm'; 768].into(),
-        },
+        change,
     )
     .unwrap();
     let hex: String = original
@@ -1134,6 +1141,73 @@ mod public_reads {
             page(7, boundary(7), vec![event]),
         ] {
             assert_eq!(answer(bad), Err(Outcome::Unknown));
+        }
+    }
+
+    #[tokio::test]
+    async fn content_requires_the_exact_enabled_group_on_ingress_and_disclosure() {
+        let note = |project| Change::Content {
+            project: id(project),
+            content: vec![0, 255].into(),
+            payload: vec![3].into(),
+        };
+        for mode in 0..3 {
+            let mut router = router()
+                .with_projects(|_, _, p, _| p == id(11))
+                .with_cursor_key([9; 32])
+                .unwrap();
+            if mode == 1 {
+                router = router.with_content([Group {
+                    group_incarnation: id(99),
+                    ..group()
+                }]);
+            } else if mode == 2 {
+                router = router.with_content([group()]);
+            }
+            let mut inbox = router
+                .register(group(), authority().scope, n(8), n(1), n(1))
+                .unwrap();
+            let service = Arc::new(router);
+            for action in [Action::Transaction, Action::Lookup, Action::Cancel] {
+                refused(&service, attachment(action, 1, note(12)), Outcome::Denied).await;
+                let command = attachment(action, 1, note(11));
+                if mode != 2 {
+                    refused(&service, command, Outcome::NotAdmitted).await;
+                    assert!(inbox.take(unit(1)).is_empty());
+                } else {
+                    let pending = send(&service, command).await;
+                    let item = inbox.take(unit(1)).pop().unwrap();
+                    if action == Action::Transaction {
+                        assert!(item.event_write().unwrap().is_content());
+                    }
+                    item.refuse();
+                    assert_eq!(pending.await.unwrap(), Err(Outcome::NotAdmitted));
+                }
+            }
+            for project in [11, 12] {
+                let event = Record {
+                    change: note(project),
+                    ..record()
+                };
+                let encoded = event.change.encode().unwrap();
+                for (bytes, answer) in [
+                    (row(1), EventAnswer::Row(Some(Box::new(event.clone())))),
+                    (watch(&[]), page(8, event.position, vec![event.clone()])),
+                ] {
+                    let pending = send(&service, api(&bytes)).await;
+                    inbox
+                        .take(unit(1))
+                        .pop()
+                        .unwrap()
+                        .complete_query(head(), Ok(answer));
+                    let reply = pending.await.unwrap();
+                    if mode == 2 && project == 11 {
+                        assert!(result(&reply.unwrap()).ends_with(&encoded));
+                    } else {
+                        assert_eq!(reply, Err(Outcome::Unknown));
+                    }
+                }
+            }
         }
     }
 }

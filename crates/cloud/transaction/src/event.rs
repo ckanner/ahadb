@@ -10,6 +10,7 @@ pub struct EventWrite {
     request: Request,
     claim: Claim,
     project: Id,
+    content: bool,
     body: Box<[u8]>,
 }
 
@@ -24,7 +25,7 @@ impl EventWrite {
 
     pub fn new(key: Key, claim: Claim, change: Change) -> Result<Self> {
         let bytes = change.encode().map_err(|_| Error::Invalid)?;
-        Self::checked(key, claim, change.project(), &bytes)
+        Self::checked(key, claim, &change, &bytes)
     }
 
     pub fn parse(key: Key, bytes: &[u8]) -> Result<Self> {
@@ -42,10 +43,10 @@ impl EventWrite {
 
     pub(super) fn from_change(key: Key, claim: Claim, bytes: &[u8]) -> Result<Self> {
         let change = Change::decode(bytes).map_err(|_| Error::Invalid)?;
-        Self::checked(key, claim, change.project(), bytes)
+        Self::checked(key, claim, &change, bytes)
     }
 
-    fn checked(key: Key, claim: Claim, project: Id, bytes: &[u8]) -> Result<Self> {
+    fn checked(key: Key, claim: Claim, change: &Change, bytes: &[u8]) -> Result<Self> {
         if !(1..=sql::MAX_TASKS).contains(&claim.task) {
             return Err(Error::Invalid);
         }
@@ -62,7 +63,8 @@ impl EventWrite {
         Ok(Self {
             request: Request { key, fingerprint },
             claim,
-            project,
+            project: change.project(),
+            content: matches!(change, Change::Content { .. }),
             body: body.into(),
         })
     }
@@ -75,6 +77,10 @@ impl EventWrite {
     }
     pub fn project(&self) -> Id {
         self.project
+    }
+    /// Derived from the canonical Change, never from an untrusted feature flag.
+    pub fn is_content(&self) -> bool {
+        self.content
     }
     pub fn operation(&self) -> Operation {
         Operation {
