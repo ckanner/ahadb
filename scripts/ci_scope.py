@@ -20,6 +20,10 @@ SDK = re.compile(
     rb"|python/(?:README\.md|pyproject\.toml|requirements-(?:test|ci)\.txt"
     rb"|src/(?:ahadb_cloud|_ahadb_events)\.py|tests/(?:check|test_client|test_events)\.py))"
 )
+# Checked against PostgreSQL and the real client and node on every PR.
+SERVICE = re.compile(
+    rb"experiments/mesh-events/(?:(?:facts|postgres|rehearsal|run)\.py|schema\.sql|README\.md)"
+)
 # No legacy Cargo member, build script, or application uses these files.
 # Restrict to source inputs and manifests of the separate cloud workspace.
 CLOUD = re.compile(
@@ -111,7 +115,7 @@ def select(base: str) -> Runs:
         match = PLAIN.fullmatch(header)
         if not match or match.groups() not in CHANGES:
             return FULL
-        if DOCS.fullmatch(path) or SDK.fullmatch(path):
+        if DOCS.fullmatch(path) or SDK.fullmatch(path) or SERVICE.fullmatch(path):
             continue
         runtime = True
         if path in ISOLATED or ATTACHED.fullmatch(path):
