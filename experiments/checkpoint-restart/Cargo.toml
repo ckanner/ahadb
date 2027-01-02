@@ -1,0 +1,19 @@
+[package]
+name = "ahadb-checkpoint-restart"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+# Repository identity checks inspect this table. No product dependencies.
+
+[dev-dependencies]
+ahadb-checkpoint = { path = "../../crates/cloud/checkpoint" }
+ahadb-raft-io = { path = "../../crates/cloud/raft-io" }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"

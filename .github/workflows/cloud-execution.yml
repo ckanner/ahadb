@@ -32,6 +32,10 @@ jobs:
             cases: 1
           - probe: log-comparison
             cases: '2 1'
+          - probe: raft-io-restart
+            cases: 1
+          - probe: checkpoint-restart
+            cases: 1
     env:
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 2

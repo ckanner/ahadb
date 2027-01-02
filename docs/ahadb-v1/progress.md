@@ -2,13 +2,13 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-01 UTC，T14 技术评审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-01 UTC，T20 本地日志与见证送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
 | [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 的 f949e1c 工具 81 项通过，425/425 语句、196/196 分支。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
 | [M1](https://github.com/ckanner/ahadb/issues/3) | 隔离验证中 | [旧 Raft 差分](raft-replay.md)、[快照实验](snapshot-probe.md)、[协议反例](protocol-models.md)。[本地合成业务](../../experiments/mesh-acceptance/README.md)、[Turso](../../experiments/turso-boundary/README.md)、[Raft Engine](../../experiments/raft-durability/README.md)、[RocksDB](../../experiments/rocks-durability/README.md) 和 [SlateDB](../../experiments/slate-readiness/README.md) 已分开验证 | T10–T14 逐项验收，旧原型和内核单测不能证明新协议可用 |
-| [M2](https://github.com/ckanner/ahadb/issues/4) | NOT_RUN | 新三副本提交链尚无端到端证据 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
+| [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [多组日志及见证](quorum.md)已完成本机验证。三副本提交链尚无端到端证据 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
 | [M3](https://github.com/ckanner/ahadb/issues/5) | NOT_RUN | 已有服务只支持对象协议 A | 新运行时多主机、多租户、并行事务与 SDK 验收 |
 | [M4](https://github.com/ckanner/ahadb/issues/6) | NOT_RUN | 已有对象合同作为负对照 | 连续归档、断桶换主、配额耗尽、恢复与回切 |
 | [M5](https://github.com/ckanner/ahadb/issues/7) | NOT_RUN | Kubernetes 拓扑已设计 | 本地集群、EKS/S3、VKE/TOS 分别核验 |
@@ -61,6 +61,12 @@
 ## T14 内核集成
 
 [技术决定](engine-gate.md)建议继续进入有界集成。Raft Engine 与 RocksDB 同负载对照保留三种原始配置的 48 组数据，独立源码复测再做 32 组。各组终止后重开并核对全部数据和原结果，两次共 108,800 条，另测 SlateDB 的受阻与恢复。普通 fsync 下的时间对主机并发负载很敏感。Linux 复验、设备掉电、真实跨区和业务验收分开记录。
+
+## T20 本机持久化
+
+TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定 TiKV 975ce718。日志卷 18、见证 14 项通过。5 个生产文件的单元行 605、函数 75、区域 738、分支 158，逐文件各项分子和分母相等。两个[进程实验](../../.github/workflows/cloud-execution.yml)独立运行，覆盖锁冲突、完整有效尾截断、持久化和见证进度不符。首轮暴露尾随路径符号链接与若干错误路径未覆盖，规范化末尾后用真实目录、句柄和故障重验。
+
+实云部署和云端操作保留单独授权。Mesh 仅使用合成数据测试迁移、对账及回切，生产切换另行确认。以上边界不改变各阶段最终验收条件。
 
 ## 更新方式
 
