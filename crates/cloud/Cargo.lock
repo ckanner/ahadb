@@ -84,6 +84,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-events"
+version = "0.1.0"
+dependencies = [
+ "ahadb-decision",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "ahadb-gateway"
 version = "0.1.0"
 dependencies = [

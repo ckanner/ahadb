@@ -1,0 +1,18 @@
+[package]
+name = "ahadb-event-outbox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-decision = { path = "../../crates/cloud/decision" }
+ahadb-owner = { path = "../../crates/cloud/owner" }
+ahadb-events = { path = "../../crates/cloud/events" }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
