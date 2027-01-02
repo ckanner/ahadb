@@ -199,6 +199,7 @@ dependencies = [
  "ahadb-transaction",
  "hex",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

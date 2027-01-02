@@ -6,8 +6,9 @@ mod tests;
 
 use ahadb_catalog::{Budget, Capacity, Catalog, Limits as AccessLimits, Mount, Plan, Rights};
 use ahadb_replica::Ownership;
+pub use ahadb_replica::{Attestor, Enrollment};
 use ahadb_site::{Database, Definition};
-use ahadb_transaction::{Authority, Baseline, Digest, Id, Limits, Open, Scope, Seed};
+use ahadb_transaction::{Authority, Baseline, Digest, Id, Identity, Limits, Open, Scope, Seed};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -19,6 +20,7 @@ use std::{
 pub const MAX_SPEC: usize = 1024 * 1024;
 pub const MAX_BUNDLE: usize = 8 * 1024 * 1024;
 pub const MAX_GRANTS: usize = 2 * 1024 * 1024;
+pub const MAX_ENROLLMENT: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -50,9 +52,35 @@ struct Image {
 }
 
 pub struct Cluster {
+    bundle: Digest,
     cursor: Option<Digest>,
     deployment: Id,
     entries: Vec<(Definition, Digest, NonZeroU8)>,
+}
+
+#[derive(Deserialize)]
+enum KeyFormat {
+    #[serde(rename = "ahadb.attestation.3")]
+    V3,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Voter {
+    node: Id,
+    volume_incarnation: Id,
+    public_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registry {
+    #[serde(rename = "format")]
+    _format: KeyFormat,
+    revision: Id,
+    deployment: Id,
+    bundle_sha256: String,
+    members: [Voter; 3],
 }
 
 pub fn pin(input: &[u8]) -> Digest {
@@ -132,6 +160,7 @@ impl Cluster {
             entries.push(ready);
         }
         Ok(Self {
+            bundle: expected,
             cursor,
             deployment: spec.deployment,
             entries,
@@ -144,9 +173,57 @@ impl Cluster {
     pub fn deployment(&self) -> Id {
         self.deployment
     }
+
+    /// Check the public document against this exact installation and the
+    /// roster assigned by the operator. Parsing alone grants no authority.
+    /// The operator approves Enrollment::digest independently. Every boot
+    /// must call Enrollment::unlock with that value and its own private key.
+    pub fn enrollment(&self, bytes: &[u8], roster: [Identity; 3]) -> Result<Enrollment> {
+        let registry: Registry = parse(bytes, MAX_ENROLLMENT)?;
+        if registry.deployment != self.deployment
+            || registry.bundle_sha256 != hex::encode(self.bundle)
+        {
+            return Err(Error::Mismatch);
+        }
+        let mut keys = [[0; 32]; 3];
+        for (i, voter) in registry.members.iter().enumerate() {
+            let identity = Identity {
+                deployment: registry.deployment,
+                node: voter.node,
+                volume_incarnation: voter.volume_incarnation,
+            };
+            if identity != roster[i]
+                || roster[..i]
+                    .iter()
+                    .any(|m| m.volume_incarnation == identity.volume_incarnation)
+            {
+                return Err(Error::Mismatch);
+            }
+            hex::decode_to_slice(&voter.public_key, &mut keys[i]).map_err(|_| Error::Document)?;
+        }
+        let enrollment = Enrollment {
+            revision: registry.revision,
+            bundle: self.bundle,
+            members: roster,
+            public_keys: keys,
+        };
+        enrollment.digest().map_err(|_| Error::Definition)?;
+        Ok(enrollment)
+    }
+
     /// All paths are derived from validated numeric identities. No paths
     /// or arbitrary SQL are accepted from the installation document.
     pub fn into_databases(self, root: &Path, mode: Open) -> Vec<Database> {
+        self.databases(root, mode, "")
+    }
+
+    /// Keep names disjoint even when a legacy opener is pointed directly at
+    /// the nested attested data directory. No implicit in-place upgrade.
+    pub fn into_attested_databases(self, root: &Path, mode: Open) -> Vec<Database> {
+        self.databases(root, mode, "attested-")
+    }
+
+    fn databases(self, root: &Path, mode: Open, prefix: &str) -> Vec<Database> {
         self.entries
             .into_iter()
             .map(|(definition, expected, width)| {
@@ -154,7 +231,10 @@ impl Cluster {
                 // A different approved policy alone must never reopen the old
                 // layout under a wider decoder, including an empty log.
                 let suffix = if definition.content { "-content-3" } else { "" };
-                let path = root.join(format!("{}-{}{suffix}", a.group, a.group_incarnation));
+                let path = root.join(format!(
+                    "{prefix}{}-{}{suffix}",
+                    a.group, a.group_incarnation
+                ));
                 Database {
                     definition,
                     expected,

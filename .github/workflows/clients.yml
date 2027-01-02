@@ -114,4 +114,14 @@ jobs:
           grep -Fx 'EVENTS voters=3 non_seed_owner=1 sdk_writes=4 dimensions=512,1536 tenants=2' "$report.events"
           grep -Fx 'HANDOFF killed=3 reopened=2 receipts=4 missed=1 cancelled=1 frozen=4 deleted=1 fresh=1' "$report.events"
           grep -Fx 'CONTENT voters=3 projects=1 mixed_groups=2 sdk_writes=2 replaced=1 stale_hits=0 receipts=2 gated=3' "$report.events"
+      - name: Rejoin with independently approved checkpoint keys
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/cluster-report"
+          python -B clients/interop/attested.py "$RUNNER_TEMP/cluster/debug/ahadb-node" | tee "$report.attested"
+          test "$(wc -l < "$report.attested")" -eq 4
+          grep -Fx 'ATTESTED mixed_voters=3 attempts=12 denied=12 received=0 commits=0' "$report.attested"
+          grep -Fx 'ATTESTED rejected=4 wrong_approval=1 wrong_signer=1 wrong_revision=1 damaged_proof=1' "$report.attested"
+          grep -Fx 'ATTESTED voters=3 offline_signer=1 floor=225 donor_signatures=2 installed_signatures=3' "$report.attested"
+          grep -Fx 'ATTESTED repaired_leader=1 originals=262 last_version=263 graceful=2' "$report.attested"
           git diff --exit-code -- .

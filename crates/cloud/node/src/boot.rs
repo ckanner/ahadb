@@ -2,7 +2,7 @@
 //! The operator supplies a new launch and boot ID after fencing an old process.
 use super::*;
 use ahadb_peer::{Credentials, Endpoint, PrivateKeyDer, Remote, Roster};
-use ahadb_provision::{Cluster, MAX_BUNDLE, MAX_GRANTS, access_limits};
+use ahadb_provision::{Attestor, Cluster, MAX_BUNDLE, MAX_GRANTS, access_limits};
 use ahadb_site::{Connections, Settings, Site};
 use ahadb_transaction::{Id, Identity, Open};
 use serde::Deserialize;
@@ -15,16 +15,31 @@ use std::{
 };
 use tokio::net::TcpListener;
 
+pub(super) mod signing;
+
 const MAX_CONFIG: usize = 65536;
 const MAX_DER: usize = 65536;
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Mode {
     Create,
     Fenced,
     Install(PathBuf),
     Resume(PathBuf),
+    InstallAttested(Admission),
+    ResumeAttested(Admission),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Admission {
+    progress: PathBuf,
+    approved_sha256: String,
+}
+
+fn absent(file: &Path) -> bool {
+    matches!(file.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 // A rolling volume never has the original top-level database layout.
@@ -55,16 +70,32 @@ impl Mode {
             return Err(invalid.into());
         }
         let parent = data.canonicalize()?;
-        let rotated = parent.join("rolling-v1");
-        let create = matches!(self, Self::Create | Self::Install(_));
+        let attested = matches!(self, Self::InstallAttested(_) | Self::ResumeAttested(_));
+        let create = matches!(
+            self,
+            Self::Create | Self::Install(_) | Self::InstallAttested(_)
+        );
         if create && parent.read_dir()?.next().is_some() {
             return Err(invalid.into());
         }
         let open = if create { Open::Create } else { Open::Fenced };
+        let signed = parent.join("rolling-v3");
+        let legacy = parent.join("rolling-v1");
+        let rotated = if attested {
+            // A signed restart accepts only its one top-level directory.
+            if parent.read_dir()?.nth(1).is_some() {
+                return Err(invalid.into());
+            }
+            signed
+        } else {
+            if !absent(&signed) {
+                return Err(invalid.into());
+            }
+            legacy
+        };
         let progress = match self {
             Self::Create | Self::Fenced => {
-                if !matches!(rotated.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-                {
+                if !absent(&rotated) {
                     return Err(invalid.into());
                 }
                 return Ok(Mount {
@@ -74,6 +105,7 @@ impl Mode {
                 });
             }
             Self::Install(p) | Self::Resume(p) => p,
+            Self::InstallAttested(a) | Self::ResumeAttested(a) => a.progress,
         };
         if !progress.is_absolute() {
             return Err(invalid.into());
@@ -99,13 +131,14 @@ impl Mode {
 enum Format {
     #[serde(rename = "ahadb.boot.1")]
     V1,
+    #[serde(rename = "ahadb.boot.3")]
+    V3,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Boot {
-    #[serde(rename = "format")]
-    _format: Format,
+    format: Format,
     bundle_sha256: String,
     node: NonZeroU8,
     boot: Id,
@@ -246,6 +279,7 @@ pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)
     let bytes = load(&root.join("bundle.json"), MAX_BUNDLE)?;
     let installation = Cluster::open(&bytes, expected).map_err(|_| Error::Document)?;
     let (mut settings, roster) = boot.roster(installation.deployment())?;
+    let signer = boot.authorize(root, data, &installation, settings.identity, roster.members)?;
     settings.cursor_key = installation
         .cursor_pin()
         .map(|expected| cursor_key(root, expected))
@@ -257,10 +291,18 @@ pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)
     let members = roster.members;
     let connections = boot.connections(root, roster).await?;
     let mount = boot.mode.mount(data).map_err(|_| Error::Startup)?;
-    let databases = installation.into_databases(&mount.data, mount.open);
-    let site = match mount.progress {
-        None => Site::open(settings, databases, verify),
-        Some(root) => Site::open_rotating(settings, databases, verify, &root, members),
+    let site = if let Some(signer) = signer {
+        let progress = mount
+            .progress
+            .expect("both attested modes require a witness");
+        let databases = installation.into_attested_databases(&mount.data, mount.open);
+        Site::open_attested(settings, databases, verify, &progress, signer)
+    } else {
+        let databases = installation.into_databases(&mount.data, mount.open);
+        match mount.progress {
+            None => Site::open(settings, databases, verify),
+            Some(root) => Site::open_rotating(settings, databases, verify, &root, members),
+        }
     }
     .map_err(|_| Error::Startup)?;
     Ok((site, connections))

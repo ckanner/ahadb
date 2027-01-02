@@ -10,13 +10,13 @@ use ahadb_dispatch::Router;
 use ahadb_gateway::Gateway;
 use ahadb_host::Host;
 use ahadb_peer::{Binding, Network, Remote};
-use ahadb_replica::{Installation, Ownership, Replica, Workspace};
+use ahadb_replica::{Attestor, Installation, Ownership, Replica, Workspace};
 use ahadb_transaction::{Authority, Baseline, Digest, Id, Identity, Limits, Open, Seed};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::{NonZeroU8, NonZeroU16, NonZeroU64},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::{net::TcpListener, sync::oneshot};
@@ -171,10 +171,26 @@ pub struct Connections {
 
 pub struct Site {
     identity: Identity,
+    attestation: Option<Digest>,
     catalog: Arc<Catalog>,
     bindings: Vec<Binding>,
     host: Host,
     router: Arc<Router<Verify>>,
+}
+
+enum Rotation<'a> {
+    Local(&'a Path, [Identity; 3]),
+    Attested(&'a Path, Attestor),
+}
+
+impl Rotation<'_> {
+    fn workspace(&self, a: Authority) -> Workspace {
+        let dir = format!("{}-{}", a.group, a.group_incarnation);
+        match self {
+            Self::Local(parent, roster) => Workspace::local(parent.join(dir), *roster),
+            Self::Attested(parent, signer) => Workspace::attested(parent.join(dir), signer.clone()),
+        }
+    }
 }
 
 impl Site {
@@ -195,14 +211,37 @@ impl Site {
         progress: &std::path::Path,
         members: [Identity; 3],
     ) -> Result<Self> {
-        Self::install(settings, databases, verify, Some((progress, members)))
+        Self::install(
+            settings,
+            databases,
+            verify,
+            Some(Rotation::Local(progress, members)),
+        )
+    }
+
+    /// The trusted installer unlocks one node key bound to the approved
+    /// bundle and all three voters. Every mounted group and every physical
+    /// peer stream must use this exact binding, including on restart.
+    pub fn open_attested(
+        settings: Settings,
+        databases: Vec<Database>,
+        verify: Verify,
+        progress: &Path,
+        signer: Attestor,
+    ) -> Result<Self> {
+        Self::install(
+            settings,
+            databases,
+            verify,
+            Some(Rotation::Attested(progress, signer)),
+        )
     }
 
     fn install(
         settings: Settings,
         databases: Vec<Database>,
         verify: Verify,
-        rotation: Option<(&std::path::Path, [Identity; 3])>,
+        rotation: Option<Rotation<'_>>,
     ) -> Result<Self> {
         if !(1..=ahadb_consensus::GROUP_LIMIT).contains(&databases.len()) {
             return Err(Error::Configuration);
@@ -281,24 +320,24 @@ impl Site {
                 ownership: db.definition.ownership,
                 width: db.width,
             };
-            let replica = match rotation {
+            let replica = match &rotation {
                 None => Replica::open(&db.path, install, inbox)?,
-                Some((progress, members)) => {
-                    let a = db.definition.authority;
-                    let root = progress.join(format!("{}-{}", a.group, a.group_incarnation));
-                    Replica::open_rotating(
-                        &db.path,
-                        install,
-                        inbox,
-                        Workspace::local(root, members),
-                    )
-                    .map_err(|_| Error::Configuration)?
-                }
+                Some(policy) => Replica::open_rotating(
+                    &db.path,
+                    install,
+                    inbox,
+                    policy.workspace(db.definition.authority),
+                )
+                .map_err(|_| Error::Configuration)?,
             };
             replicas.push(replica);
         }
         Ok(Self {
             identity,
+            attestation: match rotation {
+                Some(Rotation::Attested(_, signer)) => Some(signer.binding()),
+                _ => None,
+            },
             catalog,
             bindings,
             host: Host::new(replicas, tick_ms).expect("checked group count and unique mounts"),
@@ -320,9 +359,15 @@ impl Site {
             peers,
             roster,
         } = connections;
-        let wire = match roster {
-            Some(roster) => Network::start_rolling(self.identity, &self.bindings, peers, roster),
-            None => Network::start(self.identity, &self.bindings, peers),
+        let wire = match (self.attestation, roster) {
+            (Some(digest), Some(roster)) => {
+                Network::start_attested(self.identity, &self.bindings, peers, roster, digest)
+            }
+            (Some(_), None) => return Err(Error::Configuration),
+            (None, Some(roster)) => {
+                Network::start_rolling(self.identity, &self.bindings, peers, roster)
+            }
+            (None, None) => Network::start(self.identity, &self.bindings, peers),
         }?;
         let api = Gateway::new(self.router, tls, limits);
         serving::run(
