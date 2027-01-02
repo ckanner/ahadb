@@ -1,0 +1,18 @@
+[package]
+name = "ahadb-archive-spool"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+ahadb-archive = { path = "../../crates/cloud/archive" }
+ahadb-archiver = { path = "../../crates/cloud/archiver" }
+ahadb-catchup = { path = "../../crates/cloud/catchup" }
+ahadb-checkpoint = { path = "../../crates/cloud/checkpoint" }
+ahadb-consensus = { path = "../../crates/cloud/consensus" }
+ahadb-transaction = { path = "../../crates/cloud/transaction" }
+tempfile = "=3.27.0"

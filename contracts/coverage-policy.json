@@ -155,6 +155,7 @@
     "experiments/branch-restore/tests",
     "experiments/bucket-contract/tests",
     "experiments/archive-catchup/tests",
+    "experiments/archive-spool/tests",
     "experiments/turso-boundary/tests"
   ],
   "research_harness_rule": "Test assets only; no production runtime dependency or reuse without entering the production denominator.",

@@ -1,0 +1,16 @@
+[package]
+name = "ahadb-archiver"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-archive = { path = "../archive" }
+ahadb-catchup = { path = "../catchup" }
+ahadb-checkpoint = { path = "../checkpoint" }
+ahadb-consensus = { path = "../consensus" }
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true
