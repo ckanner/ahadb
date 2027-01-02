@@ -1,0 +1,86 @@
+name: Local Kubernetes contract
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/local-cluster.yml'
+      - '.cargo/**'
+      - 'crates/cloud/**'
+      - 'clients/interop/cluster*.py'
+      - 'clients/python/src/**'
+      - 'deploy/local/**'
+      - 'docs/ahadb-v1/local-cluster.md'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/local-cluster.yml'
+      - '.cargo/**'
+      - 'crates/cloud/**'
+      - 'clients/interop/cluster*.py'
+      - 'clients/python/src/**'
+      - 'deploy/local/**'
+      - 'docs/ahadb-v1/local-cluster.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  local-cluster:
+    name: Three disposable workers and volume recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CXXFLAGS: -g0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.3'
+      - name: Verify isolation and synthetic installation contracts without a cluster
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python -VV
+          openssl version
+          report="$RUNNER_TEMP/local-policy.log"
+          python -I -B deploy/local/test_local.py -v 2>&1 | tee "$report"
+          grep -E '^Ran 17 tests in ' "$report"
+          grep -Fx 'OK' "$report"
+      - name: Compile the locked service outside any coverage profile
+        shell: bash
+        run: |
+          unset LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/local-node"
+          rustup toolchain install 1.101.0 --profile minimal
+          rustc +1.101.0 -Vv
+          cargo +1.101.0 fetch --locked --manifest-path crates/cloud/Cargo.toml
+          cargo +1.101.0 build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node
+          sha256sum crates/cloud/Cargo.lock "$CARGO_TARGET_DIR/debug/ahadb-node"
+      - name: Boot kind, lose the leader, reattach volumes and compare original responses
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          report="$RUNNER_TEMP/local-kind.log"
+          # The driver creates a private KUBECONFIG and checks kind's new loopback endpoint.
+          runtime="$(command -v python)"
+          timeout --kill-after=3m 19m env -i PATH=/usr/bin:/bin \
+            LD_LIBRARY_PATH="$(dirname "$runtime")/../lib" \
+            "$runtime" -I -B -u deploy/local/ephemeral.py --disposable-linux-vm \
+            "$RUNNER_TEMP/local-node/debug/ahadb-node" | tee "$report"
+          test "$(grep -c '^KIND_' "$report")" = 5
+          grep -Fx 'KIND_BOOT voters=3 claims=3 tenants=2 committed=2' "$report"
+          grep -Fx 'KIND_LOSS online=2 originals=1 fresh=1' "$report"
+          grep -Fx 'KIND_REJOIN online=2 originals=2 fresh=1' "$report"
+          grep -Fx 'KIND_RESTART original_receipts=4 fresh=1 claims_reused=3 distinct_pods=8' "$report"
+          grep -Fx 'KIND_CLEAN cluster=deleted image=removed temporary=removed' "$report"
+          git diff --exit-code -- .
