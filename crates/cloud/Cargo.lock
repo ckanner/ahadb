@@ -79,6 +79,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-catchup"
+version = "0.1.0"
+dependencies = [
+ "ahadb-archive",
+ "ahadb-checkpoint",
+ "ahadb-consensus",
+ "protobuf",
+ "sha2",
+]
+
+[[package]]
 name = "ahadb-checkpoint"
 version = "0.1.0"
 dependencies = [
