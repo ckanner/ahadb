@@ -19,7 +19,7 @@ pub use event::{EventAnswer, EventHit, EventQuery, EventWrite};
 pub use events::{
     Access, CURSOR_BYTES, Change, Delivery, Error as EventError, Event as Record, Position,
 };
-pub use projection::{Node, Open, Recovery};
+pub use projection::{Certified, Installer, Node, Open, Recovery, Transfer};
 pub use raft::{Group, Identity, Packet, Progress, Proof, ReadId, Statement};
 pub use replay::Replay;
 pub use sql::{Baseline, Row};
