@@ -257,6 +257,7 @@ impl Certificates {
             tls,
             limits,
             peers,
+            roster: None,
         }
     }
     fn dial(&self, other: usize) -> Remote {
@@ -389,6 +390,17 @@ async fn three_live_voters_publish_only_after_the_local_barrier_and_revoke_on_st
             keys.peer(3, 2, Endpoint::Listen(z)),
         ])
         .await;
+    let members = [1, 2, 3].map(|v| settings(v).identity);
+    let rolling = |mut c: Connections| {
+        c.roster = Some(ahadb_peer::Roster {
+            members,
+            launch: NonZeroU32::MIN,
+        });
+        c
+    };
+    let first = rolling(first);
+    let second = rolling(second);
+    let third = rolling(third);
     let (s1, r1) = oneshot::channel();
     let (s2, r2) = oneshot::channel();
     let (s3, r3) = oneshot::channel();

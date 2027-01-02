@@ -1,0 +1,176 @@
+//! Trusted, immutable per-boot mount. Only the data directory is writable.
+//! The operator supplies a new launch and boot ID after fencing an old process.
+use super::*;
+use ahadb_peer::{Credentials, Endpoint, PrivateKeyDer, Remote, Roster};
+use ahadb_provision::{Cluster, MAX_BUNDLE, MAX_GRANTS, access_limits};
+use ahadb_site::{Connections, Settings, Site};
+use ahadb_transaction::{Id, Identity, Open};
+use serde::Deserialize;
+use std::{
+    net::SocketAddr,
+    num::{NonZeroU8, NonZeroU16, NonZeroU32},
+};
+use tokio::net::TcpListener;
+
+const MAX_CONFIG: usize = 65536;
+const MAX_DER: usize = 65536;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Create,
+    Fenced,
+}
+
+#[derive(Deserialize)]
+enum Format {
+    #[serde(rename = "ahadb.boot.1")]
+    V1,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Boot {
+    #[serde(rename = "format")]
+    _format: Format,
+    bundle_sha256: String,
+    node: NonZeroU8,
+    boot: Id,
+    volumes: [Id; 3],
+    launches: [NonZeroU32; 3],
+    mode: Mode,
+    tick_ms: NonZeroU16,
+    client: SocketAddr,
+    peers: [SocketAddr; 2],
+}
+
+fn limits() -> ahadb_gateway::Limits {
+    let cap = |n, t, d| ahadb_gateway::Capacity {
+        node: NonZeroU16::new(n).unwrap(),
+        tenant: NonZeroU16::new(t).unwrap(),
+        database: NonZeroU16::new(d).unwrap(),
+    };
+    let ms = |n| NonZeroU32::new(n).unwrap();
+    ahadb_gateway::Limits {
+        connections: NonZeroU16::new(256).unwrap(),
+        authentication: NonZeroU16::new(128).unwrap(),
+        transactions: cap(512, 256, 128),
+        resolution: cap(256, 128, 64),
+        request_ms: ms(5000),
+        idle_ms: ms(30000),
+        lifetime_ms: ms(300000),
+        drain_ms: ms(5000),
+    }
+}
+
+fn key(bytes: Vec<u8>) -> PrivateKeyDer<'static> {
+    PrivateKeyDer::Pkcs8(bytes.into())
+}
+
+fn https(root: &Path) -> Result<rustls::ServerConfig> {
+    let cert = load(&root.join("client.der"), MAX_DER)?;
+    let private = load(&root.join("client.key"), MAX_DER)?;
+    let mut tls = rustls::ServerConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .expect("AWS-LC TLS 1.3")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.into()], key(private))
+    .map_err(|_| Error::Tls)?;
+    tls.send_tls13_tickets = 0;
+    Ok(tls)
+}
+
+impl Boot {
+    fn roster(&self, deployment: Id) -> Result<(Settings, Roster)> {
+        if self.node.get() > 3 {
+            return Err(Error::Document);
+        }
+        let [a, b, c] = self.volumes;
+        if a == b || b == c || a == c {
+            return Err(Error::Document);
+        }
+        let members = std::array::from_fn(|i| Identity {
+            deployment,
+            node: Id::new(i as u128 + 1).expect("fixed voter"),
+            volume_incarnation: self.volumes[i],
+        });
+        let local = usize::from(self.node.get() - 1);
+        Ok((
+            Settings {
+                identity: members[local],
+                boot: self.boot,
+                tick_ms: self.tick_ms,
+                limits: access_limits(),
+            },
+            Roster {
+                members,
+                launch: self.launches[local],
+            },
+        ))
+    }
+
+    async fn connections(&self, root: &Path, roster: Roster) -> Result<Connections> {
+        let tls = https(root)?;
+        let ca = load(&root.join("authority.der"), MAX_DER)?;
+        let ours = load(&root.join(format!("peer-{}.der", self.node)), MAX_DER)?;
+        let private = key(load(&root.join("peer.key"), MAX_DER)?);
+        let mut peers = Vec::new();
+        let targets = (1..=3u8).filter(|&n| n != self.node.get());
+        for (node, address) in targets.zip(self.peers) {
+            let peer = load(&root.join(format!("peer-{node}.der")), MAX_DER)?;
+            let endpoint = if self.node.get() < node {
+                Endpoint::Dial(address)
+            } else {
+                Endpoint::Listen(bind(address).await?)
+            };
+            peers.push(Remote {
+                node: node.into(),
+                endpoint,
+                epoch: self.launches[usize::from(node - 1)],
+                credentials: Credentials {
+                    authority: ca.clone().into(),
+                    certificate: ours.clone().into(),
+                    key: private.clone_key(),
+                    peer: peer.into(),
+                },
+            });
+        }
+        let second = peers.pop().expect("second remote");
+        let first = peers.pop().expect("first remote");
+        Ok(Connections {
+            listener: bind(self.client).await?,
+            tls,
+            limits: limits(),
+            roster: Some(roster),
+            peers: [first, second],
+        })
+    }
+}
+
+async fn bind(address: SocketAddr) -> Result<TcpListener> {
+    TcpListener::bind(address).await.map_err(|_| Error::Bind)
+}
+
+pub(super) async fn open(root: &Path, data: &Path) -> Result<(Site, Connections)> {
+    let config = load(&root.join("boot.json"), MAX_CONFIG)?;
+    let boot: Boot = serde_json::from_slice(&config).map_err(|_| Error::Document)?;
+    let mut expected = [0; 32];
+    hex::decode_to_slice(&boot.bundle_sha256, &mut expected).map_err(|_| Error::Document)?;
+    let bytes = load(&root.join("bundle.json"), MAX_BUNDLE)?;
+    let installation = Cluster::open(&bytes, expected).map_err(|_| Error::Document)?;
+    let (settings, roster) = boot.roster(installation.deployment())?;
+    let grants = load(&root.join("grants.json"), MAX_GRANTS)?;
+    let verify = installation
+        .verifier(&grants)
+        .map_err(|_| Error::Document)?;
+    let connections = boot.connections(root, roster).await?;
+    let mode = match boot.mode {
+        Mode::Create => Open::Create,
+        Mode::Fenced => Open::Fenced,
+    };
+    let site = Site::open(settings, installation.into_databases(data, mode), verify)
+        .map_err(|_| Error::Startup)?;
+    Ok((site, connections))
+}

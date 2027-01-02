@@ -1,0 +1,50 @@
+# ahadb-node
+
+一个进程拥有本机的 Raft 投票卷、Turso 事务投影、内部双向 TLS 和外部 HTTPS。运行在 Linux 或 macOS，目标是先验证固定三票安装。一个部署可装多个租户和数据库。对外使用[类型化命令](../transaction/README.md)和[流式入口](../gateway/README.md)，不提供裸 SQLite 文件共享、任意 SQL 或 PG 协议。
+
+## 初始安装
+
+在仓库根目录构建。命令里的文件都应位于仓库外。安装端和节点须使用相同版本。
+
+```sh
+cargo +1.101.0 build --locked --manifest-path crates/cloud/Cargo.toml --bin ahadb-node
+crates/cloud/target/debug/ahadb-node prepare "$SPEC" "$BUNDLE"
+crates/cloud/target/debug/ahadb-node serve "$CONFIG_DIR" "$VOLUME_DIR"
+```
+
+1. 安装端按[规格](../provision/README.md)执行一次 `prepare`，以 `0600` 仅新建文件。文件和父目录同步后输出 `AHADB_BUNDLE` 加 SHA-256。失败可能留下不完整的新文件，不可直接用作基线。
+2. 把同一文件的逐字节副本分别挂载为 `bundle.json`。由可信控制端独立分发已批准的摘要、三卷名单、凭证域与启动代。每次启动使用只读且不可变的独立配置挂载。`VOLUME_DIR` 是各节点独有的可写绝对路径，父目录已准备好，不能与配置目录混用。
+3. 各节点执行 `serve`。监听不代表可写，领导者经过隔离与激活且多数派可用才可写入。客户端遇到不确定结果要持原身份查证。`SIGTERM` 或 `SIGINT` 停止存储循环、失效授权并排空网关。`AHADB_STOP` 只报告本进程计数。
+
+## 每次启动的配置
+
+`boot.json` 示意为节点 2。示例摘要需由真实审批值替换。两个对端地址按其节点号升序，较小一方向较大一方发起连接。节点 2 为 1 监听第一个地址，拨号到 3 的第二个地址。当前地址为 IP 和端口。客户端证书名称须匹配客户端实际访问的主机。
+
+```json
+{
+  "format": "ahadb.boot.1",
+  "bundle_sha256": "<approved sha256>",
+  "node": 2,
+  "boot": 902,
+  "volumes": [101, 102, 103],
+  "launches": [7, 18, 5],
+  "mode": "create",
+  "tick_ms": 50,
+  "client": "127.0.0.1:8422",
+  "peers": ["127.0.0.1:8512", "127.0.0.1:8523"]
+}
+```
+
+| 文件 | 内容 |
+|---|---|
+| `boot.json` | 最高 64 KiB，拒绝重复字段、未知字段与零世代。`volumes` 是三份持久卷的不同身份，`launches` 是本机本次启动代和两个对端分别允许的最低启动代。`boot` 是从未复用的本次读屏障身份 |
+| `bundle.json`、`grants.json` | [安装包、凭证映射](../provision/README.md)，上限分别为 8 MiB 与 2 MiB |
+| `client.der`、`client.key` | HTTPS 服务端叶证书与 PKCS#8 私钥，二进制 DER。客户端验证证书链，逐请求提交 Bearer 凭证 |
+| `authority.der` | 专用节点 CA，签发三个内部叶证书 |
+| `peer-1.der`、`peer-2.der`、`peer-3.der`、`peer.key` | 完整投票名单各自不同的内部叶证书，以及唯一的本机内部 PKCS#8 私钥。[内部名称](../streams/src/security.rs)按节点与部署编号构造。每份 DER 文件上限 64 KiB |
+
+`create` 只用于全新配置。已有目录、部分启动后失败和破损卷都不得自动重建。`fenced` 只在外部已隔离旧进程、确认整卷没有回滚、提高本机启动代与申请全新 `boot` 后使用。`fenced` 不能单独鉴别完整旧卷回滚。当前入口还没有外置进度、无人值守轮换和自动签发启动代。日志保留和可写时长仍受[原窗口](../consensus/README.md)限制。禁止用此版本承诺生产切换。
+
+## 运行边界
+
+[TLS 1.3 配置](https://docs.rs/rustls/0.23.49/rustls/server/struct.ServerConfig.html)关闭早期数据与会话票据。外部连接同时支持 HTTP/2 与 HTTP/1.1。当前 256 条连接、128 个认证槽、每连接最多 32 条 HTTP/2 流，事务和查证各有独立限额。请求期限 5 秒，空闲 30 秒、最长连接 300 秒、排空 5 秒。参数需依据客户端并发与节点容量再调优。启动端使用 [Tokio Unix 信号](https://docs.rs/tokio/1.55.1/tokio/signal/unix/fn.signal.html)，[单元用例](src/tests.rs)只向测试进程自身发送两个用户信号。
