@@ -34,6 +34,7 @@ jobs:
               log-comparison 2 1
           - lane: storage
             suites: |
+              checkpoint-pages 1 2
               rotation-restart 1
               rolling-recovery 6
               raft-io-restart 1
@@ -109,7 +110,7 @@ jobs:
           profile=(--frozen)
           output=--show-output
           if [[ "$PROBE" == owner-cost ]]; then output=--nocapture; fi
-          if [[ "$PROBE" == owner-cost ]]; then profile+=(--release); fi
+          if [[ "$PROBE" == owner-cost || "$PROBE" == checkpoint-pages ]]; then profile+=(--release); fi
           cargo +1.101.0 clippy "${profile[@]}" --all-targets -- -D warnings
           cargo +1.101.0 test "${profile[@]}" --tests --no-run
           report="$RUNNER_TEMP/reports/$PROBE.txt"
@@ -166,6 +167,12 @@ jobs:
           if [[ "$PROBE" == event-service ]]; then
             test "$(grep -Fxc 'EVENT_READ dim=1536 paged=stable revoke=denied delete=checked' "$report")" = 1
             test "$(grep -Fxc 'EVENT_CLAIM tls=h2 concurrent=3 revoked=denied replay=exact cancel=checked' "$report")" = 1
+          fi
+          if [[ "$PROBE" == checkpoint-pages ]]; then
+            test "$(grep -c '^COST,rounds=4,' "$report")" = 1
+            test "$(grep -c '^SYNC,samples=' "$report")" = 1
+            diff -u <(printf '%s\n' 'PAGES,kill,GenerationDurable,selected=1' 'PAGES,kill,PointerStaged,selected=1' 'PAGES,kill,PointerDurable,selected=2') <(grep '^PAGES,kill,' "$report")
+            diff -u <(printf '%s\n' 'PAGES,no_fallback,PointerStaged,selected=1' 'PAGES,no_fallback,PointerDurable,selected=2') <(grep '^PAGES,no_fallback,' "$report")
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
             test "$(grep -c '^verified=' "$report")" = 1

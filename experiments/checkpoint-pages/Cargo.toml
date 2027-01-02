@@ -1,0 +1,19 @@
+[package]
+name = "ahadb-checkpoint-pages"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+
+[dev-dependencies]
+ahadb-checkpoint = { path = "../../crates/cloud/checkpoint" }
+nix = { version = "=0.32.0", features = ["resource"] }
+tempfile = "=3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
