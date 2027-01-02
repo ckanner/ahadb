@@ -287,3 +287,18 @@ impl Runtime {
         })
     }
 }
+
+impl Engine {
+    /// Materialize only an independently reopened, committed generation.
+    /// Never checkpoint the process-local writer with its pending connections.
+    pub(super) fn checkpoint(self) -> Result<Box<[u8]>> {
+        self.runtime
+            .call(|| self.reader.execute("PRAGMA wal_checkpoint(TRUNCATE)"))?;
+        self.verify(&self.recovered, 0)?;
+        self.runtime.call(|| self.reader.close())?;
+        let path = self.dir.path().join("private.db");
+        self.runtime
+            .call(|| fs::read(path))
+            .map(Vec::into_boxed_slice)
+    }
+}

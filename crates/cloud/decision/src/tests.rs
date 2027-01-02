@@ -759,3 +759,284 @@ fn data_authorization_requires_an_active_exact_head_and_current_membership() {
     ledger.revoke(next.authority, id(21)).unwrap();
     assert_eq!(ledger.authorize(ledger.head(), id(21)), Err(Reject::Denied));
 }
+
+fn inactive_image() -> Ledger {
+    let mut s = initial();
+    let mut second = empty();
+    second.operation = Some(Operation {
+        id: id(43),
+        semantics: [33; 32],
+    });
+    let first = s
+        .apply(&Batch::new(s.head(), vec![item(), second]))
+        .unwrap();
+    assert_eq!(s.used, 11);
+    assert_eq!(s.materialize(first, 3), Err(Reject::StaleBase));
+    s.materialize(first, 2).unwrap();
+    s.materialize(first, 2).unwrap();
+    assert_eq!(s.used, 9);
+    let mut third = item();
+    third.request.key.request = id(33);
+    third.operation.as_mut().unwrap().id = id(42);
+    third.guard = Some((id(51), 1));
+    s.apply(&Batch::new(first, vec![third])).unwrap();
+    assert_eq!(s.used, 15);
+    assert_eq!(s.materialize(first, 2), Err(Reject::StaleBase));
+    let mut cancellation = item().request;
+    cancellation.key.request = id(34);
+    s.cancel(s.head().authority, id(21), cancellation).unwrap();
+    s.revoke(s.head().authority, id(22)).unwrap();
+    s.fence(s.head().authority, id(29)).unwrap();
+    s
+}
+
+#[test]
+fn authenticated_recovery_keeps_exact_receipts_offsets_fences_and_denials() {
+    let original = inactive_image();
+    assert!(!original.active());
+    let bytes = original.snapshot().unwrap();
+    let hash = ahadb_snapshot::digest(&bytes);
+    let seed = initial();
+    let mut s = seed.restore(&bytes, hash).unwrap();
+    assert_eq!(s, original);
+    assert_eq!(s.snapshot().unwrap(), bytes);
+    assert_eq!(s.snapshot_size(), bytes.len() as u128);
+    assert_eq!(seed.snapshot_size(), seed.snapshot().unwrap().len() as u128);
+    assert_eq!(
+        s.retention(),
+        Retention {
+            materialized_cut: 1,
+            materialized_offset: 2,
+            offset: 4,
+            event_bytes: 4,
+            committed: 3
+        }
+    );
+    assert_eq!(s.materialize(s.head(), 4), Err(Reject::Inactive));
+    let h = s.head();
+    let a = h.authority;
+    let active = item().request;
+    let op = item().operation.unwrap();
+    let denied = empty().request;
+    let hidden = Operation {
+        id: id(43),
+        semantics: [33; 32],
+    };
+    let mut cancellation = active;
+    cancellation.key.request = id(34);
+    assert_eq!(
+        s.lookup(a, id(21), active, Some(h)),
+        Ok(Status::PendingApply)
+    );
+    assert_eq!(s.lookup(a, id(22), denied, Some(h)), Err(Reject::Denied));
+    assert_eq!(s.resolve(a, id(22), hidden, Some(h)), Err(Reject::Denied));
+    assert!(s.attests(denied, hidden, 1, 1, b"empty", 0));
+    assert!(!s.attests(cancellation, op, 1, 0, &[0, 255], 2));
+    assert!(!s.attests(active, op, 1, 0, &[0, 254], 2));
+    assert!(!s.attests(active, hidden, 1, 0, &[0, 255], 2));
+    s.activate(h).unwrap();
+    assert!(s.active());
+    s.materialize(h, 4).unwrap();
+    assert_eq!(s.used, 13);
+    assert_eq!(
+        s.lookup(a, id(21), active, Some(h)),
+        Ok(Status::Committed {
+            cut: 1,
+            ordinal: 0,
+            result: &[0, 255]
+        })
+    );
+    assert_eq!(
+        s.lookup(a, id(21), cancellation, Some(h)),
+        Ok(Status::Cancelled)
+    );
+    assert_eq!(
+        s.resolve(a, id(21), op, Some(h)),
+        Ok(Resolution::Existing { cut: 1, ordinal: 0 })
+    );
+    let mut retry = item();
+    retry.request.key.request = id(98);
+    rejected(
+        &mut s,
+        Batch::new(h, vec![retry]),
+        Reject::OperationConflict,
+    );
+    let mut stale_guard = item();
+    stale_guard.request.key.request = id(99);
+    stale_guard.operation = None;
+    rejected(
+        &mut s,
+        Batch::new(h, vec![stale_guard]),
+        Reject::GuardConflict,
+    );
+    let bytes = s.snapshot().unwrap();
+    assert_eq!(
+        seed.restore(&bytes, ahadb_snapshot::digest(&bytes))
+            .unwrap(),
+        s
+    );
+}
+
+#[test]
+fn images_require_the_independent_approved_digest_and_pristine_seed() {
+    use ahadb_snapshot::{Error, digest};
+    let seed = initial();
+    let source = inactive_image();
+    let bytes = source.snapshot().unwrap();
+    for n in 0..bytes.len() {
+        let prefix = &bytes[..n];
+        assert!(
+            seed.restore(prefix, digest(prefix)).is_err(),
+            "accepted prefix {n}"
+        );
+    }
+    assert_eq!(source.restore(&bytes, digest(&bytes)), Err(Error::Invalid));
+    assert_eq!(seed.restore(&bytes, [0; 32]), Err(Error::Invalid));
+    let limits = Limits {
+        max_retained_bytes: 41,
+        ..seed.limits
+    };
+    let other = Ledger::bootstrap(
+        seed.head.authority,
+        seed.head.root,
+        seed.windows.clone(),
+        limits,
+    );
+    assert_eq!(other.restore(&bytes, digest(&bytes)), Err(Error::Invalid));
+    let mut wrong = bytes.clone();
+    wrong.push(0);
+    assert_eq!(seed.restore(&wrong, digest(&wrong)), Err(Error::Invalid));
+    for at in [112, 217] {
+        let mut wrong = bytes.clone();
+        wrong[at] = 2;
+        assert_eq!(seed.restore(&wrong, digest(&wrong)), Err(Error::Invalid));
+    }
+    let mut reordered = seed.snapshot().unwrap();
+    assert_eq!(seed.restore(&reordered, digest(&reordered)).unwrap(), seed);
+    reordered[125..157].rotate_left(16);
+    assert_eq!(
+        seed.restore(&reordered, digest(&reordered)),
+        Err(Error::Invalid)
+    );
+}
+
+#[test]
+fn malformed_authority_or_retirement_state_is_never_installed() {
+    use ahadb_snapshot::{Error, digest};
+    let seed = initial();
+    let reject = |mut s: Ledger, mutate: fn(&mut Ledger)| {
+        mutate(&mut s);
+        let bytes = s.snapshot().unwrap();
+        assert_eq!(seed.restore(&bytes, digest(&bytes)), Err(Error::Invalid));
+    };
+    for change in [
+        (|s: &mut Ledger| s.head.root[0] ^= 1) as fn(&mut Ledger),
+        |s| s.head.authority.owner_epoch -= 1,
+        |s| s.head.authority.owner = id(100),
+        |s| s.active = false,
+        |s| s.closed = 1,
+        |s| {
+            s.windows.remove(&id(21));
+        },
+        |s| {
+            s.windows.insert(id(107), 1);
+        },
+    ] {
+        reject(seed.clone(), change);
+    }
+    reject(inactive_image(), |s| s.head.cut = 3);
+    reject(inactive_image(), |s| s.head.authority.acl_version = 15);
+    reject(inactive_image(), |s| {
+        s.guards.get_mut(&id(51)).map(|n| *n = 3).unwrap()
+    });
+    reject(inactive_image(), |s| {
+        s.guards.insert(id(52), 2);
+    });
+    reject(inactive_image(), |s| {
+        let done = s.operations[&id(41)];
+        s.operations.insert(id(42), done);
+    });
+    reject(inactive_image(), |s| {
+        let mut key = item().request.key;
+        key.epoch += 1;
+        s.terminals.insert(key, ([0; 32], Terminal::Cancelled));
+    });
+}
+
+#[test]
+fn malformed_slot_sets_cannot_hide_missing_duplicate_or_over_budget_receipts() {
+    use ahadb_snapshot::{Error, digest};
+    let seed = initial();
+    let malformed = |changes: &[(u128, u64, u32, u64, u64)], error| {
+        let mut s = seed.clone();
+        s.head.cut = 1;
+        for &(request, cut, ordinal, frame_bytes, event_bytes) in changes {
+            let key = Key {
+                request: id(request),
+                ..item().request.key
+            };
+            let terminal = Terminal::Receipt {
+                cut,
+                ordinal,
+                frame_bytes,
+                event_bytes,
+                result: Box::default(),
+            };
+            s.terminals.insert(key, ([0; 32], terminal));
+        }
+        let bytes = s.snapshot().unwrap();
+        assert_eq!(seed.restore(&bytes, digest(&bytes)), Err(error));
+    };
+    for (cut, ordinal) in [(0, 0), (2, 0), (1, 1)] {
+        malformed(&[(1, cut, ordinal, 1, 1)], Error::Invalid);
+    }
+    malformed(&[(1, 1, 0, 2, 1), (2, 1, 0, 0, 1)], Error::Invalid);
+    malformed(
+        &[
+            (1, 1, 0, 1, 1),
+            (2, 1, 1, 0, 1),
+            (3, 1, 2, 0, 1),
+            (4, 1, 3, 0, 1),
+        ],
+        Error::Invalid,
+    );
+    malformed(&[(1, 1, 0, 1, u64::MAX)], Error::Capacity);
+    malformed(&[(1, 1, 0, 1, 0), (2, 1, 1, u64::MAX, 0)], Error::Capacity);
+    malformed(&[(1, 1, 0, 1, 0), (2, 1, 1, 0, u64::MAX)], Error::Capacity);
+    let mut huge = inactive_image();
+    let Terminal::Receipt { event_bytes, .. } =
+        &mut huge.terminals.get_mut(&item().request.key).unwrap().1
+    else {
+        panic!()
+    };
+    *event_bytes = u64::MAX;
+    let malformed_image = huge.snapshot().unwrap();
+    assert_eq!(
+        seed.restore(&malformed_image, digest(&malformed_image)),
+        Err(Error::Capacity)
+    );
+    malformed(&[(1, 1, 0, 40, 1)], Error::Capacity);
+    malformed(&[(1, 1, 0, 13, 0), (2, 1, 1, 12, 0)], Error::Capacity);
+    let many: Vec<_> = (1..=11).map(|n| (n, n as u64, 0, 1, 0)).collect();
+    malformed(&many, Error::Capacity);
+    let mut cancelled = seed.clone();
+    for request in 1..=3 {
+        let key = Key {
+            request: id(request),
+            ..item().request.key
+        };
+        cancelled
+            .terminals
+            .insert(key, ([0; 32], Terminal::Cancelled));
+    }
+    let bytes = cancelled.snapshot().unwrap();
+    assert_eq!(seed.restore(&bytes, digest(&bytes)), Err(Error::Capacity));
+    let mut full = initial();
+    full.offset = u64::MAX;
+    full.origin = u64::MAX;
+    rejected(
+        &mut full,
+        Batch::new(seed.head(), vec![item()]),
+        Reject::Exhausted,
+    );
+}

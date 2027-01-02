@@ -854,7 +854,7 @@ fn eligibility_depends_on_applied_physical_cut_and_valid_frame_charge() {
     else {
         panic!()
     };
-    candidate.base.cut = sql::MAX_CUT;
+    candidate.base.cut = u64::MAX;
     assert!(matches!(
         p.decide(basis, Action::Write(keys, candidate)),
         Err(Error::Sql(sql::Error::Limit))
@@ -1539,7 +1539,7 @@ fn event_projection_rejects_capacity_but_isolates_an_invalid_physical_command() 
         Err(Error::Rejected(Reject::Denied))
     ));
     let mut too_large = candidate.clone();
-    too_large.base.cut = sql::MAX_CUT;
+    too_large.base.cut = u64::MAX;
     assert!(matches!(
         p.decide(basis, Action::Events(items.clone(), too_large)),
         Err(Error::Sql(sql::Error::Limit))

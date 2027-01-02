@@ -1251,3 +1251,232 @@ fn recipient_rejects_future_effects_invalid_slots_and_snapshot_switches() {
     switched[15] = 2;
     invalid(first_frame, &switched, 0, Inconsistent);
 }
+
+fn history() -> Data {
+    let mut d = Data::new();
+    d.apply(vec![
+        update(1, 1, 101, 0, None),
+        update(2, 1, 102, 1, Some(embed(5.0, -3.0, 1536))),
+        miss(103, 2),
+    ])
+    .unwrap();
+    d.l.materialize(d.l.head(), 2).unwrap();
+    d.apply(vec![update(1, 2, 104, 2, Some(embed(-1.0, 1.0, 1536)))])
+        .unwrap();
+    d.apply(vec![update(2, 2, 105, 3, Some(delete()))]).unwrap();
+    d.apply(vec![update(3, 1, 106, 4, None), miss(107, 5)])
+        .unwrap();
+    d
+}
+
+fn restore_history(d: &Data, bytes: &[u8]) -> Result<Projection> {
+    Projection::restore(
+        ledger().head(),
+        d.p.limits,
+        &d.l,
+        bytes,
+        ahadb_snapshot::digest(bytes),
+    )
+}
+
+#[test]
+fn recovery_keeps_exact_vectors_attachment_bindings_tombstones_and_older_cursors() {
+    let mut d = history();
+    let resume = d.page(None, 1).resume().to_vec();
+    let first = d.p.snapshot().unwrap();
+    let restored = restore_history(&d, &first).unwrap();
+    assert_eq!(restored.events, d.p.events);
+    assert_eq!(restored.models, d.p.models);
+    assert_eq!(restored.versions, d.p.versions);
+    assert_eq!(restored.latest, d.p.latest);
+    assert_eq!(restored.next_offset, 5);
+    assert_eq!(restored.physical_root(), Some([8; 32]));
+    assert!(restored.includes(ledger().head()));
+    assert!(restored.includes(d.l.head()));
+    let mut wrong = d.l.head();
+    wrong.root[1] ^= 1;
+    assert!(!restored.includes(wrong));
+    wrong.authority.scope.branch = id(99);
+    assert!(!restored.includes(wrong));
+    assert_eq!(Data::new().p.physical_root(), None);
+    assert_eq!(restored.roots, d.p.roots);
+    assert_eq!(restored.snapshot().unwrap(), first);
+    assert_eq!(restored.snapshot_size(), first.len() as u128);
+    let rows = [
+        (1, 2, i64::MIN),
+        (2, 2, i64::MIN),
+        (3, 1, i64::MIN),
+        (4, 0, 0),
+    ];
+    assert!(restored.matches_rows(&rows));
+    assert!(!restored.matches_rows(&[]));
+    assert!(!restored.matches_rows(&rows[..2]));
+    for replacement in [(2, 2, i64::MIN), (1, 3, i64::MIN), (1, 2, -3)] {
+        let mut wrong = rows;
+        wrong[0] = replacement;
+        assert!(!restored.matches_rows(&wrong));
+    }
+    assert!(!restored.allows_claim(2, id(10), None));
+    assert!(restored.allows_claim(3, id(20), None));
+    assert_eq!(restored.row(&d.l, d.grant(), 2), Ok(None));
+    assert_eq!(
+        restored.row(&d.l, d.grant(), 1).unwrap(),
+        Some(&d.p.events[1])
+    );
+    let hits = restored
+        .search(
+            &d.l,
+            d.grant(),
+            Search {
+                model: id(12),
+                tag: Some(id(13)),
+                embedding: &vector(-1.0, 1.0, 1536),
+                k: 8,
+            },
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].row, &d.p.events[1]);
+    let next = restored.page(&d.l, d.grant(), Some(&resume), 2).unwrap();
+    assert_eq!(next.events(&d.l).unwrap(), [&d.p.events[1], &d.p.events[2]]);
+    assert_eq!(next.resume(), d.page(Some(&resume), 2).resume());
+    d.p = restored;
+    d.apply(vec![
+        update(3, 2, 108, 5, None),
+        update(1, 3, 109, 6, Some(embed(1.0, 2.0, 1536))),
+    ])
+    .unwrap();
+    let bytes = d.p.snapshot().unwrap();
+    let original = d.l.head();
+    d.l.revoke(original.authority, id(10)).unwrap();
+    let revoked = restore_history(&d, &bytes).unwrap();
+    assert_eq!(
+        revoked.row(&d.l, d.grant(), 1),
+        Err(Decision(Reject::Denied))
+    );
+    assert_eq!(
+        revoked.page(&d.l, d.grant(), Some(&resume), 1).err(),
+        Some(Decision(Reject::Denied))
+    );
+    assert_eq!(revoked.snapshot().unwrap(), bytes);
+}
+
+#[test]
+fn authenticated_attachment_sections_reject_mixed_geneses_counts_and_noncanonical_maps() {
+    let d = history();
+    let bytes = d.p.snapshot().unwrap();
+    let hash = ahadb_snapshot::digest(&bytes);
+    let seed = ledger().head();
+    let rejects = |input: &[u8]| assert!(restore_history(&d, input).is_err());
+    assert_eq!(
+        Projection::restore(seed, limits(), &d.l, &bytes, [0; 32]).err(),
+        Some(Inconsistent)
+    );
+    assert_eq!(
+        Projection::restore(d.l.head(), limits(), &d.l, &bytes, hash).err(),
+        Some(Inconsistent)
+    );
+    assert_eq!(
+        Projection::restore(
+            seed,
+            limits(),
+            &d.l,
+            &vec![0; ahadb_snapshot::MAX_BYTES + 1],
+            hash
+        )
+        .err(),
+        Some(Capacity)
+    );
+    let other = Limits {
+        max_events: 10.try_into().unwrap(),
+        ..limits()
+    };
+    assert_eq!(
+        Projection::restore(seed, other, &d.l, &bytes, hash).err(),
+        Some(Inconsistent)
+    );
+    let genesis = Data::new();
+    assert!(restore_history(&genesis, &bytes).is_err());
+    let empty = genesis.p.snapshot().unwrap();
+    assert_eq!(
+        restore_history(&genesis, &empty)
+            .unwrap()
+            .snapshot()
+            .unwrap(),
+        empty
+    );
+    for n in (0..350).chain((bytes.len() - 175)..bytes.len()) {
+        rejects(&bytes[..n]);
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(9);
+    rejects(&trailing);
+    let mut invalid = bytes.clone();
+    let first = d.p.events[0].change.encode().unwrap();
+    let at = bytes
+        .windows(first.len())
+        .position(|s| s == first.as_ref())
+        .unwrap();
+    invalid[at] ^= 1;
+    assert_eq!(restore_history(&d, &invalid).err(), Some(Invalid));
+    let mut oversized = Data::new();
+    oversized
+        .p
+        .roots
+        .resize(ahadb_snapshot::MAX_BYTES / 32, [0; 32]);
+    assert_eq!(oversized.p.snapshot(), Err(Capacity));
+    let mut wrong = bytes;
+    const VERSIONS: usize = 8 + 32 + 8 + 5 * 32 + 8 + 2;
+    wrong[VERSIONS..VERSIONS + 12].rotate_left(6);
+    rejects(&wrong);
+}
+
+#[test]
+fn restore_revalidates_membership_order_and_all_event_receipt_bindings() {
+    let changes: &[fn(&mut Projection)] = &[
+        |p| p.limits.max_cuts = 1.try_into().unwrap(),
+        |p| p.limits.max_events = 1.try_into().unwrap(),
+        |p| p.roots.last_mut().unwrap()[1] ^= 1,
+        |p| p.next_offset += 1,
+        |p| {
+            p.versions.insert(0, 1);
+        },
+        |p| {
+            p.versions.insert(3, 0);
+        },
+        |p| {
+            p.versions.insert(2, 1);
+        },
+        |p| {
+            p.events.pop();
+        },
+        |p| p.events[0].position.cut = 0,
+        |p| p.events[0].position.member = 16,
+        |p| p.events[1].position = p.events[0].position,
+        |p| p.events[0].task = 0,
+        |p| p.events[1].revision = 3,
+        |p| {
+            p.events[1].position = Position {
+                cut: 1,
+                member: 2,
+                event: 0,
+            };
+            p.events[1].task = 2;
+            p.events[1].revision = 1;
+        },
+        |p| p.events[2].revision = 1,
+        |p| p.events[2].stamp = 99,
+        |p| p.events[0].request.key.subject = id(20),
+        |p| p.events[1].operation.id = id(500),
+        |p| p.events[0].change = embed(5.0, -4.0, 1536),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut d = history();
+        change(&mut d.p);
+        let bytes = d.p.snapshot().unwrap();
+        assert!(restore_history(&d, &bytes).is_err(), "mutation {i}");
+    }
+    let mut d = history();
+    d.p.events[0].change = embed(0.0, 0.0, 1536);
+    assert_eq!(d.p.snapshot(), Err(Invalid));
+}

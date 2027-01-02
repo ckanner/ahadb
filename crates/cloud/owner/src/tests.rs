@@ -246,7 +246,7 @@ fn limits_and_non_unique_claims_reject_before_writing() {
         full.apply(&entry, entry.commitment().unwrap()),
         Error::Limit,
     );
-    entry.base.cut = MAX_CUT;
+    entry.base.cut = u64::MAX;
     failed(entry.commitment(), Error::Limit);
     entry.base.cut = 0;
     entry.members[0].delta = vec![1; MAX_BATCH_BYTES - 224].into();
@@ -628,4 +628,287 @@ fn portable_reader_does_not_supply_frame_ends_for_default_nonportable_logs() {
             .is_none()
     );
     assert_eq!(scan.last_valid_offset(), header);
+}
+
+#[test]
+fn committed_native_checkpoint_is_byte_stable_and_accepts_an_exact_cross_replica_tail() {
+    let mut leader = Owner::bootstrap([3; 32], 16).unwrap();
+    for revision in 0..3 {
+        let claims: Vec<_> = (1..=16).rev().map(|n| claim(n, revision)).collect();
+        let (group, h) = leader.prepare_sealed(&claims).unwrap();
+        leader.apply(&group, h).unwrap();
+    }
+    let materialize = || {
+        let engine = Engine::restore(
+            &leader.runtime,
+            leader.baseline(),
+            &leader.log,
+            &leader.rows,
+        )
+        .unwrap();
+        Baseline {
+            image: engine.checkpoint().unwrap(),
+            ..leader.baseline().clone()
+        }
+    };
+    let a = materialize();
+    let b = materialize();
+    assert_eq!(a.head().unwrap(), b.head().unwrap());
+    assert_eq!(a.image, b.image);
+    let writer = Engine::restore(&leader.runtime, &a, &[], &leader.rows).unwrap();
+    let pending = writer.stage(&[claim(16, 3), claim(1, 2)]).unwrap();
+    let (proposal, tail) = writer
+        .seal(&[], pending)
+        .unwrap()
+        .checked(leader.head)
+        .unwrap();
+    let mut after = leader.rows.clone();
+    let Reply::Updated(row) = proposal.members[0].reply else {
+        panic!()
+    };
+    after[15] = row;
+    assert_eq!(
+        Engine::restore(&leader.runtime, &b, &tail, &after)
+            .unwrap()
+            .recovered,
+        after
+    );
+}
+
+fn reopen(seed: &Baseline, bytes: &[u8]) -> Result<Owner> {
+    Runtime::default().restore(seed.clone(), bytes, ahadb_snapshot::digest(bytes))
+}
+
+#[test]
+fn physical_generations_advance_after_sixty_four_cuts_without_resetting_offsets() {
+    let mut writer = base();
+    let mut follower = follower(&writer);
+    let seed = writer.baseline().clone();
+    let mut groups = Vec::new();
+    let mut offset = 0;
+    for n in 0..=MAX_CUT {
+        let (proposal, target) = writer
+            .prepare_sealed(&[claim(1, n as u32), claim(2, 99)])
+            .unwrap();
+        assert_eq!(proposal.members[0].offset, offset);
+        offset += proposal.members[0].delta.len() as u64;
+        assert_eq!(proposal.members[1].offset, offset);
+        assert!(matches!(proposal.members[1].reply, Reply::Miss(_)));
+        assert_eq!(target.cut, n + 1);
+        failed(writer.snapshot(), Error::Pending);
+        writer.apply(&proposal, target).unwrap();
+        follower.apply(&proposal, target).unwrap();
+        assert_eq!(writer.offset().unwrap(), offset);
+        assert_eq!(writer.rows().unwrap(), follower.rows().unwrap());
+        assert_eq!(writer.snapshot().unwrap(), follower.snapshot().unwrap());
+        if target.cut == MAX_CUT {
+            assert_eq!(writer.materialized().unwrap(), (MAX_CUT, offset));
+            assert!(writer.log.is_empty());
+            assert_eq!(writer.charged, 0);
+            follower = reopen(&seed, &follower.snapshot().unwrap()).unwrap();
+        }
+        groups.push(proposal);
+    }
+    let tip = writer.head().unwrap();
+    failed(Owner::recover(seed.clone(), &groups, tip), Error::Limit);
+    let bytes = writer.snapshot().unwrap();
+    let mut fresh = reopen(&seed, &bytes).unwrap();
+    assert_eq!(fresh.head(), Ok(tip));
+    assert_eq!(fresh.offset(), Ok(offset));
+    assert_eq!(fresh.snapshot().unwrap(), bytes);
+    assert_eq!(fresh.rows().unwrap()[0].version, (MAX_CUT + 1) as u32);
+    assert_eq!(fresh.baseline().image, seed.image);
+    let (next, head) = fresh
+        .prepare_sealed(&[claim(1, (MAX_CUT + 1) as u32)])
+        .unwrap();
+    fresh.apply(&next, head).unwrap();
+    writer.apply(&next, head).unwrap();
+    assert_eq!(writer.snapshot().unwrap(), fresh.snapshot().unwrap());
+    let mut wrong = next;
+    wrong.members[0].offset -= fresh.origin;
+    failed(
+        follower.apply(&wrong, wrong.commitment().unwrap()),
+        Error::Inconsistent,
+    );
+    failed(follower.snapshot(), Error::Isolated);
+    failed(follower.materialized(), Error::Isolated);
+    failed(follower.offset(), Error::Isolated);
+}
+
+#[test]
+fn materialization_also_closes_an_all_miss_generation_or_an_early_byte_boundary() {
+    for do_write in [false, true] {
+        let mut writer = base();
+        writer.charged = MAX_RETAINED_BYTES - MAX_BATCH_BYTES;
+        let expected = u32::from(!do_write);
+        let (group, next) = writer.prepare_sealed(&[claim(1, expected)]).unwrap();
+        let len = group.members[0].delta.len() as u64;
+        writer.apply(&group, next).unwrap();
+        assert_eq!(writer.materialized(), Ok((1, len)));
+        assert_eq!(writer.charged, 0);
+        assert!(writer.log.is_empty());
+        assert_eq!(writer.rows().unwrap()[0].version, u32::from(do_write));
+        // Fake prior charge cannot explain an early rotation in a real image.
+        failed(
+            reopen(writer.baseline(), &writer.snapshot().unwrap()),
+            Error::Inconsistent,
+        );
+    }
+}
+
+#[test]
+fn inherited_offsets_and_counter_exhaustion_cannot_wrap_or_mutate_a_cut() {
+    let mut writer = base();
+    writer.head.cut = u64::MAX;
+    failed(writer.prepare(&[claim(1, 0)]), Error::Limit);
+    writer.head.cut = 0;
+    writer.origin = u64::MAX;
+    failed(writer.prepare(&[claim(1, 0)]), Error::Limit);
+    assert_eq!(writer.rows().unwrap()[0].version, 0);
+    writer.origin = 0;
+    let (group, next) = writer.prepare_sealed(&[claim(1, 0)]).unwrap();
+    writer.apply(&group, next).unwrap();
+    writer.origin = u64::MAX;
+    failed(writer.prepare(&[claim(1, 1)]), Error::Limit);
+    assert_eq!(writer.head(), Ok(next));
+}
+
+#[test]
+fn malformed_physical_state_cannot_bypass_certificate_or_native_verification() {
+    const CUT: usize = 40;
+    const ROOT: usize = 48;
+    const CLOSED: usize = 80;
+    const ORIGIN: usize = 88;
+    const CHARGE: usize = 96;
+    const BASE: usize = 104;
+    let mut owner = base();
+    let seed = owner.baseline().clone();
+    let genesis = owner.snapshot().unwrap();
+    let mut other = seed.clone();
+    other.scope[9] ^= 1;
+    failed(reopen(&other, &genesis), Error::Inconsistent);
+    failed(
+        Runtime::default().restore(seed.clone(), &genesis, [0; 32]),
+        Error::Inconsistent,
+    );
+    failed(
+        Runtime::default().restore(
+            seed.clone(),
+            &vec![0; ahadb_snapshot::MAX_BYTES + 1],
+            [0; 32],
+        ),
+        Error::Limit,
+    );
+    assert_eq!(
+        reopen(&seed, &genesis).unwrap().snapshot().unwrap(),
+        genesis
+    );
+    for at in [
+        ROOT,
+        BASE,
+        CLOSED + 7,
+        ORIGIN + 7,
+        CHARGE + 3,
+        genesis.len() - 1,
+        genesis.len() - 12,
+    ] {
+        let mut bytes = genesis.clone();
+        bytes[at] ^= 1;
+        failed(reopen(&seed, &bytes), Error::Inconsistent);
+    }
+    let mut b = genesis.clone();
+    b[CHARGE + 3] = 96;
+    failed(reopen(&seed, &b), Error::Inconsistent);
+    let mut b = genesis.clone();
+    b[CUT + 7] = MAX_CUT as u8;
+    failed(reopen(&seed, &b), Error::Limit);
+    let mut b = genesis.clone();
+    b[CHARGE] = 1;
+    failed(reopen(&seed, &b), Error::Limit);
+    let mut b = genesis.clone();
+    b.push(0);
+    failed(reopen(&seed, &b), Error::Inconsistent);
+    for n in (0..BASE).chain(genesis.len() - 28..genesis.len()) {
+        assert!(reopen(&seed, &genesis[..n]).is_err());
+    }
+    let (group, h) = owner.prepare_sealed(&[claim(1, 0)]).unwrap();
+    owner.apply(&group, h).unwrap();
+    let mut b = owner.snapshot().unwrap();
+    let last = b.len();
+    b[last - 13] ^= 1;
+    failed(reopen(&seed, &b), Error::Inconsistent);
+    let mut b = owner.snapshot().unwrap();
+    b[CUT..ROOT].copy_from_slice(&u64::MAX.to_be_bytes());
+    b[CLOSED..ORIGIN].copy_from_slice(&(u64::MAX - 1).to_be_bytes());
+    b[ORIGIN..CHARGE].copy_from_slice(&u64::MAX.to_be_bytes());
+    failed(reopen(&seed, &b), Error::Inconsistent);
+    let mut b = genesis;
+    b[CUT + 7] = MAX_CUT as u8 - 1;
+    b[CLOSED + 7] = MAX_CUT as u8 - 1;
+    b[ORIGIN..CHARGE].copy_from_slice(&(MAX_RETAINED_BYTES as u64).to_be_bytes());
+    b.drain(BASE..BASE + seed.image.len());
+    b[BASE - 4..BASE].fill(0);
+    failed(reopen(&seed, &b), Error::Limit);
+    owner.charged = 0;
+    failed(
+        reopen(&seed, &owner.snapshot().unwrap()),
+        Error::Inconsistent,
+    );
+    owner.log.resize(MAX_BATCH_BYTES, 0);
+    owner.charged = MAX_BATCH_BYTES + 224;
+    failed(
+        reopen(&seed, &owner.snapshot().unwrap()),
+        Error::Inconsistent,
+    );
+    owner.log.resize(ahadb_snapshot::MAX_BYTES, 0);
+    failed(owner.snapshot(), Error::Limit);
+    owner.baseline.tasks = 0;
+    failed(owner.snapshot(), Error::Limit);
+    failed(reopen(owner.baseline(), &b), Error::Limit);
+}
+
+#[test]
+fn failure_at_any_rotation_step_quarantines_an_approved_but_uninstalled_update() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let mut leader = base();
+    let (group, approved) = leader.prepare_sealed(&[claim(1, 0)]).unwrap();
+    for fail_at in 0..150 {
+        let mut replica = follower(&leader);
+        replica.charged = MAX_RETAINED_BYTES - MAX_BATCH_BYTES;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        replica.runtime = Runtime::new(move || observed.fetch_add(1, Ordering::SeqCst) == fail_at);
+        let result = replica.apply(&group, approved);
+        if calls.load(Ordering::SeqCst) == fail_at {
+            result.unwrap();
+            assert_eq!(replica.materialized().unwrap().0, approved.cut);
+            return;
+        }
+        failed(result, Error::Interrupted);
+        failed(replica.rows(), Error::Isolated);
+        failed(replica.snapshot(), Error::Isolated);
+    }
+    panic!("no successful rotation");
+}
+
+#[test]
+fn zero_frame_rotation_preserves_the_initial_image_and_cumulative_cut() {
+    let mut s = base();
+    for _ in 0..MAX_CUT {
+        let (miss, head) = s.prepare_sealed(&[claim(1, 99)]).unwrap();
+        s.apply(&miss, head).unwrap();
+    }
+    assert_eq!(s.materialized(), Ok((MAX_CUT, 0)));
+    let bytes = s.snapshot().unwrap();
+    assert_eq!(bytes.len(), 108 + 12 * 2 + s.baseline().image.len());
+    assert!(bytes.len() <= MAX_IMAGE_BYTES);
+    let mut restored = reopen(s.baseline(), &bytes).unwrap();
+    assert_eq!(restored.snapshot().unwrap(), bytes);
+    let (change, head) = restored.prepare_sealed(&[claim(1, 0)]).unwrap();
+    assert_eq!(change.members[0].offset, 0);
+    restored.apply(&change, head).unwrap();
+    assert_eq!(restored.rows().unwrap()[0].version, 1);
 }
