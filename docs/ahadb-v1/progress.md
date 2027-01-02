@@ -2,7 +2,7 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-02 UTC，T23 离线见证与重开送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-02 UTC，T50 一次性 Kubernetes 集群送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
@@ -11,7 +11,7 @@
 | [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [持久化、复制与任务条件写](quorum.md)已在本机验证。出现两种不同的失联结局 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
 | [M3](https://github.com/ckanner/ahadb/issues/5) | 局部实现 | [外部网关与内部双向流](network-io.md)已完成固定三投票进程和双 SDK 本地联验 | 新运行时多主机、多租户、并行事务与 SDK 验收 |
 | [M4](https://github.com/ckanner/ahadb/issues/6) | NOT_RUN | 已有对象合同作为负对照 | 连续归档、断桶换主、配额耗尽、恢复与回切 |
-| [M5](https://github.com/ckanner/ahadb/issues/7) | NOT_RUN | Kubernetes 拓扑已设计 | 本地集群、EKS/S3、VKE/TOS 分别核验 |
+| [M5](https://github.com/ckanner/ahadb/issues/7) | 本地验证中 | [隔离 CI](local-cluster.md) 与拓扑已设计，真实云 NOT_RUN | 本地集群、EKS/S3、VKE/TOS 分别核验 |
 | [M6](https://github.com/ckanner/ahadb/issues/8) | NOT_RUN | Mesh 只读盘点和小样 | 真实适配器、旁路差分、切换演练与观察窗口 |
 | [M7](https://github.com/ckanner/ahadb/issues/9) | NOT_RUN | 未触碰业务环境 | 全局等价、可恢复的退役计划与显式放量 |
 
@@ -305,6 +305,10 @@ TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定
 ## T23 离线见证与重开
 
 三票配置经独立批准以后，落后票可以从当前持有者取得切点与另外一票此前的签名，恢复前必须验证两票对同一切点签署的证明。原在线双源路径继续单独测试。[三进程验收](../../experiments/rejoin-network/README.md)保留两次强杀、签名转交和无本地意图恢复，旧会话及不同配置不能计入同一批准。仍须多数派支持当前任期才能提供业务服务。
+
+## T50 一次性 Kubernetes 集群
+
+[集群验收](local-cluster.md)在独立 GitHub 托管虚拟机上建立一个控制节点、三个独立 worker，使用真实节点与合成身份。要求两次单票停止、全停重开、同一 PV/PVC 身份、回执原文和新请求都正确。离线 17 项检查仅覆盖隔离、资源和测试控制逻辑。当前候选的实际运行以专用 CI 为准，尚无实云授权。
 
 ## 更新方式
 

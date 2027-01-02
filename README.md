@@ -4,7 +4,7 @@
 
 [完整方案](docs/ahadb-v1/README.md) · [设计评审与验收](docs/ahadb-v1/review.md) · [组件与 Raft 考证](docs/ahadb-v1/components.md) · [本地测量](docs/ahadb-v1/performance.md) · [验证记录](docs/ahadb-v1/verification.md) · [文档索引](docs/README.md)
 
-[执行路线图](docs/ahadb-v1/roadmap.md) · [阶段状态](docs/ahadb-v1/progress.md) · [版本锁定依据](docs/ahadb-v1/versions.md) · [网络与 I/O](docs/ahadb-v1/network-io.md) · [Kubernetes 双云部署](docs/ahadb-v1/kubernetes.md)
+[执行路线图](docs/ahadb-v1/roadmap.md) · [阶段状态](docs/ahadb-v1/progress.md) · [版本锁定依据](docs/ahadb-v1/versions.md) · [网络与 I/O](docs/ahadb-v1/network-io.md) · [Kubernetes 双云部署](docs/ahadb-v1/kubernetes.md) · [本地集群验收](docs/ahadb-v1/local-cluster.md)
 
 **产品路线 A，提交协议 B。** 优先保证热库低延迟与可用性。多个工作区共享跨可用区的多数派日志，后台将连续日志和检查点归档到 S3 或 TOS。对象存储短时不可用时，[已就绪热库必须在安全容量内继续写](docs/ahadb-v1/hot-writes.md)。当前有两条独立的运行路径。新 [ahadb-node](crates/cloud/node/README.md) 已可运行固定三票的多租户服务，异步归档与断桶长测仍在开发。继承的 ahadb-server 依照对象协议 A 继续同步等待对象发布，作为回归和迁移对照。两者不能同时写同一逻辑库。
 
