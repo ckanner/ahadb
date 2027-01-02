@@ -83,6 +83,7 @@ fn operation(n: u32) -> tx::Write {
 #[derive(Serialize, Deserialize)]
 struct Initial {
     n: u64,
+    prepare: bool,
     root: PathBuf,
     certs: [Vec<u8>; 3],
     ca: Vec<u8>,
@@ -131,6 +132,7 @@ impl From<Witness> for Progress {
 
 #[derive(Serialize, Deserialize)]
 enum Command {
+    Probe,
     Poll,
     MeasureBase,
     Campaign,
@@ -158,4 +160,7 @@ struct State {
     admitted: u64,
     reply: Option<Reply>,
     peak_suffix: u64,
+    intent: Option<u64>,
+    witness_ns: u64,
+    rotation_ns: u64,
 }

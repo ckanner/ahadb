@@ -85,7 +85,8 @@ jobs:
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
           unset AHADB_ARCHIVE_RECOVERY_CHILD AHADB_ARCHIVE_RECOVERY_DIRECTORY
           unset AHADB_SYNTHETIC_SEGMENT AHADB_SPOOL_TEST_STEP AHADB_SPOOL_TEST_TRUST
-          unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER
+          unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER AHADB_ROTATION_TRACE
+          export AHADB_ROTATION_PUBLICATION=both
           unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
           export CARGO_TARGET_DIR
@@ -185,8 +186,10 @@ jobs:
             diff -u <(printf '%s\n' 'PAGES,no_fallback,PointerStaged,selected=1' 'PAGES,no_fallback,PointerDurable,selected=2') <(grep '^PAGES,no_fallback,' "$report")
           fi
           if [[ "$PROBE" == rotation-restart ]]; then
-            test "$(grep -c '^verified=' "$report")" = 1
-            grep -E '^verified=272 width=1 batches=272 floor=225 suffix_peak=.* restart_elect_inspect=.* recheck_and_new_write=' "$report"
+            test "$(grep -c '^verified=' "$report")" = 2
+            for prepared in false true; do
+              grep -Ex "verified=272 width=1 batches=272 floor=225 suffix_peak=.* restart_elect_inspect=.* recheck_and_new_write=.+ prepared=$prepared" "$report"
+            done
           fi
           if [[ "$PROBE" == rolling-recovery ]]; then
             stages=(v{1,2}-{generation,staged,published,returned} window_replay

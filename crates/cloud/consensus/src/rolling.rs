@@ -242,20 +242,57 @@ impl<M: Machine> Host<M> {
         votes: &Certificate,
         observe: &mut dyn FnMut(RollPhase),
     ) -> Result<()> {
-        let peer = self.quiet(group)?;
+        self.quiet(group)?;
+        let cut = self.checked_cut(group, votes)?;
+        let (_, bytes) = self.candidate.as_ref().expect("validated candidate");
+        self.isolated = true;
+        self.volume.compact(group, cut, bytes, observe)?;
+        self.finish_cut(group, cut)
+    }
+
+    fn checked_cut(&self, group: Group, votes: &Certificate) -> Result<Anchor> {
+        let peer = self.peer(group)?;
         let (cut, signed) = votes.signer(peer.identity, group)?;
         same_roster(self.volume.anchor(), cut)?;
-        let (local, bytes) = self.candidate.as_ref().ok_or(Error::Unavailable)?;
+        let (local, _) = self.candidate.as_ref().ok_or(Error::Unavailable)?;
         if *local != signed {
             return Err(Error::Inconsistent);
         }
+        Ok(cut)
+    }
+
+    /// The exact transition has already been durably recorded outside this
+    /// volume. This consumes the local candidate, never the live log tail.
+    pub fn prepare_certified(&mut self, group: Group, votes: &Certificate) -> Result<RollJob> {
+        let cut = self.checked_cut(group, votes)?;
+        let (_, bytes) = self.candidate.take().expect("validated candidate");
         self.isolated = true;
-        self.volume.compact(group, cut, bytes, observe)?;
+        let job = self.volume.prepare_roll(group, cut, bytes)?;
+        self.preparing = Some(group);
+        self.isolated = false;
+        Ok(job)
+    }
+
+    /// A live ReadIndex returns the exact permit for a later turn. Only
+    /// Ok(None) has published the prepared generation and its latest suffix.
+    pub fn try_publish(&mut self, prepared: PreparedRoll) -> Result<Option<PreparedRoll>> {
+        let group = prepared.group();
+        if self.peer(group)?.pending.is_some() {
+            return Ok(Some(prepared));
+        }
+        let cut = prepared.anchor();
+        self.isolated = true;
+        self.volume.publish_prepared(prepared, &mut |_| {})?;
+        self.finish_cut(group, cut).map(|()| None)
+    }
+
+    fn finish_cut(&mut self, group: Group, cut: Anchor) -> Result<()> {
         self.peers
             .get_mut(&group)
             .expect("validated peer")
             .roll(cut)?;
         self.candidate = None;
+        self.preparing = None;
         self.isolated = false;
         Ok(())
     }

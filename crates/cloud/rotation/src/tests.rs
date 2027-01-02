@@ -289,9 +289,17 @@ fn poll_one(unit: &mut Unit) -> Proof {
 }
 impl Setup {
     fn new() -> Self {
+        Self::installed(None)
+    }
+
+    fn installed(timeout: Option<NonZeroU32>) -> Self {
         let root = tempdir().unwrap();
         let seed = seed();
-        let a = local(root.path())
+        let mut workspace = local(root.path());
+        if let Some(limit) = timeout {
+            workspace = workspace.with_preparation(limit);
+        }
+        let a = workspace
             .open(
                 &root.path().join("one"),
                 boot(&seed, 1, 11, Open::Create),
@@ -639,7 +647,7 @@ fn wrong_source_forged_quorum_and_torn_publication_are_terminal() {
     }
 }
 
-fn result(worker: &worker::Worker) -> Result<raft::Prepared> {
+fn result(worker: &worker::Worker) -> Result<Finished> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(Instant::now() < deadline);
@@ -674,8 +682,10 @@ fn bounded_worker_failures_never_sign_partial_or_out_of_sequence_images() {
     assert!(a.1.poll(&mut a.0, false).is_err());
     let prepared = c.b.0.segment(1).unwrap();
     c.b.1.worker.submit(prepared).unwrap();
-    let p = result(&c.b.1.worker).unwrap();
-    assert!(a.0.stage(p).is_err());
+    let Finished::Projected(p) = result(&c.b.1.worker).unwrap() else {
+        panic!("wrong response")
+    };
+    assert!(a.0.stage(*p).is_err());
     c.b.1.record.tip.commit = 0;
     assert_eq!(c.b.1.poll(&mut c.b.0, false).unwrap(), [None; 2]);
     c.b.1.record.active = Some(pair(&c.seed, 1));
@@ -691,4 +701,148 @@ fn bounded_worker_failures_never_sign_partial_or_out_of_sequence_images() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(c.a.1.current(), None);
+}
+
+fn warming() -> Setup {
+    Setup::installed(NonZeroU32::new(30_000))
+}
+
+fn wait_for_publish(a: &mut Unit) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while a.1.current().is_none() {
+        assert!(Instant::now() < end);
+        a.1.poll(&mut a.0, false).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn accepting_a_prepared_image_waits_for_the_original_barrier_and_keeps_the_intent() {
+    let mut c = warming();
+    let cert = c.certify();
+    let read = c.a.0.read(tx::Query::Inspect).unwrap();
+    advance(&mut c.a);
+    let a = &mut c.a;
+    assert_eq!(a.1.poll(&mut a.0, false).unwrap(), [None; 2]);
+    assert_eq!(a.1.intent(), Some(cert));
+    assert!(!a.1.ready(&mut a.0).unwrap());
+    let Finished::Prepared(t) = result(&a.1.worker).unwrap() else {
+        panic!("expected a prepared volume")
+    };
+    a.1.preparation.as_mut().unwrap().accept(t).unwrap();
+    assert_eq!(a.1.poll(&mut a.0, false).unwrap(), [None; 2]);
+    assert_eq!(a.0.floor().unwrap(), 0);
+    assert_eq!(a.1.record.next, Some(cert));
+    c.deliver(read);
+    wait_for_publish(&mut c.a);
+    assert_eq!(c.a.1.current(), Some(cert));
+    assert_eq!(c.a.1.record.next, None);
+    assert_eq!(c.a.0.floor().unwrap(), 1);
+}
+
+#[test]
+fn a_deadline_rejects_output_but_the_independent_record_allows_an_exact_reopen() {
+    let mut c = Setup::installed(Some(NonZeroU32::MIN));
+    let cert = c.certify();
+    let a = &mut c.a;
+    assert_eq!(a.1.poll(&mut a.0, false).unwrap(), [None; 2]);
+    let tip = a.1.record.tip;
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(matches!(a.1.poll(&mut a.0, false), Err(Error::Expired)));
+    assert!(matches!(a.1.observe(tip), Err(Error::Expired)));
+    assert_eq!(a.1.record.next, Some(cert));
+    drop(c.a);
+    let root = c.root.path();
+    let mut recovered = local(root)
+        .with_preparation(30_000.try_into().unwrap())
+        .open(
+            &root.join("one"),
+            boot(&c.seed, 1, 90, Open::Exact(tip)),
+            wake(),
+        )
+        .unwrap();
+    assert_eq!(recovered.0.floor().unwrap(), 0);
+    wait_for_publish(&mut recovered);
+    assert_eq!(recovered.1.current(), Some(cert));
+    assert_eq!(recovered.0.status().unwrap().progress, tip);
+}
+
+#[test]
+fn unrecognised_permits_and_wrong_volume_do_not_complete_a_transition() {
+    for case in 0..3 {
+        let mut c = warming();
+        let cert = c.certify();
+        let a = &mut c.a;
+        pending(a, cert);
+        let job = a.0.prepare_certified(&cert).unwrap();
+        if case == 2 {
+            let p = a.1.preparation.as_mut().unwrap();
+            assert!(matches!(
+                p.accept(Box::new(job.run().unwrap())),
+                Err(Error::Invalid)
+            ));
+            assert!(a.0.status().is_err());
+            continue;
+        }
+        if case == 0 {
+            a.1.preparation = None;
+        }
+        a.1.busy = true;
+        a.1.proofs = [None; 3];
+        a.1.worker.send(worker::Job::Prepare(job)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline);
+            match a.1.poll(&mut a.0, false) {
+                Ok(_) => std::thread::sleep(Duration::from_millis(1)),
+                Err(Error::Invalid) => break,
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    let mut c = warming();
+    c.certify();
+    let a = &mut c.a;
+    a.1.poll(&mut a.0, false).unwrap();
+    let Finished::Prepared(t) = result(&a.1.worker).unwrap() else {
+        panic!("expected a prepared generation")
+    };
+    a.1.preparation.as_mut().unwrap().accept(t).unwrap();
+    assert!(a.1.poll(&mut c.b.0, false).is_err());
+    assert!(a.0.status().is_err());
+    assert!(c.b.0.status().is_err());
+}
+
+#[test]
+fn ordered_intent_precedes_reservation_and_job_delivery_failure_is_terminal() {
+    let mut c = warming();
+    c.certify();
+    let a = &mut c.a;
+    failed_authority(&mut a.1);
+    assert!(a.1.poll(&mut a.0, false).is_err());
+    assert!(
+        c.root
+            .path()
+            .join("one/roll-0000000000000001")
+            .symlink_metadata()
+            .is_err()
+    );
+    let mut c = warming();
+    c.certify();
+    let a = &mut c.a;
+    pending(a, pair(&c.seed, 1));
+    assert!(a.1.poll(&mut a.0, false).is_err());
+    let mut c = warming();
+    let cert = c.certify();
+    let b = worker::Worker::start(c.seed, [0; 32], None, wake()).unwrap();
+    assert!(result(&b).is_err());
+    assert!(matches!(result(&b), Err(Error::Stopped)));
+    let a = &mut c.a;
+    pending(a, cert);
+    let p = a.1.preparation.as_mut().unwrap();
+    assert!(matches!(
+        p.advance(&mut a.0, &b, &cert),
+        Err(Error::Stopped)
+    ));
+    assert!(a.0.status().is_err());
 }

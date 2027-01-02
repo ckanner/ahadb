@@ -2104,3 +2104,84 @@ fn detached_replay_never_signs_broken_log_or_application() {
         assert!(matches!(victim.local(), Err(Error::Isolated)));
     }
 }
+
+#[test]
+fn unpublished_preparation_keeps_the_live_tail_and_waits_for_a_reader() {
+    let g = group(1);
+    let (tmp, mut host) = single(2, 2);
+    let votes = Certificate::unanimous(&certificate(&mut host)).unwrap();
+    assert!(host.prepare_certified(group(2), &votes).is_err());
+    let job = host.prepare_certified(g, &votes).unwrap();
+    assert!(host.candidate(g).is_err());
+    assert_eq!(host.floor(g).unwrap(), 0);
+    let peer = host.peers.get_mut(&g).unwrap();
+    peer.persist(
+        &mut host.volume,
+        &[entry(3), entry(4)],
+        Some(&HardState {
+            term: 1,
+            vote: 1,
+            commit: 3,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    peer.apply(&mut host.machine, &entry(3)).unwrap();
+    peer.pending = Some(ReadId {
+        boot: id(8),
+        sequence: 8,
+        term: 1,
+    });
+    let tip = peer.status().progress;
+    let token = host.try_publish(job.run().unwrap()).unwrap().unwrap();
+    assert_eq!(host.status(g).unwrap().progress, tip);
+    assert_eq!(host.floor(g).unwrap(), 0);
+    host.peers.get_mut(&g).unwrap().pending = None;
+    assert!(host.try_publish(token).unwrap().is_none());
+    assert_eq!(host.floor(g).unwrap(), 2);
+    assert_eq!(host.status(g).unwrap().progress, tip);
+    assert_eq!(host.local().unwrap().index, 3);
+    drop(host);
+    let cold = Host::recover_certified(
+        &tmp.path().join("db"),
+        identity(1),
+        (g, tip),
+        &votes,
+        id(40),
+        Position::default(),
+    )
+    .unwrap();
+    assert_eq!(cold.floor(g).unwrap(), 2);
+    assert_eq!(cold.local().unwrap().index, 3);
+    assert_eq!(cold.status(g).unwrap().progress, tip);
+}
+
+#[test]
+fn abandoned_foreign_or_unverified_disk_generations_do_not_serve() {
+    let g = group(1);
+    for fail in 0..5 {
+        let (root, mut host) = single(2, 2);
+        let votes = Certificate::unanimous(&certificate(&mut host)).unwrap();
+        if fail == 0 {
+            fs::create_dir(root.path().join("db/roll-0000000000000002")).unwrap();
+            assert!(host.prepare_certified(g, &votes).is_err());
+        } else {
+            let job = host.prepare_certified(g, &votes).unwrap();
+            match fail {
+                1 => drop(job),
+                2 => drop(job.run().unwrap()),
+                3 => {
+                    let (_dir, mut other) = single(2, 2);
+                    assert!(other.try_publish(job.run().unwrap()).is_err());
+                    assert!(other.local().is_err());
+                }
+                _ => {
+                    host.isolated = true;
+                    assert!(host.try_publish(job.run().unwrap()).is_err());
+                }
+            }
+        }
+        assert!(matches!(host.local(), Err(Error::Isolated)));
+        assert!(host.drive(g, Event::Tick).is_err());
+    }
+}

@@ -16,7 +16,9 @@ mod segment;
 mod transfer;
 
 use ahadb_checkpoint::Volume;
-pub use ahadb_checkpoint::{Entry, Group, Id, Identity, MAX_SNAPSHOT_BYTES, Progress, RollPhase};
+pub use ahadb_checkpoint::{
+    Entry, Group, Id, Identity, MAX_SNAPSHOT_BYTES, PreparedRoll, Progress, RollJob, RollPhase,
+};
 pub use certificate::Certificate;
 use driver::Peer;
 pub use install::{InstallPlan, Receipt, Receiver};
@@ -138,6 +140,7 @@ pub struct Host<M> {
     volume: Volume,
     isolated: bool,
     candidate: Option<(Proof, Vec<u8>)>,
+    preparing: Option<Group>,
 }
 
 impl<M: Machine> Host<M> {
@@ -200,6 +203,7 @@ impl<M: Machine> Host<M> {
             volume,
             isolated: false,
             candidate: None,
+            preparing: None,
         })
     }
 
@@ -208,6 +212,11 @@ impl<M: Machine> Host<M> {
     pub fn local(&self) -> Result<&M> {
         if self.isolated {
             return Err(Error::Isolated);
+        }
+        // A failed background job may have released its permit since the
+        // last turn. Check the held volume even before a read-only event.
+        if let Some(group) = self.preparing {
+            self.volume.progress(group).map_err(|_| Error::Isolated)?;
         }
         Ok(&self.machine)
     }

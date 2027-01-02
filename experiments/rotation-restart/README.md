@@ -8,9 +8,16 @@
 
 ```sh
 cargo +1.101.0 test --locked -- --nocapture --test-threads=1
+AHADB_ROTATION_PUBLICATION=prepare AHADB_ROTATION_TRACE=1 cargo +1.101.0 test --locked -- --nocapture --test-threads=1
 AHADB_ROTATION_PROFILE=long cargo +1.101.0 test --locked --release -- --nocapture --test-threads=1
 ```
 
+默认模式同步换代。显式选 `prepare` 时先验证未发布的一侧。两个进程在首个切点取得独立持久化意图、两边卷指针均未切换时停止推进发布，控制器核对旧代后向两进程发 SIGKILL。重启时可能在选举前已能发出重算的证明。控制器先验证三个实际信道都已连接且两端启动代匹配，再放行协议调度，继续要求在线双方每次发送成功。旧意图必须能从精确日志恢复并完成第一次切换。
+
 每笔以新请求和业务标识执行条件更新。每批提交后由新 ReadIndex 核对任务、版本、成功标志、原始结果、业务切点和批内序号。两个节点都必须形成完整的独立两票证明、切换至目标日志代、保留落后于末端的已提交后缀。记录基线导出、独立冷投影恢复及重新编码比对的用时，再对两个进程发送 SIGKILL。新进程分别走精确进度与外部隔离模式，重新选举后逐笔比对全部原始结果，核验最新 16 行的版本和随机戳。最后再写入并查证一批。
 
+设置 `AHADB_ROTATION_TRACE=1` 后每批输出纳秒采样。`issue_ns` 包含发令到主节点完成本地提议，`replicate_ns` 从发出提议至控制器观察到主节点提交，`verify_ns` 为随后查证阶段。按节点 3、2 列出的 `observe_total_ns` 和 `rotate_total_ns` 是本次启动后记录进度和轮换轮询的各自累计时间，已与以上三段重叠，不能重复相加。观察值含调度和管道开销，不能作为纯网络或单次同步写耗时。
+
 控制器单次等待至多 45 秒，整轮调度设有 45 分钟上限。单批耗时包含写入、多数派复制、独立进度同步、真实网络读回和管道调度。总写入时间还包括等待末尾切点完成，单列恢复后验收。进程间通过显式 tick 和有限轮询控制事件次序。这里独立装配正式 [Rotation](../../crates/cloud/rotation/README.md)、[Node](../../crates/cloud/transaction/README.md) 和 [Network](../../crates/cloud/peer/README.md)，未走公开客户端。测试结论不包括 900 秒定速流量、过载公平性、真实可用区、对象存储、掉电或整盘丢失。
+
+CI 显式指定 `AHADB_ROTATION_PUBLICATION=both`，同一控制器依次为同步和预写模式建立两组独立的空卷与见证。两轮均须重新读全 272 份原始回执，在检查点 225 处恢复后再提交新事务。预写轮还须在首次意图已确认、卷尚未切换时强制结束两票，重开后完成同一切点。单次本地比较可单独指定 `sync` 或 `prepare`。

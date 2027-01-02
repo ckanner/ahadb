@@ -2,19 +2,23 @@
 //! All mutable driver state stays on the storage thread. The background
 //! machine only replays sealed local log prefixes, never client requests.
 mod local;
+mod preparation;
 mod record;
 mod tests;
 mod worker;
 
 use ahadb_consensus::{self as raft, Certificate, Group, Id, Identity, Progress, Proof};
 use ahadb_transaction::{self as tx, Certified, Digest, Node, Open, Seed};
+use preparation::Preparation;
 pub use record::Seal;
 use record::{Profile, Record};
 use std::{
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tokio::sync::Notify;
+use worker::Finished;
 
 /// Reserve 128 more client proposal slots for concurrent foreground writes.
 pub const WINDOW: u64 = 112;
@@ -25,6 +29,8 @@ pub enum Error {
     Invalid,
     #[error("rotation worker stopped")]
     Stopped,
+    #[error("rotation preparation deadline exceeded")]
+    Expired,
     #[error("independent rotation authority error: {0}")]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -50,6 +56,7 @@ enum Provider {
 pub struct Workspace {
     members: [Identity; 3],
     provider: Provider,
+    preparation: Option<NonZeroU32>,
 }
 
 pub struct Boot {
@@ -65,6 +72,7 @@ impl Workspace {
         Self {
             members,
             provider: Provider::Local(root),
+            preparation: None,
         }
     }
 
@@ -72,7 +80,15 @@ impl Workspace {
         Self {
             members,
             provider: Provider::External(authority),
+            preparation: None,
         }
+    }
+
+    /// Opt in to preparing the next generation on the single replay worker.
+    /// A deadline is a fence, never permission to reuse a live worker's paths.
+    pub fn with_preparation(mut self, timeout_ms: NonZeroU32) -> Self {
+        self.preparation = Some(timeout_ms);
+        self
     }
 
     pub fn open(self, path: &Path, boot: Boot, wake: Arc<Notify>) -> Result<(Node, Rotation)> {
@@ -90,7 +106,7 @@ impl Workspace {
             )?) as Box<dyn Authority>,
             Provider::External(a) => a,
         };
-        Rotation::start(path, profile, boot, wake, authority)
+        Rotation::start(path, profile, boot, wake, authority, self.preparation)
     }
 }
 
@@ -98,9 +114,11 @@ impl Workspace {
 /// error. In particular never send the output of a failed observe call.
 pub struct Rotation {
     profile: Profile,
-    authority: Box<dyn Authority>,
     record: Record,
+    // Join and release any outstanding generation before the external fence.
     worker: worker::Worker,
+    preparation: Option<Preparation>,
+    authority: Box<dyn Authority>,
     busy: bool,
     proofs: [Option<Proof>; 3],
     retry: u8,
@@ -113,6 +131,7 @@ impl Rotation {
         boot: Boot,
         wake: Arc<Notify>,
         mut authority: Box<dyn Authority>,
+        preparation: Option<NonZeroU32>,
     ) -> Result<(Node, Self)> {
         let stored = authority.load()?;
         let create = matches!(boot.open, Open::Create);
@@ -190,6 +209,7 @@ impl Rotation {
                         authority,
                         record,
                         worker,
+                        preparation: preparation.map(Preparation::new),
                         busy: false,
                         proofs: [None; 3],
                         retry: 0,
@@ -210,11 +230,17 @@ impl Rotation {
     pub fn current(&self) -> Option<Certificate> {
         self.record.active
     }
+    /// Locally durable intent. It does not establish that the new generation
+    /// is published or that another member has finished its own transition.
+    pub fn intent(&self) -> Option<Certificate> {
+        self.record.next
+    }
 
     /// Invoke after each Node event, before releasing its packets or
     /// completing any client waiter, including when an event changed only
     /// the vote, the term, or the uncommitted suffix.
     pub fn observe(&mut self, tip: Progress) -> Result<()> {
+        self.within_budget()?;
         if tip != self.record.tip {
             let next = Record { tip, ..self.record };
             self.record
@@ -266,9 +292,15 @@ impl Rotation {
                 .publish(self.profile, &mut *self.authority, pending)?;
             certificate
         };
-        match node.compact_certified(&votes) {
-            Err(tx::Error::Raft(raft::Error::Busy)) => return Ok(false),
-            outcome => outcome?,
+        if let Some(p) = &mut self.preparation {
+            if !p.advance(node, &self.worker, &votes)? {
+                return Ok(false);
+            }
+        } else {
+            match node.compact_certified(&votes) {
+                Err(tx::Error::Raft(raft::Error::Busy)) => return Ok(false),
+                outcome => outcome?,
+            }
         }
         let ready = self.record.complete(votes);
         self.record
@@ -281,13 +313,23 @@ impl Rotation {
     /// configured member. Retrying the active cut lets peers finish an
     /// earlier handoff after an asymmetric packet loss.
     pub fn poll(&mut self, node: &mut Node, tick: bool) -> Result<[Option<Proof>; 2]> {
+        self.within_budget()?;
         let at = self.profile.local.node.get() as usize - 1;
         let mut send = false;
-        if let Some(done) = self.worker.poll()? {
-            let local = node.stage(done)?;
-            self.proofs[at] = Some(local);
-            self.busy = false;
-            send = true;
+        match self.worker.poll()? {
+            Some(Finished::Projected(done)) => {
+                let local = node.stage(*done)?;
+                self.proofs[at] = Some(local);
+                self.busy = false;
+                send = true;
+            }
+            Some(Finished::Prepared(token)) => {
+                self.preparation
+                    .as_mut()
+                    .ok_or(Error::Invalid)?
+                    .accept(token)?;
+            }
+            None => (),
         }
         if self.proofs[at].is_some() {
             send |= self.ready(node)?;
@@ -310,5 +352,12 @@ impl Rotation {
             self.record.active.and_then(|c| c.proofs()[at]),
             self.proofs[at],
         ])
+    }
+
+    fn within_budget(&self) -> Result<()> {
+        if self.preparation.as_ref().is_some_and(Preparation::expired) {
+            return Err(Error::Expired);
+        }
+        Ok(())
     }
 }
