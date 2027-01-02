@@ -54,12 +54,17 @@ impl Profile {
         })
     }
 
-    fn certificate(self, bytes: &[u8]) -> Result<Option<Certificate>> {
+    fn certificate(self, bytes: &[u8], incoming: bool) -> Result<Option<Certificate>> {
         if bytes == [0; 81] {
             return Ok(None);
         }
         let mask = bytes[0];
-        if mask > 7 || mask & (1 << (self.local.node.get() - 1)) == 0 {
+        let local = 1 << (self.local.node.get() - 1);
+        if incoming {
+            if mask != (0x80 | (7 ^ local)) {
+                return Err(Error::Invalid);
+            }
+        } else if mask > 7 || mask & local == 0 {
             return Err(Error::Invalid);
         }
         let mut proofs = Vec::with_capacity(3);
@@ -131,6 +136,9 @@ impl Record {
         out[88..120].copy_from_slice(&t.digest);
         write_certificate(&mut out[120..201], self.active);
         write_certificate(&mut out[201..BODY], self.next);
+        if self.incoming(p).is_some() {
+            out[201] |= 0x80;
+        }
         let digest = Sha256::digest(&out[..BODY]);
         out[BODY..].copy_from_slice(&digest);
         out
@@ -153,9 +161,13 @@ impl Record {
                 last_term: number(&raw[80..88]),
                 digest: raw[88..120].try_into().unwrap(),
             },
-            active: p.certificate(&raw[120..201])?,
-            next: p.certificate(&raw[201..BODY])?,
+            active: p.certificate(&raw[120..201], false)?,
+            next: p.certificate(&raw[201..BODY], raw[201] & 0x80 != 0)?,
         };
+        if let Some(next) = out.incoming(p) {
+            raft::Rejoin::new(p.local, p.group, out.tip, out.active.as_ref(), next)?;
+            return Ok(out);
+        }
         if let Some(next) = out.next
             && next.index() != out.target()
         {

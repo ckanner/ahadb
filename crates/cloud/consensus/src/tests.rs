@@ -719,6 +719,7 @@ fn light_ready_commit_goes_to_disk_before_read_completion() {
 #[derive(Default)]
 struct Position {
     index: u64,
+    refuse_entry: bool,
     extra: usize,
     altered: bool,
     fail_snapshot: bool,
@@ -727,6 +728,9 @@ struct Position {
 
 impl Machine for Position {
     fn apply(&mut self, _: Group, entry: &Entry) -> Result<()> {
+        if self.refuse_entry {
+            return Err(Error::Application);
+        }
         assert_eq!(entry.index, self.index + 1);
         self.index = entry.index;
         Ok(())
@@ -2183,5 +2187,342 @@ fn abandoned_foreign_or_unverified_disk_generations_do_not_serve() {
         }
         assert!(matches!(host.local(), Err(Error::Isolated)));
         assert!(host.drive(g, Event::Tick).is_err());
+    }
+}
+
+fn assembling(sender: &Sender, votes: Certificate) -> Downloaded {
+    let t = sender.ticket();
+    let mut d = Download::new(t.leader, t.target, t, votes).unwrap();
+    for f in sender.fragments() {
+        d.push(t.leader, f).unwrap();
+    }
+    let done = d.finish().unwrap();
+    assert_eq!(done.ticket(), t);
+    assert_eq!(done.votes(), votes);
+    done
+}
+
+fn lagging(dir: &std::path::Path) -> Host<Position> {
+    let to = identity(3);
+    let g = group(1);
+    let mut volume = Volume::create(dir, to, &[g]).unwrap();
+    let old = volume
+        .persist(
+            g,
+            &[entry(1)],
+            Some(&HardState {
+                term: 1,
+                vote: 2,
+                commit: 1,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    drop(volume);
+    let mut f = Host::recover_exact(dir, to, &[(g, old)], id(31), Position::default()).unwrap();
+    leader_packet(&mut f, 1, Vec::new());
+    f
+}
+
+fn leader_packet(f: &mut Host<Position>, term: u64, entries: Vec<Entry>) {
+    let g = group(1);
+    let mut message = Message {
+        from: 1,
+        to: 3,
+        term,
+        msg_type: if entries.is_empty() {
+            MsgHeartbeat
+        } else {
+            MsgAppend
+        },
+        index: 1,
+        log_term: 1,
+        commit: 1,
+        ..Default::default()
+    };
+    message.set_entries(entries.into());
+    f.drive(
+        g,
+        Event::Receive {
+            from: 1,
+            packet: Box::new(Packet {
+                deployment: identity(1).deployment,
+                group: g,
+                message,
+            }),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn online_catchup_retains_durable_vote_and_process_namespaces() {
+    let (_root, _leader, votes, _request, sender) = outbound();
+    let t = sender.ticket();
+    let g = t.group;
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("lagging");
+    let mut f = lagging(&db);
+    let old = f.status(g).unwrap().progress;
+    let plan = Rejoin::new(t.target, g, old, None, votes).unwrap();
+    assert!(Rejoin::new(identity(4), g, old, None, votes).is_err());
+    assert!(Rejoin::new(t.target, g, old, Some(&votes), votes).is_err());
+    assert!(Download::new(t.leader, identity(2), t, votes).is_err());
+    assert!(!votes.covers(t.leader, t.target, Ticket { length: 0, ..t }));
+    assert!(!votes.covers(t.leader, identity(2), t));
+    assert!(votes.covers(t.leader, t.target, t));
+    assert_eq!((plan.identity(), plan.group()), (t.target, g));
+    assert!(f.follows(t).unwrap());
+    f.peers.get_mut(&g).unwrap().node.raft.term += 1;
+    assert!(!f.follows(t).unwrap());
+    f.peers.get_mut(&g).unwrap().node.raft.term = t.term;
+    assert!(
+        !f.follows(Ticket {
+            target: identity(1),
+            ..t
+        })
+        .unwrap()
+    );
+    assert!(
+        !f.follows(Ticket {
+            leader: identity(2),
+            ..t
+        })
+        .unwrap()
+    );
+    assert!(!f.follows(Ticket { term: 2, ..t }).unwrap());
+    f.peers.get_mut(&g).unwrap().node.raft.state = StateRole::Candidate;
+    assert!(!f.follows(t).unwrap());
+    f.peers.get_mut(&g).unwrap().node.raft.state = StateRole::Follower;
+    f.peers.get_mut(&g).unwrap().pending = Some(ReadId {
+        boot: id(31),
+        sequence: 1,
+        term: 1,
+    });
+    assert!(!f.follows(t).unwrap());
+    f.peers.get_mut(&g).unwrap().pending = None;
+    f.preparing = Some(g);
+    assert!(!f.follows(t).unwrap());
+    f.preparing = None;
+    let other = Host::create(
+        &dir.path().join("more"),
+        t.target,
+        &[group(2)],
+        id(32),
+        Position::default(),
+    )
+    .unwrap();
+    f.peers.extend(other.peers);
+    assert!(!f.follows(t).unwrap());
+    f.peers.remove(&group(2));
+    let mut local = votes.proofs();
+    local[2] = Some(attested(Statement {
+        identity: t.target,
+        ..local[0].unwrap().statement()
+    }));
+    let unanimous = Certificate::new(members(), &local.map(Option::unwrap)).unwrap();
+    assert!(Rejoin::new(t.target, g, old, None, unanimous).is_err());
+    assert!(Download::new(t.leader, t.target, t, unanimous).is_err());
+    assert!(Download::new(t.leader, t.target, Ticket { length: 0, ..t }, votes).is_err());
+    assert!(
+        Download::new(t.leader, t.target, t, votes)
+            .unwrap()
+            .finish()
+            .is_err()
+    );
+    let signed = certificate(&mut f);
+    let prior = Certificate::unanimous(&signed).unwrap();
+    let wrong = Rejoin::new(t.target, g, old, Some(&prior), votes).unwrap();
+    assert!(
+        f.install_rejoin(
+            wrong,
+            assembling(&sender, votes),
+            Position::default(),
+            &mut |_| {}
+        )
+        .is_err()
+    );
+    let alien = Certificate::new(
+        members(),
+        &[1, 2].map(|n| {
+            attested(Statement {
+                identity: identity(n),
+                state: [20; 32],
+                ..local[0].unwrap().statement()
+            })
+        }),
+    )
+    .unwrap();
+    let bad = Rejoin::new(t.target, g, old, None, alien).unwrap();
+    assert!(
+        f.install_rejoin(
+            bad,
+            assembling(&sender, votes),
+            Position::default(),
+            &mut |_| {}
+        )
+        .is_err()
+    );
+    let p = f.peers.get_mut(&g).unwrap();
+    p.sequence = 44;
+    p.next_transfer = 81;
+    let (receipt, renewed) = f
+        .install_rejoin(
+            plan,
+            assembling(&sender, votes),
+            Position::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(renewed, unanimous);
+    assert_eq!(f.floor(g).unwrap(), 2);
+    assert!(f.candidate(g).is_err());
+    let after = f.status(g).unwrap().progress;
+    assert_eq!((after.vote, after.term, after.commit), (2, 1, 2));
+    assert_eq!(receipt.statement(), (t, after));
+    let p = f.peer(g).unwrap();
+    assert_eq!((p.boot, p.sequence, p.next_transfer), (id(31), 44, 81));
+    assert!(!f.follows(t).unwrap());
+    assert!(Rejoin::new(t.target, g, after, None, votes).is_err());
+    drop(f);
+    let (reopened, proof) = Host::recover_rejoin(&db, plan, id(33), Position::default()).unwrap();
+    assert_eq!(proof, Some(unanimous));
+    assert_eq!(reopened.status(g).unwrap().progress, after);
+}
+
+#[test]
+fn follower_rechecks_term_and_even_an_uncommitted_new_tail_before_install() {
+    let (_root, _leader, votes, _request, sender) = outbound();
+    let t = sender.ticket();
+    for term in [1, 2] {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("lagging");
+        let mut f = lagging(&db);
+        let old = f.status(t.group).unwrap().progress;
+        let plan = Rejoin::new(t.target, t.group, old, None, votes).unwrap();
+        let data = assembling(&sender, votes);
+        leader_packet(
+            &mut f,
+            term,
+            if term == 1 {
+                vec![entry(2)]
+            } else {
+                Vec::new()
+            },
+        );
+        let latest = f.status(t.group).unwrap().progress;
+        assert_eq!(latest.commit, 1);
+        assert_eq!((latest.term, latest.last_index), (term, 3 - term));
+        assert!(matches!(
+            f.install_rejoin(plan, data, Position::default(), &mut |_| {}),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(f.status(t.group).unwrap().progress, latest);
+        assert_eq!(f.floor(t.group).unwrap(), 0);
+        drop(f);
+        assert!(Host::recover_rejoin(&db, plan, id(55), Position::default()).is_err());
+    }
+}
+
+#[test]
+fn rejoin_can_only_recover_one_of_the_exact_certified_sides() {
+    let (_root, _leader, votes, _request, sender) = outbound();
+    let t = sender.ticket();
+    for phase in [
+        RollPhase::GenerationDurable,
+        RollPhase::PointerStaged,
+        RollPhase::PointerDurable,
+    ] {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("lagging");
+        let mut f = lagging(&db);
+        let old = f.status(t.group).unwrap().progress;
+        let prior = Certificate::unanimous(&certificate(&mut f)).unwrap();
+        f.compact_certified(t.group, &prior).unwrap();
+        let plan = Rejoin::new(t.target, t.group, old, Some(&prior), votes).unwrap();
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            f.install_rejoin(
+                plan,
+                assembling(&sender, votes),
+                Position::default(),
+                &mut |at| {
+                    assert_ne!(at, phase, "injected stop");
+                },
+            )
+            .unwrap();
+        }));
+        assert!(failed.is_err());
+        assert!(f.local().is_err());
+        drop(f);
+        let (host, installed) =
+            Host::recover_rejoin(&db, plan, id(56), Position::default()).unwrap();
+        let published = phase == RollPhase::PointerDurable;
+        assert_eq!(installed.is_some(), published);
+        assert_eq!(host.floor(t.group).unwrap(), 1 + u64::from(published));
+        assert_eq!(host.status(t.group).unwrap().progress.vote, 2);
+        assert_eq!(host.local().unwrap().index, host.floor(t.group).unwrap());
+    }
+}
+
+#[test]
+fn invalid_application_disk_or_identity_cannot_make_a_rejoin_visible() {
+    let (_tmp, _leader, votes, _, sender) = outbound();
+    let t = sender.ticket();
+    for mode in 0..4 {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("target");
+        let mut h = lagging(&db);
+        let tip = h.status(t.group).unwrap().progress;
+        let plan = Rejoin::new(t.target, t.group, tip, None, votes).unwrap();
+        if mode == 0 {
+            h.isolated = true;
+        }
+        if mode == 2 {
+            std::fs::write(db.join("foreign"), [0]).unwrap();
+        }
+        let outcome = h.install_rejoin(
+            plan,
+            assembling(&sender, votes),
+            Position {
+                fail_restore: mode == 1,
+                ..Default::default()
+            },
+            &mut |_| {},
+        );
+        if mode < 3 {
+            assert!(outcome.is_err());
+            assert!(h.local().is_err());
+        } else {
+            outcome.unwrap();
+        }
+        drop(h);
+        if mode == 1 {
+            assert!(
+                Host::recover_rejoin(
+                    &db,
+                    plan,
+                    id(80),
+                    Position {
+                        refuse_entry: true,
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+            );
+        }
+        if mode == 3 {
+            assert!(
+                Host::recover_rejoin(
+                    &db,
+                    plan,
+                    id(81),
+                    Position {
+                        fail_restore: true,
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+            );
+        }
     }
 }

@@ -76,6 +76,41 @@ impl Node {
         self.host.floor(self.group).map_err(Error::from)
     }
 
+    pub fn follows(&self, ticket: raft::Ticket) -> Result<bool> {
+        self.host.follows(ticket).map_err(Error::from)
+    }
+
+    pub fn install_rejoin(
+        &mut self,
+        plan: raft::Rejoin,
+        data: raft::Downloaded,
+        seed: Seed,
+    ) -> Result<(raft::Receipt, raft::Certificate)> {
+        let machine = self.fresh(seed)?;
+        self.pending = None;
+        self.host
+            .install_rejoin(plan, data, machine, &mut |_| {})
+            .map_err(Error::from)
+    }
+
+    pub fn recover_rejoin(
+        path: &Path,
+        plan: raft::Rejoin,
+        boot: Id,
+        seed: Seed,
+        expected: Digest,
+    ) -> Result<(Self, Option<raft::Certificate>)> {
+        if seed.group() != plan.group() {
+            return Err(Error::Inconsistent);
+        }
+        let machine = Self::machine(plan.identity(), seed, expected)?;
+        let (host, votes) = raft::Host::recover_rejoin(path, plan, boot, machine)?;
+        Ok((
+            Self::from_host(plan.identity(), plan.group(), expected, host),
+            votes,
+        ))
+    }
+
     pub fn snapshot_requests(&self) -> Result<Vec<raft::Request>> {
         self.host.snapshot_requests(self.group).map_err(Error::from)
     }

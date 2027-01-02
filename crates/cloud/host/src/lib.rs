@@ -1,6 +1,6 @@
 //! Run one or more installed databases on a dedicated storage thread.
 //! The Tokio runtime hosting network tasks must keep running independently.
-mod tests;
+mod rejoin;
 
 use ahadb_consensus::Proof;
 use ahadb_peer::{Binding, Error as LinkError, Network};
@@ -15,6 +15,9 @@ use tokio::{
 };
 
 pub const RECEIVE_BUDGET: usize = 32;
+/// At most 512 KiB of image payload per turn across all groups. The
+/// transport alternates peers and groups independently of the Raft lane.
+pub const TRANSFER_BUDGET: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -40,6 +43,9 @@ pub struct Activity {
 }
 
 trait Channels {
+    fn rolling(&mut self) -> Option<&mut Network> {
+        None
+    }
     fn ready(&self) -> Arc<Notify>;
     fn receive(&mut self) -> Option<(u64, Envelope)>;
     fn send(&mut self, envelope: &Envelope) -> ahadb_peer::Result<()>;
@@ -48,6 +54,9 @@ trait Channels {
 }
 
 impl Channels for Network {
+    fn rolling(&mut self) -> Option<&mut Network> {
+        Some(self)
+    }
     fn ready(&self) -> Arc<Notify> {
         self.notifier()
     }
@@ -67,6 +76,9 @@ impl Channels for Network {
 
 pub struct Host {
     groups: BTreeMap<Group, Replica>,
+    transfers: BTreeMap<Group, rejoin::Route>,
+    image_cursor: usize,
+    reserve_export: bool,
     period: Duration,
     stats: Activity,
 }
@@ -82,8 +94,16 @@ impl Host {
                 return Err(Error::Installation);
             }
         }
+        let transfers = groups
+            .iter()
+            .filter(|(_, r)| r.rejoining())
+            .map(|(&g, _)| (g, rejoin::Route::default()))
+            .collect();
         Ok(Self {
             groups,
+            transfers,
+            image_cursor: 0,
+            reserve_export: false,
             period: Duration::from_millis(tick_ms.get().into()),
             stats: Activity::default(),
         })
@@ -181,15 +201,19 @@ impl Host {
             self.stats.forward(wire, turn.packets)?;
             more = i + 1 == RECEIVE_BUDGET;
         }
-        for i in 0..RECEIVE_BUDGET {
-            let Some(proof) = wire.receive_proof() else {
-                break;
-            };
-            self.groups
-                .get_mut(&proof.statement().group)
-                .ok_or(Error::UnknownGroup)?
-                .accept_proof(proof)?;
-            more |= i + 1 == RECEIVE_BUDGET;
+        if self.transfers.is_empty() {
+            for i in 0..RECEIVE_BUDGET {
+                let Some(proof) = wire.receive_proof() else {
+                    break;
+                };
+                self.groups
+                    .get_mut(&proof.statement().group)
+                    .ok_or(Error::UnknownGroup)?
+                    .accept_proof(proof)?;
+                more |= i + 1 == RECEIVE_BUDGET;
+            }
+        } else {
+            more |= self.catch_up(wire.rolling().ok_or(Error::Installation)?, tick)?;
         }
         // At most one foreground turn per installed group on every sweep.
         for replica in self.groups.values_mut() {

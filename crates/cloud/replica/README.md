@@ -16,6 +16,10 @@
 
 `Plan::ReadEvent` 只接收正规分派器构造的行、向量和分页查询。每个查询独占一轮全新的 `Node::read_events` 屏障，沿用经确认的精确项目授权和数据头。任期变化会释放旧等待者。意外的读 ID、查询与回执混合或者无关联等待者的返回都不能披露数据。失败后重新核实所有权和头。该路径不写日志位置，不能把公开查询转换为本地派发。时限、错误和帧见[分派器](../dispatch/README.md)。
 
+## 已认证的落后票
+
+使用 `Replica::open_rotating` 和显式配置的 `Workspace::with_rejoin()` 由 [Host](../host/README.md) 调度追赶。当前安装的本机切点可由 `Replica::certified()` 观察，不能当作强读凭证或其他节点的直接证明。替换前后由 [Rotation](../rotation/README.md) 持久化进度。成功后清空旧请求轮次，先让 Raft 补齐后缀。重新当选时仍须通过正常的所有权切换和权限核对。
+
 ## 本地复现与限制
 
 在 `crates/cloud` 运行 `cargo +1.101.0 test --locked -p ahadb-replica --lib -- --test-threads=1`。单元测试驱动三个真实持久副本，在进程内显式投递或丢弃消息。验证同批原结果、任务取消、少数派无法强读、换主重用原身份以及旧目录拒绝。普通与附带内容的条件写都需要读屏障。[独立 HTTP/2 回环](../../../experiments/event-service/README.md)另验项目撤权和恢复。公开网络、外部目录持久化、多进程、滚动快照和断桶仍需分别验收。

@@ -1,6 +1,7 @@
 //! Drive one fixed-voter transaction replica on its storage thread.
 //! This crate has no credentials, timers, shared connection or async executor.
 mod flow;
+mod rejoin;
 
 use ahadb_consensus::Proof;
 use ahadb_consensus::{Error as RaftError, Status};
