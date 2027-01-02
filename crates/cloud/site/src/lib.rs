@@ -22,6 +22,10 @@ use std::{
 use tokio::{net::TcpListener, sync::oneshot};
 
 pub use ahadb_host::Activity;
+pub use ahadb_replica::{Boundary, Coordinator};
+
+/// Only the trusted, process-local migration supervisor may receive these handles.
+pub type Controls = BTreeMap<ahadb_transaction::Group, Coordinator>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -126,6 +130,24 @@ impl Definition {
     }
 }
 
+// Empty logs cannot prove which protocol initialized them. Reserve the
+// group directory exclusively, even before the first proposal. A legacy
+// reader rejects a nested directory and a controlled opener requires it.
+fn controlled_path(group: &Path, open: Open) -> Result<PathBuf> {
+    if !group.is_absolute() || group.file_name().is_none() {
+        return Err(Error::Configuration);
+    }
+    if matches!(open, Open::Create) {
+        std::fs::create_dir(group)
+            .and_then(|()| std::fs::File::open(group.parent().unwrap()))
+            .and_then(|parent| parent.sync_all())
+            .map_err(|_| Error::Configuration)?;
+    } else if !group.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(Error::Configuration);
+    }
+    Ok(group.join("controlled-1"))
+}
+
 pub struct Database {
     pub definition: Definition,
     pub expected: Digest,
@@ -178,7 +200,7 @@ pub struct Site {
     router: Arc<Router<Verify>>,
 }
 
-enum Rotation<'a> {
+pub enum Rotation<'a> {
     Local(&'a Path, [Identity; 3]),
     Attested(&'a Path, Attestor),
 }
@@ -198,7 +220,7 @@ impl Site {
     /// replica. Creation can still fail after a prior directory is durable.
     /// Do not turn such a failure into an automatic re-create.
     pub fn open(settings: Settings, databases: Vec<Database>, verify: Verify) -> Result<Self> {
-        Self::install(settings, databases, verify, None)
+        Self::install(settings, databases, verify, None, None)
     }
 
     /// Each database requires a separate monotonic witness. The installer
@@ -216,6 +238,7 @@ impl Site {
             databases,
             verify,
             Some(Rotation::Local(progress, members)),
+            None,
         )
     }
 
@@ -234,7 +257,21 @@ impl Site {
             databases,
             verify,
             Some(Rotation::Attested(progress, signer)),
+            None,
         )
+    }
+
+    /// The operator has explicitly selected the irreversible freeze protocol
+    /// at initial installation. It may never share a voter with the old seed.
+    pub fn open_controlled(
+        settings: Settings,
+        databases: Vec<Database>,
+        verify: Verify,
+        rotation: Option<Rotation<'_>>,
+    ) -> Result<(Self, Controls)> {
+        let mut controls = Controls::new();
+        let site = Self::install(settings, databases, verify, rotation, Some(&mut controls))?;
+        Ok((site, controls))
     }
 
     fn install(
@@ -242,6 +279,7 @@ impl Site {
         databases: Vec<Database>,
         verify: Verify,
         rotation: Option<Rotation<'_>>,
+        mut controls: Option<&mut Controls>,
     ) -> Result<Self> {
         if !(1..=ahadb_consensus::GROUP_LIMIT).contains(&databases.len()) {
             return Err(Error::Configuration);
@@ -266,6 +304,11 @@ impl Site {
             {
                 return Err(Error::Configuration);
             }
+            let seed = if controls.is_some() {
+                seed.with_policy(Sha256::digest(b"ahadb/controlled/1\0").into())
+            } else {
+                seed
+            };
             if db.definition.content {
                 content.push(seed.group());
             }
@@ -279,7 +322,7 @@ impl Site {
             mounts.push(db.definition.mount());
             bindings.push(Binding {
                 group: seed.group(),
-                seed: db.expected,
+                seed: seed.digest(),
             });
             seeds.push(seed);
         }
@@ -300,7 +343,10 @@ impl Site {
             _ => return Err(Error::Configuration),
         }
         let mut replicas = Vec::new();
-        for (db, seed) in databases.into_iter().zip(seeds) {
+        for (mut db, seed) in databases.into_iter().zip(seeds) {
+            if controls.is_some() {
+                db.path = controlled_path(&db.path, db.open)?;
+            }
             let tasks = NonZeroU16::new(seed.baseline().tasks).expect("checked baseline");
             let inbox = router
                 .register(
@@ -314,8 +360,8 @@ impl Site {
             let install = Installation {
                 identity,
                 boot,
+                expected: seed.digest(),
                 seed,
-                expected: db.expected,
                 open: db.open,
                 ownership: db.definition.ownership,
                 width: db.width,
@@ -330,6 +376,9 @@ impl Site {
                 )
                 .map_err(|_| Error::Configuration)?,
             };
+            if let Some(directory) = &mut controls {
+                directory.insert(replica.group(), replica.coordinator());
+            }
             replicas.push(replica);
         }
         Ok(Self {

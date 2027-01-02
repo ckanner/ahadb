@@ -17,7 +17,7 @@ rustix = { version = "=1.1.7", features = ["fs", "process"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["std","aws_lc_rs","prefer-post-quantum"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
-tokio = { version = "=1.55.1", features = ["rt-multi-thread","net","sync","signal","time","macros"] }
+tokio = { version = "=1.55.1", features = ["rt-multi-thread","net","sync","signal","time","macros","io-util"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

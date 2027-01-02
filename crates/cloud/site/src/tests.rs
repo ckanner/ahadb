@@ -692,3 +692,57 @@ async fn attested_installation_requires_the_bound_node_roster_and_transport() {
         .await
         .unwrap();
 }
+
+#[test]
+fn controlled_group_ports_belong_only_to_the_running_incarnation() {
+    let tmp = tempdir().unwrap();
+    let def = definition();
+    let make = |boot, open| {
+        let mut cfg = settings(1);
+        cfg.boot = id(boot);
+        let mut db = database(&def, tmp.path(), 1);
+        db.open = open;
+        Site::open_controlled(cfg, vec![db], Box::new(|_| None), None)
+    };
+    assert!(make(701, Open::Fenced).is_err());
+    for (boot, open) in [(702, Open::Create), (703, Open::Fenced)] {
+        let (site, ports) = make(boot, open).unwrap();
+        assert_eq!(ports.len(), 1);
+        let group = ahadb_transaction::Group {
+            group: id(7),
+            group_incarnation: id(8),
+        };
+        let port = ports.get(&group).unwrap();
+        let mut observing = port.submit(def.authority.scope, None).unwrap();
+        drop(site);
+        assert_eq!(
+            observing.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+        assert!(port.submit(def.authority.scope, Some(id(90))).is_none());
+    }
+    let mut db = database(&def, tmp.path(), 1);
+    db.open = Open::Fenced;
+    assert!(create(1, vec![db]).is_err());
+}
+
+#[test]
+fn controlled_volumes_reserve_an_exclusive_group_directory_in_both_directions() {
+    let tmp = tempdir().unwrap();
+    let def = definition();
+    let db = || database(&def, tmp.path(), 1);
+    assert!(controlled_path(Path::new("relative"), Open::Create).is_err());
+    assert!(controlled_path(Path::new("/"), Open::Create).is_err());
+    let alias = tmp.path().join("alias");
+    std::os::unix::fs::symlink(tmp.path(), &alias).unwrap();
+    assert!(controlled_path(&alias, Open::Fenced).is_err());
+    drop(create(1, vec![db()]).unwrap());
+    for open in [Open::Create, Open::Fenced] {
+        let mut plain = db();
+        plain.open = open;
+        assert!(Site::open_controlled(settings(1), vec![plain], Box::new(|_| None), None).is_err());
+    }
+    let mut legacy = db();
+    legacy.open = Open::Fenced;
+    drop(create(1, vec![legacy]).unwrap());
+}

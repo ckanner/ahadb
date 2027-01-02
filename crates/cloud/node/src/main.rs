@@ -1,6 +1,7 @@
 //! Standalone fixed-roster node. Configuration comes from a trusted, private
 //! mount. Process output deliberately contains neither keys nor input bytes.
 mod boot;
+mod control;
 mod tests;
 
 use ahadb_provision::{MAX_SPEC, pin, prepare};
@@ -48,12 +49,20 @@ fn status(done: Result<()>) -> ExitCode {
 }
 
 async fn entry(args: &[OsString]) -> Result<()> {
-    let [action, first, second] = args else {
-        return Err(Error::Usage);
-    };
-    match action.to_str() {
-        Some("prepare") => issue(Path::new(first), Path::new(second)),
-        Some("serve") => serve(Path::new(first), Path::new(second), signals()).await,
+    match args {
+        [cmd, input, output] if cmd == "prepare" => issue(Path::new(input), Path::new(output)),
+        [cmd, root, data] if cmd == "serve" => {
+            serve(Path::new(root), Path::new(data), None, signals()).await
+        }
+        [cmd, root, data, path] if cmd == "serve-controlled" => {
+            serve(
+                Path::new(root),
+                Path::new(data),
+                Some(Path::new(path)),
+                signals(),
+            )
+            .await
+        }
         _ => Err(Error::Usage),
     }
 }
@@ -109,11 +118,15 @@ fn listen(terminate: SignalKind, interrupt: SignalKind) -> Result<oneshot::Recei
     Ok(done)
 }
 
-async fn serve(root: &Path, data: &Path, shutdown: Result<oneshot::Receiver<()>>) -> Result<()> {
+async fn serve(
+    root: &Path,
+    data: &Path,
+    socket: Option<&Path>,
+    shutdown: Result<oneshot::Receiver<()>>,
+) -> Result<()> {
     let stop = shutdown?;
-    let (site, connections) = boot::open(root, data).await?;
-    let activity = site
-        .run(connections, stop)
+    let (site, connections, endpoint) = boot::open(root, data, socket).await?;
+    let activity = control::drive(site.run(connections, stop), endpoint)
         .await
         .map_err(|_| Error::Runtime)?;
     println!(
