@@ -13,7 +13,7 @@ use ahadb_transaction::{
 use aws_lc_rs::hmac;
 pub use queue::{Inbox, Item};
 use read::Read;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU8, NonZeroU16};
 use std::sync::Arc;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -121,6 +121,7 @@ pub struct Router<V> {
     verify: V,
     cursor: Option<Arc<hmac::Key>>,
     projects: Arc<ProjectPolicy>,
+    content: BTreeSet<Group>,
     catalog: Arc<Catalog>,
     ports: BTreeMap<Group, Port>,
 }
@@ -131,6 +132,7 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Router<V> {
             verify,
             cursor: None,
             projects: Arc::new(|_, _, _, _| false),
+            content: BTreeSet::new(),
             catalog,
             ports: BTreeMap::new(),
         }
@@ -144,6 +146,14 @@ impl<V: Fn(&str) -> Option<Credential> + Send + Sync + 'static> Router<V> {
         allow: impl Fn(Authority, Id, Id, Access) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.projects = Arc::new(allow);
+        self
+    }
+
+    /// Replace the allowlist of groups installed under the content-capable
+    /// policy digest. Unknown and older incarnations stay disabled. This
+    /// does not grant access to any project.
+    pub fn with_content(mut self, groups: impl IntoIterator<Item = Group>) -> Self {
+        self.content = groups.into_iter().collect();
         self
     }
 
@@ -277,7 +287,7 @@ impl<V> Router<V> {
             Access::Lookup | Access::Cancel => &port.control,
         };
         let (reply, receive) = oneshot::channel();
-        let item = Item {
+        let mut item = Item {
             route,
             work,
             payload,
@@ -298,8 +308,16 @@ impl<V> Router<V> {
                 Outcome::NotAdmitted
             });
         }
-        if let Some(Payload::Read(query)) = &item.payload {
-            query.verify(route, item.work.request())?;
+        let content = self.content.contains(&group);
+        match &mut item.payload {
+            Some(Payload::Event(event)) if event.is_content() && !content => {
+                return Err(Outcome::NotAdmitted);
+            }
+            Some(Payload::Read(query)) => {
+                query.verify(route, item.work.request())?;
+                query.content = content;
+            }
+            _ => {}
         }
         sender.try_send(item).map_err(|_| Outcome::NotAdmitted)?;
         port.ready.notify_one();

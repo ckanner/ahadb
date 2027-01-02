@@ -310,8 +310,12 @@ impl Projection {
                     return Err(Error::Conflict);
                 }
             }
+            Change::Content { .. } => {}
             Change::Delete { .. } => {
-                if !matches!(old.map(|event| &event.change), Some(Change::Put { .. })) {
+                if !matches!(
+                    old.map(|event| &event.change),
+                    Some(Change::Put { .. } | Change::Content { .. })
+                ) {
                     return Err(Error::Conflict);
                 }
             }
@@ -350,7 +354,10 @@ impl Projection {
             .latest
             .get(&task)
             .map(|&i| &self.events[i])
-            .filter(|item| item.visible(access) && matches!(item.change, Change::Put { .. })))
+            .filter(|item| {
+                item.visible(access)
+                    && matches!(item.change, Change::Put { .. } | Change::Content { .. })
+            }))
     }
 
     /// Exact cosine scan, with all authorization and metadata filters before

@@ -17,6 +17,7 @@ const UNKNOWN: Outcome = Outcome::Unknown;
 type Token = [u8; CURSOR_BYTES + TAG_BYTES];
 
 pub(super) struct Read {
+    pub(super) content: bool,
     project: Id,
     kind: Kind,
 }
@@ -90,7 +91,11 @@ impl Read {
             },
             _ => return Err(INVALID),
         };
-        Ok(Self { project, kind })
+        Ok(Self {
+            project,
+            kind,
+            content: false,
+        })
     }
 
     pub(super) fn project(&self) -> Id {
@@ -198,7 +203,7 @@ impl Read {
             (Kind::Row(task), EventAnswer::Row(row)) => {
                 data.push(ROW);
                 if let Some(r) = row {
-                    if r.task != *task || !matches!(r.change, Change::Put { .. }) {
+                    if r.task != *task || matches!(r.change, Change::Delete { .. }) {
                         return Err(UNKNOWN);
                     }
                     self.record(&mut data, &r, request.key.subject, head.cut)?;
@@ -272,7 +277,8 @@ impl Read {
         subject: Id,
         upper: u64,
     ) -> Result<(), Outcome> {
-        if r.request.key.subject != subject
+        if (matches!(r.change, Change::Content { .. }) && !self.content)
+            || r.request.key.subject != subject
             || r.change.project() != self.project
             || !(1..=upper).contains(&r.position.cut)
         {

@@ -1065,6 +1065,21 @@ fn event_request_and_wire_are_canonical_bounded_and_version_separated() {
     let old = write(1, 1, 0);
     let cmd = attached(1, 1, 0);
     assert_eq!(cmd.claim(), old.claim);
+    assert!(!cmd.is_content());
+    let note = EventWrite::new(
+        old.request.key,
+        old.claim,
+        Change::Content {
+            project: cmd.project(),
+            content: vec![0, 255].into(),
+            payload: vec![1].into(),
+        },
+    )
+    .unwrap();
+    assert!(note.is_content());
+    let restored = EventWrite::parse(old.request.key, note.bytes()).unwrap();
+    assert!(note == restored && restored.is_content());
+    assert_ne!(note.request().fingerprint, cmd.request().fingerprint);
     assert_eq!(cmd.request().key, old.request.key);
     assert_ne!(cmd.request().fingerprint, old.request.fingerprint);
     assert_eq!(
