@@ -109,4 +109,8 @@ jobs:
           grep -Fx 'RESTART voters=3 originals=11 late_cancelled=1 resolved=1 fresh_write=1 graceful=3' "$report"
           python -B clients/interop/rolling.py "$RUNNER_TEMP/cluster/debug/ahadb-node" | tee "$report.rolling"
           grep -Fx 'ROLLING voters=2 floor=225 originals=256 last_version=257 resumed=2' "$report.rolling"
+          python -B clients/interop/events.py "$RUNNER_TEMP/cluster/debug/ahadb-node" | tee "$report.events"
+          test "$(wc -l < "$report.events")" -eq 2
+          grep -Fx 'EVENTS voters=3 non_seed_owner=1 sdk_writes=4 dimensions=512,1536 tenants=2' "$report.events"
+          grep -Fx 'HANDOFF killed=3 reopened=2 receipts=4 missed=1 cancelled=1 frozen=4 deleted=1 fresh=1' "$report.events"
           git diff --exit-code -- .

@@ -106,6 +106,8 @@ class ScopeTests(unittest.TestCase):
         self.assertIn(b"clients/node/src/events.js", files)
         self.assertIn(b"clients/python/src/_ahadb_events.py", files)
         self.assertIn(b"clients/python/tests/test_events.py", files)
+        self.assertIn(b"clients/interop/events.py", files)
+        self.assertIn(b"clients/interop/events.mjs", files)
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/clients.yml").read_text()
         self.assertNotIn("needs.select", workflow)
         self.assertIn("  pull_request:\n", workflow)
@@ -115,6 +117,9 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("python -B clients/interop/run.py", workflow)
         self.assertIn("python -B clients/interop/cluster.py", workflow)
         self.assertIn("python -B clients/interop/rolling.py", workflow)
+        self.assertIn("python -B clients/interop/events.py", workflow)
+        self.assertEqual(workflow.count("grep -Fx 'EVENTS voters=3 non_seed_owner=1 sdk_writes=4 dimensions=512,1536 tenants=2'"), 1)
+        self.assertEqual(workflow.count("grep -Fx 'HANDOFF killed=3 reopened=2 receipts=4 missed=1 cancelled=1 frozen=4 deleted=1 fresh=1'"), 1)
         self.assertIn("build --frozen --manifest-path crates/cloud/Cargo.toml --bin ahadb-node", workflow)
         self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))
@@ -132,6 +137,7 @@ class ScopeTests(unittest.TestCase):
                        b"experiments/unknown/tests/example.rs",b"experiments/gateway-network/build.rs",
                        b"clients/node/build.rs",b"clients/python/src/extra.py", b"clients/node/src/client.js.bak",
                        b"clients/interop/../worker.py", b"clients/interop/cluster_fixture.mjs", b"sdk/node/test/check-coverage.mjs",
+                       b"clients/interop/events.py.js", b"clients/interop/events.js",
                        b".github/workflows/clients.yml",
                        b".github/workflows/change-scope.yml",b"dev/environment/validate.sh", b"dev/environment/README.md.py",
                        b".github/workflows/cloud-native.yml", b"crates/cloud2/x/src/y.rs",

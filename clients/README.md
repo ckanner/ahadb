@@ -56,11 +56,13 @@ node clients/node/test/coverage.js
 
 ## 实际节点与跨进程故障验收
 
-在仓库根执行下面两条命令。使用 Rust 1.101.0、Python 3.15.3、Node 26.15.1 和 OpenSSL 3，Linux 或 macOS，需要可用的本地回环端口。验收脚本会生成临时证书、凭据、请求档案和三份独立数据卷，只操作本次启动的子进程。
+在仓库根执行以下命令。使用 Rust 1.101.0、Python 3.15.3、Node 26.15.1 和 OpenSSL 3，Linux 或 macOS，需要可用的本地回环端口。验收脚本会生成临时证书、凭据、请求档案和三份独立数据卷，只操作本次启动的子进程。
 
 ```sh
 cargo +1.101.0 build --locked --manifest-path crates/cloud/Cargo.toml --bin ahadb-node
 python3 -B clients/interop/cluster.py crates/cloud/target/debug/ahadb-node
+python3 -B clients/interop/rolling.py crates/cloud/target/debug/ahadb-node
+python3 -B clients/interop/events.py crates/cloud/target/debug/ahadb-node
 ```
 
 [验收驱动](interop/cluster.py)在同一台机器上发起真实的 HTTPS/1.1 和 HTTP/2 请求。TLS 中继只处理指定的一笔断连用例，向实际服务转发完整请求，收到成功原文后丢掉全部回包。其余请求直连三个[投票进程](../crates/cloud/node/README.md)。驱动预先掌握本地安装清单，通过只读探测寻找可处理请求的节点。生产客户端还需要可信路由发现，不能拿 `UNKNOWN` 当作可写凭证。
@@ -75,4 +77,12 @@ python3 -B clients/interop/cluster.py crates/cloud/target/debug/ahadb-node
 
 测试固定 150 ms 逻辑时钟，10 次 tick 的最小选举间隔为 1.5 秒。一次完整响应仍限 5 秒。三份卷同机共享物理设备，延迟及选举时间不代表跨区性能。该用例与 [Turso 事务重叠](../experiments/owner-restart/tests/restart.rs)和对象归档分别验收。禁止用此处固定端点和静态授权推断生产路由、动态撤权、卷回滚保护或 15 分钟断桶已经就绪。
 
-[独立进度验收](interop/rolling.py)运行同一节点程序的 `install` 与 `resume` 模式。只启动三票中的两票，把同一条记录以版本条件连续更新 256 次，核对两份独立进度已到达基线 225，终止全部服务后分别启动新进程。由 Node 分批核对 Python 先前取得的 256 份原始结果，再让 Python 将该行更新至版本 257。运行命令为 `python3 -B clients/interop/rolling.py crates/cloud/target/debug/ahadb-node`。
+[独立进度验收](interop/rolling.py)运行同一节点程序的 `install` 与 `resume` 模式。只启动三票中的两票，把同一条记录以版本条件连续更新 256 次，核对两份独立进度已到达基线 225，终止全部服务后分别启动新进程。由 Node 分批核对 Python 先前取得的 256 份原始结果，再让 Python 将该行更新至版本 257。
+
+## 项目事务在两个 SDK 之间恢复
+
+[Python 驱动](interop/events.py)先只启动 1 和 3，确保负责人必须离开安装时的 2。获准的 200 可以查空行，未获准的 201 被拒绝。再加入 2，与独立 [Node 客户端](interop/events.mjs)同时提交四个任务。两端先同步保存原文，交叉核对每个字节、切点、成员位置、回执及 512 / 1,536 维两种模型的正负余弦顺序。
+
+期间混入未命中更新、身份冲突、取消、跨租户游标和无权写。取出首页后删除一行，强杀全部三票，只重开原主以外的两台。Node 查证 Python 写入的原文和保存的游标，Python 接续 Node 的下一页。旧快照必须恰好四条，下一快照只见删除。重复提交沿用原件且不增加事件，普通 v1 仍不能覆盖墓碑。新主最后完成一次获准更新。
+
+这项验收证明客户端请求并发、实际网络互通及故障恢复。同机测试不能测得跨区性能，单次同时派发也不能证明内核并行执行时间重叠。内核并行另有独立验收。
