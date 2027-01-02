@@ -287,6 +287,22 @@ pub struct Lookup {
     pub request: Request,
 }
 
+/// Target of a verified write. An untyped lookup or a cancellation has no
+/// target. Carry no event bytes through the post-proposal barrier.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteTarget {
+    pub task: u16,
+    pub project: Option<Id>,
+}
+
+/// The authenticated dispatcher freezes the target together with the exact
+/// lookup. This hint can only narrow an otherwise unknown response.
+#[derive(Clone, Copy, Debug)]
+pub struct ReceiptCheck {
+    pub lookup: Lookup,
+    pub attempted: Option<WriteTarget>,
+}
+
 #[derive(Debug)]
 pub struct Decision {
     pub lookup: Lookup,

@@ -124,7 +124,7 @@ impl Flow {
                     .collect(),
             )
         } else {
-            Plan::Receipts(vec![first.receipt()])
+            Plan::Receipts(vec![receipt_check(first)])
         };
         round.items = items;
         Step::Continue(plan)
@@ -161,9 +161,28 @@ impl Flow {
     }
 }
 
+fn receipt_check(item: &Item) -> ReceiptCheck {
+    let attempted = item
+        .write()
+        .map(|write| WriteTarget {
+            task: write.claim.task,
+            project: None,
+        })
+        .or_else(|| {
+            item.event_write().map(|write| WriteTarget {
+                task: write.claim().task,
+                project: Some(write.project()),
+            })
+        });
+    ReceiptCheck {
+        lookup: item.receipt(),
+        attempted,
+    }
+}
+
 impl Round {
     fn lookups(&self) -> Plan {
-        Plan::Receipts(self.items.iter().map(Item::receipt).collect())
+        Plan::Receipts(self.items.iter().map(receipt_check).collect())
     }
 
     fn correlate(&mut self, id: ReadId) -> Result<()> {

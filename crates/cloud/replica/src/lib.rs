@@ -9,8 +9,8 @@ pub use ahadb_rotation::Workspace;
 use ahadb_rotation::{self as rotation, Rotation};
 use ahadb_transaction::{
     Answer, Authority, Control, Digest, Envelope, Error, EventAnswer, EventError, EventQuery,
-    EventWrite, Group, Head, Id, Identity, Lookup, Node, Open, Output, Query, ReadId, Receipts,
-    Result, Seed, Write,
+    EventWrite, Group, Head, Id, Identity, Lookup, Node, Open, Output, Query, ReadId, ReceiptCheck,
+    Receipts, Result, Seed, Write, WriteTarget,
 };
 use flow::Flow;
 use std::num::NonZeroU8;
@@ -74,7 +74,7 @@ enum Plan {
     Events(Head, Vec<EventWrite>),
     ReadEvent(Box<EventQuery>),
     Cancel(Authority, Lookup),
-    Receipts(Vec<Lookup>),
+    Receipts(Vec<ReceiptCheck>),
 }
 
 impl Plan {
@@ -89,7 +89,7 @@ impl Plan {
             Self::Events(head, batch) => node.write_events(head, &batch),
             Self::ReadEvent(query) => node.read_events(*query),
             Self::Cancel(route, lookup) => node.cancel(route, lookup.subject, lookup.request),
-            Self::Receipts(keys) => node.read_receipts(&keys),
+            Self::Receipts(keys) => node.read_attempts(&keys),
         }
     }
 }
