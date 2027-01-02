@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
+import errno
 import hashlib
 import http.client
 import http.server
@@ -102,6 +104,61 @@ def free_port(used):
             return port
 
 
+def automatic_range():
+    # The CI platform is Linux. Read its network namespace, never change it.
+    if sys.platform == "darwin":
+        raw = subprocess.check_output(["/usr/sbin/sysctl", "-n", "net.inet.ip.portrange.first",
+                                       "net.inet.ip.portrange.last"], text=True)
+    else:
+        raw = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text(encoding="ascii")
+    first, last = map(int, raw.split())
+    if not 1 <= first <= last <= 65535:
+        raise ValueError("invalid automatic TCP port range")
+    return first, last
+
+
+def backend_ports():
+    # The filer resolves its master and S3 resolves its filer before binding.
+    # Keep late listeners out of the pool used for outbound connections.
+    first, last = automatic_range()
+    pool = [p for p in range(1024, 65536) if not first <= p <= last]
+    roles = ("master", "volume", "filer", "s3")
+    if len(pool) < 2 * len(roles):
+        raise RuntimeError("no separate backend listener range")
+    chosen = []
+    with contextlib.ExitStack() as reservations:
+        for port in secrets.SystemRandom().sample(pool, min(128, len(pool))):
+            sock = socket.socket()
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError as exc:
+                sock.close()
+                if exc.errno not in (errno.EADDRINUSE, errno.EACCES):
+                    raise
+                continue
+            reservations.callback(sock.close)
+            chosen.append(port)
+            if len(chosen) == 2 * len(roles):
+                return {name: (chosen[2 * i], chosen[2 * i + 1]) for i, name in enumerate(roles)}
+    raise RuntimeError("backend listener allocation exhausted")
+
+
+def exit_kind(log, offset):
+    # Only return a fixed label. Logs contain private fixture data and a restart
+    # appends to the previous file. Never attribute an old failure to this boot.
+    try:
+        with log.open("rb") as f:
+            f.seek(max(offset, f.seek(0, os.SEEK_END) - 65536))
+            tail = f.read(65536).lower()
+    except OSError:
+        return "unavailable"
+    if b"address already in use" in tail:
+        return "address_in_use"
+    if b"no space left on device" in tail:
+        return "no_space"
+    return "unclassified"
+
+
 class Backend:
     def __init__(self, binary, directory, volume_size_mib=64, max_volumes=2):
         version = subprocess.check_output([str(binary), "version"], text=True).strip()
@@ -117,8 +174,7 @@ class Backend:
             "actions": ["Admin", "Read", "Write", "List", "Tagging"],
         }]}))
         self.identity.chmod(0o600)
-        used = set()
-        ports = {name: (free_port(used), free_port(used)) for name in ("master", "volume", "filer", "s3")}
+        ports = backend_ports()
         self.port = ports["s3"][0]
         self.endpoint = f"http://127.0.0.1:{self.port}"
         master = "127.0.0.1:%d.%d" % ports["master"]
@@ -152,18 +208,34 @@ class Backend:
 
     def start(self):
         assert not self.processes
+        bound = time.monotonic() + 40
+        started = []
+
+        def live():
+            for role, process, log, offset in started:
+                code = process.poll()
+                if code is not None:
+                    kind = exit_kind(log, offset)
+                    raise AssertionError(f"backend exited before readiness role={role} exit={code} cause={kind}")
+
         for name, arguments in self.commands:
-            with (self.directory / f"{name}.private.log").open("ab") as log:
+            log_path = self.directory / f"{name}.private.log"
+            with log_path.open("ab") as log:
+                offset = log.tell()
                 process = subprocess.Popen([str(self.binary), *arguments], stdout=log, stderr=log, cwd=self.directory)
                 self.processes.append(process)
                 self.process_metadata[process.pid] = process_identity(process)
-        bound = time.monotonic() + 40
+                started.append((name, process, log_path, offset))
         while time.monotonic() < bound:
-            assert all(process.poll() is None for process in self.processes), "backend exited before readiness"
+            live()
             if self.signed("HEAD", "/scap-test") or self.signed("PUT", "/scap-test"):
                 if self.signed("PUT", "/scap-test/fixture-ready", "ready"):
-                    return
+                    live()
+                    if time.monotonic() < bound:
+                        return
+                    break
             time.sleep(0.15)
+        live()
         raise AssertionError("signed backend readiness deadline")
 
     def stop(self, verify=False):
