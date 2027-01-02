@@ -28,6 +28,8 @@ CLOUD = re.compile(
 )
 INDEPENDENT = re.compile(
     rb"experiments/(?:mesh-acceptance|mesh-pg-reference)/(?:[a-z0-9.-]+\.mjs|package(?:-lock)?\.json|schema\.sql|README\.md)"
+    rb"|experiments/mesh-migration/(?:crash|fixture|frames|migration\.test|oracle|schedule|sink)\.mjs"
+    rb"|experiments/mesh-migration/(?:\.npmrc|package(?:-lock)?\.json|README\.md)"
     rb"|experiments/(?:raft-durability|rocks-durability|turso-boundary|slate-readiness)"
     rb"/(?:Cargo\.(?:toml|lock)|README\.md|tests/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs)"
 )
