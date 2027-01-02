@@ -4,27 +4,25 @@ use super::*;
 use std::{collections::VecDeque, sync::Mutex};
 use tokio::sync::oneshot;
 
-#[derive(Default)]
-struct Inbox {
+struct Inbox<T> {
     bytes: usize,
-    items: VecDeque<(usize, Envelope)>,
+    items: VecDeque<(usize, T)>,
 }
 
-struct Active {
+struct Active<T> {
     generation: u64,
     sender: streams::Sender,
-    groups: Vec<Inbox>,
+    groups: Vec<Inbox<T>>,
     cursor: usize,
     _cancel: oneshot::Sender<()>,
 }
 
-#[derive(Default)]
-struct State {
-    active: Option<Active>,
+struct State<T> {
+    active: Option<Active<T>>,
     dropped: u64,
 }
 
-impl State {
+impl<T> State<T> {
     fn retire(&mut self) {
         if let Some(old) = self.active.take() {
             for group in old.groups {
@@ -34,15 +32,23 @@ impl State {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Channel(Mutex<State>);
+pub(super) struct Channel<T = Envelope>(Mutex<State<T>>);
 
-pub(super) struct Lease<'a> {
-    channel: &'a Channel,
+impl<T> Default for Channel<T> {
+    fn default() -> Self {
+        Self(Mutex::new(State {
+            active: None,
+            dropped: 0,
+        }))
+    }
+}
+
+pub(super) struct Lease<'a, T = Envelope> {
+    channel: &'a Channel<T>,
     generation: u64,
 }
 
-impl Drop for Lease<'_> {
+impl<T> Drop for Lease<'_, T> {
     fn drop(&mut self) {
         let mut state = self.channel.0.lock().unwrap();
         if state
@@ -55,13 +61,13 @@ impl Drop for Lease<'_> {
     }
 }
 
-impl Channel {
+impl<T> Channel<T> {
     pub fn install(
         &self,
         generation: u64,
         sender: streams::Sender,
         groups: usize,
-    ) -> (Lease<'_>, oneshot::Receiver<()>) {
+    ) -> (Lease<'_, T>, oneshot::Receiver<()>) {
         // The underlying Peer excludes competing owners of the same lane.
         let (cancel, wait) = oneshot::channel();
         let mut state = self.0.lock().unwrap();
@@ -69,7 +75,12 @@ impl Channel {
         state.active = Some(Active {
             generation,
             sender,
-            groups: (0..groups).map(|_| Inbox::default()).collect(),
+            groups: (0..groups)
+                .map(|_| Inbox {
+                    bytes: 0,
+                    items: VecDeque::new(),
+                })
+                .collect(),
             cursor: 0,
             _cancel: cancel,
         });
@@ -105,7 +116,7 @@ impl Channel {
         Ok(())
     }
 
-    pub fn pop(&self) -> Option<Envelope> {
+    pub fn pop(&self) -> Option<T> {
         let mut state = self.0.lock().unwrap();
         let active = state.active.as_mut()?;
         for _ in 0..active.groups.len() {
@@ -121,7 +132,7 @@ impl Channel {
     }
 }
 
-impl Lease<'_> {
+impl<T> Lease<'_, T> {
     /// Decoding runs before taking this lock. Reset may race with decode,
     /// so compare the lease a second time before making anything visible.
     pub fn push(
@@ -129,7 +140,7 @@ impl Lease<'_> {
         lane: Lane,
         position: usize,
         size: usize,
-        envelope: Envelope,
+        envelope: T,
         notify: &Notify,
     ) -> Result<()> {
         let mut state = self.channel.0.lock().unwrap();

@@ -2,6 +2,7 @@
 //! lock held. Listener admission counts both handshakes and live sessions.
 use super::*;
 use futures_util::{Stream, StreamExt, future::select};
+use startup::Destination;
 use std::{io, pin::pin, time::Duration};
 use tokio::{
     net::TcpStream,
@@ -25,7 +26,11 @@ pub(super) fn retry_after(previous: Duration, admitted: bool) -> Duration {
 pub(super) fn spawn(tasks: &mut JoinSet<()>, route: &Arc<Route>, endpoint: Endpoint) {
     match endpoint {
         Endpoint::Dial(addr) => {
-            for lane in [Lane::Control, Lane::Replication] {
+            let mut lanes = vec![Lane::Control, Lane::Replication];
+            if route.roster.is_some() {
+                lanes.push(Lane::CatchUp);
+            }
+            for lane in lanes {
                 let route = route.clone();
                 tasks.spawn(async move {
                     route
@@ -96,7 +101,7 @@ impl Route {
         self: Arc<Self>,
         incoming: impl Stream<Item = io::Result<S>>,
     ) {
-        let limit = streams::MAX_HANDSHAKES + self.lanes.len();
+        let limit = streams::MAX_HANDSHAKES + self.lanes.len() + usize::from(self.roster.is_some());
         let route = &self;
         incoming
             .for_each_concurrent(limit, |tcp| async move {
@@ -112,16 +117,18 @@ impl Route {
 
     /// Only an admitted session can reset a dialer's retry delay.
     pub(super) async fn serve(&self, opened: Option<streams::Session>) -> bool {
-        let Some(session) = opened else { return false };
-        let generation = session.generation();
-        if generation >> 32 != u64::from(self.epoch) || generation as u32 == 0 {
-            return false;
-        }
-        let Ok(channel) = self.channel(session.lane()) else {
+        let Some(mut session) = opened else {
             return false;
         };
+        let Ok(Ok(launch)) = timeout(CONNECT, self.negotiate(&mut session)).await else {
+            return false;
+        };
+        let generation = session.generation();
+        let lane = session.lane();
         let streams::Session { sender, receiver } = session;
-        let (lease, stop) = channel.install(generation, sender, self.bindings.len());
+        let Ok((lease, stop)) = self.admit(launch, lane, generation, sender) else {
+            return false;
+        };
         // An EOF, bad packet, timeout, explicit reset or task cancellation
         // retires both halves. No undelivered packet crosses this boundary.
         let _ = select(stop, pin!(self.receive(lease, receiver))).await;
@@ -130,13 +137,31 @@ impl Route {
 
     pub(super) async fn receive(
         &self,
-        lease: channel::Lease<'_>,
+        lease: Destination<'_>,
         mut receiver: streams::Receiver,
     ) -> Result<()> {
         while let Ok(Ok(frame)) = timeout(IDLE, receiver.recv()).await {
             let payload = frame.payload();
-            let (slot, envelope) = self.decode(frame.group, frame.lane, payload)?;
-            lease.push(frame.lane, slot, payload.len(), envelope, &self.wake)?;
+            match &lease {
+                Destination::Packet(q) => {
+                    let (slot, envelope) = self.decode(frame.group, frame.lane, payload)?;
+                    q.push(frame.lane, slot, payload.len(), envelope, &self.wake)?;
+                }
+                Destination::CatchUp(q, session) => {
+                    let slot = self.slot(frame.group)?;
+                    let event = codec::decode(*session, self.bindings[slot], payload)?;
+                    q.push(
+                        frame.lane,
+                        slot,
+                        payload.len(),
+                        Arrival {
+                            session: *session,
+                            event,
+                        },
+                        &self.wake,
+                    )?;
+                }
+            }
         }
         Ok(())
     }

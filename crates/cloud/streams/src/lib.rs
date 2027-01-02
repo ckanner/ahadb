@@ -132,8 +132,17 @@ pub struct Peer(Arc<Pair>);
 impl Peer {
     /// Bind credentials to a fixed pair and a sorted, exact group roster.
     pub fn new(link: Link, groups: &[Group], credentials: Credentials) -> Result<Self> {
-        let route = wire::Route::new(link, groups)?;
-        let auth = security::Auth::new(link, credentials)?;
+        Self::with_route(wire::Route::new(link, groups)?, credentials)
+    }
+
+    /// v2 reserves the first payload for the peer adapter's restart handshake.
+    /// A v1 peer rejects the authenticated OPEN before admitting this lane.
+    pub fn new_rolling(link: Link, groups: &[Group], credentials: Credentials) -> Result<Self> {
+        Self::with_route(wire::Route::new(link, groups)?.rolling(), credentials)
+    }
+
+    fn with_route(route: wire::Route, credentials: Credentials) -> Result<Self> {
+        let auth = security::Auth::new(route.link, credentials)?;
         Ok(Self(Arc::new(Pair {
             route,
             auth,

@@ -46,6 +46,7 @@ jobs:
               events-restart 2
           - lane: transport
             suites: |
+              transfer-network 1
               gateway-network 6
               streams-network 3
               catalog-fairness 6
@@ -117,6 +118,10 @@ jobs:
           if [[ "$PROBE" == events-restart ]]; then
             stages=(certified_prefix_and_tail dual_certificate_recovery minority_silent exact_replay resume_after_handoff all_restart_and_revoke)
             diff -u <(printf 'EVENTS,%s\n' "${stages[@]}") <(grep '^EVENTS,' "$report")
+          fi
+          if [[ "$PROBE" == transfer-network ]]; then
+            test "$(grep -c '^TRANSFER,' "$report")" = 1
+            grep -Ex 'TRANSFER,rejoin,three_processes,two_votes,[1-9][0-9]{5,6}-byte-snapshot' "$report"
           fi
           if [[ "$PROBE" == peer-network ]]; then
             stages=(reconnect multiplex partition split_vote takeover strong_reads)

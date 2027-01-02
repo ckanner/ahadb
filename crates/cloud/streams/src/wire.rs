@@ -6,6 +6,7 @@ use bytes::Bytes;
 use std::sync::Arc;
 
 const VERSION: u8 = 1;
+const ROLLING: u8 = 2;
 const OPEN: u8 = 1;
 const DATA: u8 = 2;
 const PREFIX: usize = 3 + 8 + 3 * 16;
@@ -15,6 +16,7 @@ pub(super) const OVERHEAD: usize = HEADER + 4;
 
 #[derive(Clone)]
 pub(super) struct Route {
+    version: u8,
     pub link: Link,
     pub groups: Arc<[Group]>,
 }
@@ -31,9 +33,15 @@ impl Route {
             return Err(Error::Identity);
         }
         Ok(Self {
+            version: VERSION,
             link,
             groups: sorted.into(),
         })
+    }
+
+    pub fn rolling(mut self) -> Self {
+        self.version = ROLLING;
+        self
     }
 
     pub fn bind(&self, lane: Lane, generation: u64) -> Binding {
@@ -84,7 +92,7 @@ impl Binding {
             (link.local, link.remote)
         };
         let mut prefix = [0; PREFIX];
-        prefix[..3].copy_from_slice(&[VERSION, kind, self.lane as u8]);
+        prefix[..3].copy_from_slice(&[self.route.version, kind, self.lane as u8]);
         prefix[3..11].copy_from_slice(&self.generation.to_be_bytes());
         prefix[11..27].copy_from_slice(&link.deployment.get().to_be_bytes());
         prefix[27..43].copy_from_slice(&from.get().to_be_bytes());

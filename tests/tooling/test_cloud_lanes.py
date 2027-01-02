@@ -58,7 +58,7 @@ class LaneTests(unittest.TestCase):
             self.assertNotIn(pkg, packages)
             packages.add(pkg)
             self.assertTrue((root / "Cargo.lock").is_file())
-        for name in ("rolling-recovery", "bucket-contract", "service-cluster", "archive-catchup", "hot-outage"):
+        for name in ("transfer-network", "rolling-recovery", "bucket-contract", "service-cluster", "archive-catchup", "hot-outage"):
             prefix = f"experiments/{name}".encode()
             self.assertTrue(ci_scope.ATTACHED.fullmatch(prefix + b"/tests/a.rs"))
             self.assertTrue(ci_scope.REGISTRATION.fullmatch(b'    "' + prefix + b'/tests",\n'))
@@ -69,7 +69,7 @@ class LaneTests(unittest.TestCase):
     def run_lane(self, mode, plan="fixture-a 2 1\nfixture-b 1\n"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            for name in ("fixture-a", "fixture-b", "peer-network"):
+            for name in ("fixture-a", "fixture-b", "peer-network", "transfer-network"):
                 directory = root / "experiments" / name
                 directory.mkdir(parents=True)
                 (directory / "Cargo.lock").touch()
@@ -95,6 +95,6 @@ class LaneTests(unittest.TestCase):
                 self.assertEqual("fixture-a" in reports, mode != "early")
 
     def test_no_probe_no_marker_or_malformed_plan_is_never_success(self):
-        for plan in ("", "../fixture 2", "fixture-b 0", "fixture-b 2", "peer-network 1"):
+        for plan in ("", "../fixture 2", "fixture-b 0", "fixture-b 2", "peer-network 1", "transfer-network 1"):
             result, _ = self.run_lane("good", plan)
             self.assertNotEqual(result.returncode, 0, result.stdout)
