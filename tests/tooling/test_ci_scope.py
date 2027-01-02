@@ -132,13 +132,19 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(run(doc,*files), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))
         self.assertEqual(run(*files,old), ci_scope.FULL)
-        for native in (case, b"crates/cloud/Cargo.lock", b"crates/cloud/owner/Cargo.toml",
+        migration = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "experiments/mesh-migration"],
+            cwd=Path(__file__).resolve().parents[2],
+        ).rstrip(b"\0").split(b"\0")
+        self.assertIn(b"experiments/mesh-migration/.npmrc", migration)
+        self.assertIn(b"experiments/mesh-migration/migration.test.mjs", migration)
+        for native in (*migration, case, b"crates/cloud/Cargo.lock", b"crates/cloud/owner/Cargo.toml",
                        b"crates/cloud/rust-toolchain.toml", b"experiments/turso-boundary/tests/observe/mod.rs",
                        b"experiments/mesh-acceptance/fixture.mjs", b"experiments/raft-durability/Cargo.toml"):
             self.assertEqual(run(native),ci_scope.Runs(True,False,True))
             self.assertEqual(run(native,cloud,doc),ci_scope.Runs(True,False,True))
             self.assertEqual(run(cloud,doc,native),ci_scope.Runs(True,False,True))
-        for unsafe in (old, b"Cargo.lock", b"AGENTS.md", b"contracts/coverage-policy.json",
+        for unsafe in (b"experiments/mesh-migration/unknown.mjs", old, b"Cargo.lock", b"AGENTS.md", b"contracts/coverage-policy.json",
                        b"crates/cloud/build.rs", b"crates/cloud/.cargo/config.toml",
                        b"crates/cloud/a/src/../../x.rs", b"experiments/mesh-acceptance/vendor/arbitrary.mjs",
                        b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",b"experiments/owner-cost/src/lib.rs",

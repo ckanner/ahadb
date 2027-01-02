@@ -1,0 +1,13 @@
+{
+  "name": "@ahadb/mesh-migration",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-isolation=none --test-concurrency=1 --test-reporter=tap --test-timeout=30000 migration.test.mjs"
+  },
+  "dependencies": {
+    "@ahadb/mesh-acceptance": "file:../mesh-acceptance",
+    "@ahadb/mesh-pg-reference": "file:../mesh-pg-reference"
+  }
+}

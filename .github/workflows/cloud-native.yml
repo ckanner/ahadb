@@ -169,11 +169,26 @@ jobs:
           grep -Fx '# pass 14' "$report"
           test "$(grep -Fc 'Turso 0.8.4 and PG agree on 3 committed prefixes across 5 tables' "$report")" = 2
           git diff --exit-code -- .
+      - name: Rehearse both forward switch and rollback on isolated synthetic data
+        env:
+          PG_BIN: ${{ runner.temp }}/pg/bin
+        shell: bash
+        run: |
+          npm ci --prefix experiments/mesh-migration --ignore-scripts --no-audit --no-fund
+          report="$RUNNER_TEMP/migration.tap"
+          timeout 4m npm test --prefix experiments/mesh-migration | tee "$report"
+          for line in "tests 5" "pass 5" "fail 0" "cancelled 0" "skipped 0" "todo 0"; do
+            test "$(grep -Fxc "# $line" "$report")" = 1
+          done
+          test "$(grep -Fxc 'MESH_REHEARSAL full=1 forward=2,3 reverse=4,5 returned=6 kills=2 effects=2' "$report")" = 1
+          git diff --exit-code -- .
       - name: Keep the test report only
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pg-${{ matrix.version }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pg.tap
+          path: |
+            ${{ runner.temp }}/pg.tap
+            ${{ runner.temp }}/migration.tap
           if-no-files-found: warn
           retention-days: 14
