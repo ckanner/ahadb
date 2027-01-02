@@ -19,39 +19,36 @@ jobs:
   exercise:
     needs: select
     if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
-    name: Integration ${{ matrix.probe }}
+    name: Integration ${{ matrix.lane }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - probe: owner-restart
-            cases: 1
-          - probe: owner-cost
-            cases: 1
-          - probe: log-comparison
-            cases: '2 1'
-          - probe: raft-io-restart
-            cases: 1
-          - probe: checkpoint-restart
-            cases: 1
-          - probe: consensus-network
-            cases: 1
-          - probe: transaction-restart
-            cases: 1
-          - probe: streams-network
-            cases: 3
-          - probe: gateway-network
-            cases: 6
-          - probe: catalog-fairness
-            cases: 6
-          - probe: event-outbox
-            cases: 3
-          - probe: peer-network
-            cases: 1
-          - probe: events-restart
-            cases: 1
+          - lane: owner-cost
+            suites: |
+              owner-cost 1
+          - lane: log-comparison
+            suites: |
+              log-comparison 2 1
+          - lane: storage
+            suites: |
+              raft-io-restart 1
+              checkpoint-restart 1
+              consensus-network 1
+          - lane: transactions
+            suites: |
+              owner-restart 1
+              transaction-restart 1
+              event-outbox 3
+              events-restart 1
+          - lane: transport
+            suites: |
+              gateway-network 6
+              streams-network 3
+              catalog-fairness 6
+              peer-network 1
     env:
       CARGO_INCREMENTAL: 0
       CARGO_BUILD_JOBS: 2
@@ -62,41 +59,54 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare Clang to build RocksDB from source
-        if: matrix.probe == 'log-comparison'
+        if: matrix.lane == 'log-comparison'
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libclang-18-dev
           echo 'LIBCLANG_PATH=/usr/lib/llvm-18/lib' >> "$GITHUB_ENV"
           c++ --version
-      - name: Run integration outside the unit profile
+      - name: Run each locked integration separately outside the unit profile
         shell: bash
-        working-directory: experiments/${{ matrix.probe }}
         env:
-          CASES: ${{ matrix.cases }}
-          PROBE: ${{ matrix.probe }}
+          SUITES: ${{ matrix.suites }}
         run: |
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
           unset AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/$PROBE"
+          CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
+          export CARGO_TARGET_DIR
           rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
           rustc +1.101.0 -Vv
+          mkdir "$RUNNER_TEMP/reports"
+          attempted=0
+          failures=0
+          while read -r PROBE CASES; do
+            [[ -n "$PROBE" || -n "$CASES" ]] || continue
+            [[ "$PROBE" =~ ^[a-z][a-z0-9-]+$ && "$CASES" =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ ]] || exit 1
+            attempted=$((attempted + 1))
+            echo "::group::$PROBE"
+            # Use an independent shell. A function on the left of || would
+            # suppress errexit in nested pipelines and lose failed reports.
+            export PROBE CASES
+            bash -euo pipefail <<'PROBE_SCRIPT' || failures=$((failures + 1))
+          cd "experiments/$PROBE"
           sha256sum Cargo.lock
           cargo +1.101.0 fmt --all -- --check
           cargo +1.101.0 fetch --locked
-          profile=()
+          profile=(--frozen)
           output=--show-output
           if [[ "$PROBE" == owner-cost ]]; then output=--nocapture; fi
-          if [[ "$PROBE" == owner-cost ]]; then profile=(--release); fi
-          cargo +1.101.0 clippy --frozen "${profile[@]}" --all-targets -- -D warnings
-          cargo +1.101.0 test --frozen "${profile[@]}" --tests --no-run
-          report="$RUNNER_TEMP/report.txt"
-          timeout 30m cargo +1.101.0 test --frozen "${profile[@]}" --tests --no-fail-fast -- \
+          if [[ "$PROBE" == owner-cost ]]; then profile+=(--release); fi
+          cargo +1.101.0 clippy "${profile[@]}" --all-targets -- -D warnings
+          cargo +1.101.0 test "${profile[@]}" --tests --no-run
+          report="$RUNNER_TEMP/reports/$PROBE.txt"
+          timeout 30m cargo +1.101.0 test "${profile[@]}" --tests --no-fail-fast -- \
             --test-threads=1 "$output" | tee "$report"
           read -r -a expected <<< "$CASES"
-          mapfile -t observed < <(grep '^test result:' "$report")
+          observed=()
+          while IFS= read -r result; do observed+=("$result"); done < <(grep '^test result:' "$report")
           test "${#observed[@]}" = "${#expected[@]}"
           for i in "${!expected[@]}"; do
-            [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]]
+            [[ "${observed[i]}" == "test result: ok. ${expected[i]} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"* ]] || exit 1
           done
           if [[ "$PROBE" == events-restart ]]; then
             stages=(minority_silent exact_replay resume_after_handoff all_restart_and_revoke)
@@ -123,11 +133,18 @@ jobs:
             test "$(grep -c '^VERIFIED,' "$report")" = 6
           fi
           git diff --exit-code -- .
+          PROBE_SCRIPT
+            echo "::endgroup::"
+          done <<< "$SUITES"
+          echo "Attempted $attempted probes, $failures failed"
+          test "$attempted" -gt 0
+          test "$failures" -eq 0
+          git diff --exit-code
       - name: Save integration report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: integration-${{ matrix.probe }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/report.txt
-          if-no-files-found: warn
+          name: integration-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
           retention-days: 14
