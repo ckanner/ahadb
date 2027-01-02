@@ -4,7 +4,7 @@
 
 **首版选择。** 网关用 Rust、Tokio、Hyper 和 Axum，客户端优先协商 HTTP/2，保留 HTTP/1.1。内部用 tonic 的 gRPC 双向流，选举与心跳、日志复制、快照各有独立的物理连接和预算。日志节点以 TiKV Raft Engine 的非空同步批为首选验证对象。SQL、日志落盘、归档分开调度。一次 ACK 必须能在接管后按原请求查证。
 
-[现有服务](../../crates/ahadb-service/src/transport.rs)通过有界 HTTP/1 连接处理协议 A，[当前清单](../../crates/ahadb-service/Cargo.toml)没有打开 HTTP/2 服务特性。下文描述产品路线 A 上的**提交协议 B**。本轮核验了上游源码、发布索引与仓库约束，新网络、两云和故障验收均为 **NOT_RUN**。不改变对象协议 A 的 HEAD 或 ACK 规则。
+[现有服务](../../crates/ahadb-service/src/transport.rs)通过有界 HTTP/1 连接处理协议 A，[当前清单](../../crates/ahadb-service/Cargo.toml)没有打开 HTTP/2 服务特性。下文描述产品路线 A 上的**提交协议 B**。[外部网关](../../crates/cloud/gateway/README.md)和[内部通道](../../crates/cloud/streams/README.md)已分别用真实本机 TCP、TLS 与限流故障验证。完整事务链、多主机与两云验收均为 **NOT_RUN**。不改变对象协议 A 的 HEAD 或 ACK 规则。
 
 ## 1. 版本与集成顺序
 
@@ -23,7 +23,7 @@
 本轮还按索引的 `cksum` 校验了 tokio、tonic、hyper、rustls、reqwest、object_store 六个候选的发布包，在内存中检查了对应清单或源码。后续 PR 固定目标、编译器、特性、锁文件、生成器、二进制和测试向量。Rust 发布包在 `https://static.crates.io/crates/{name}/{name}-{version}.crate`，例如 [tonic 0.14.11 源码包](https://static.crates.io/crates/tonic/tonic-0.14.11.crate)。
 
 1. **先解依赖。** tonic 0.14.11 的传输特性要求 hyper `^1.13.1`，现有服务精确固定 `=1.12.0`。[Cargo 解析规则](https://doc.rust-lang.org/cargo/reference/resolver.html)下，同一工作区须协调这些约束。reqwest 0.13.6 也依赖 hyper-util `^0.1.23`。object_store 0.14.3 要求 Rust 1.95，超出[历史 1.90.0 工具链](../../rust-toolchain.toml)。先用隔离锁文件评估新版，再一起更新受影响的依赖、CI、覆盖工具和开发镜像。验证迁移前继续保留原版的可复现构建。
-2. **控制特性。** 只引入直接使用的 API。网关显式开 HTTP/1、HTTP/2、Tokio。内部启用 tonic transport 和一种 rustls provider，优先和[现有对象适配](../../crates/ahadb-object-store/Cargo.toml)一致使用 ring。逐目标运行 `cargo tree --locked -e features` 和 `cargo tree --locked -d`，检查 TLS provider、协议版本及底层连接池，不能只看最外层 crate。内部 mTLS 只开放已验的 TLS 1.3 配置，禁止 0-RTT 业务写。参见 [RFC 8446 §8](https://www.rfc-editor.org/rfc/rfc8446.html#section-8)。
+2. **控制特性。** 只引入直接使用的 API。网关显式开 HTTP/1、HTTP/2、Tokio。内部关闭 tonic 默认特性。由 rustls 明确选择 AWS-LC 和 TLS 1.3，逐端验证证书。外部网关的配置由调用方提供。保留[原对象适配](../../crates/ahadb-object-store/Cargo.toml)的独立依赖树。逐目标运行 `cargo tree --locked -e features` 和 `cargo tree --locked -d`，检查 TLS provider、协议版本及底层连接池，不能只看最外层 crate。内部 mTLS 只开放已验的 TLS 1.3 配置，禁止 0-RTT 业务写。参见 [RFC 8446 §8](https://www.rfc-editor.org/rfc/rfc8446.html#section-8)。
 3. **分开编解码。** tonic-prost 负责外层 RPC，Raft 负载保留版本化 `bytes`，交给唯一共识 codec 解码。[raft-proto 的 prost-codec](https://github.com/tikv/raft-rs/blob/975ce718a4116b43a9491d90292bb4183f1c65d4/proto/Cargo.toml#L15-L28)使用 0.11 系列，无法直接当作 prost 0.14 消息。先验证原生 protobuf-codec、线格式向量及版本拒绝。业务指纹不依赖 Protobuf 字段序列化顺序。
 
 ## 2. 接入与跨语言行为
@@ -41,6 +41,12 @@ HTTPS 经 ALPN 协商 `h2` 或 `http/1.1`。网关入口使用 Hyper 管理连�
 
 请求保留[服务合同](service.md)的 i64、浮点位模式、精确 UTF-8 和 BLOB 编码。不同传输均用同一套规范字节向量，包括重复键、负零、越界、空结果、相同列名和未排序行。限制头部、压缩前后正文与输出。起步禁用事务和 Raft 消息压缩，避免把解压占用遗漏在额度之外。
 
+### T30 已实现范围
+
+[网关实测](../../experiments/gateway-network/README.md)覆盖 HTTP/2 多流与重置、HTTP/1.1 逐请求身份、限额与排空。单连接最多 32 条活跃流。受理的工作与等待结果的客户端分离。派发后断连仍保留配额，无法证明结果时返回 UNKNOWN。TLS 入口只接受明确协商的协议。SQL 和授权由调用方提供。
+
+[内部连接实测](../../experiments/streams-network/README.md)使用三条物理连接。按对端、组、通道和方向分别限额。控制、复制、追赶的帧上限分别为 16 KiB、2 MiB 减去外层预算、256 KiB。该层只传输经校验的信封。对端认证不能代替 Raft 当前任期、成员与数据代际检查。快照拼接、业务权限和落盘证明另验。
+
 ### 2.2 SDK 选择
 
 - **Node / Mesh** 首验 [Node 26.15.1 LTS](https://nodejs.org/dist/index.json)，回归 24.24.0 和 22.24.0，另保留[现有 SDK](../../sdk/node/package.json)的 22.16.0 最低版本合同。生产路线不选 [27 Alpha](https://nodejs.org/en/about/previous-releases)。首选内置 [node:http2](https://nodejs.org/api/http2.html)，显式管理会话、远端并发上限、背压、GOAWAY 和重连。在业务请求发送前完成协议选择。HTTP/1.1 用有界 keep-alive 池，禁止写发出后再因协商失败重发。
@@ -55,7 +61,7 @@ HTTPS 经 ALPN 协商 `h2` 或 `http/1.1`。网关入口使用 Hyper 管理连�
 
 ## 3. 内部 RPC 与共享流
 
-[HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.2)提供流级和连接级流控，仍共享底层 TCP。首轮用不同 `Endpoint::connect` 建立独立连接，在测试中按两端 socket 和连接代核实物理隔离。[tonic::Channel 的 clone](https://docs.rs/tonic/latest/tonic/transport/struct.Channel.html)复用同一个后台连接和缓冲。要核对代理到后端一跳，防止代理重新合并。按节点对共享连接，多个 Raft 组按组代路由。仅在有活跃需求时建立，禁止按逻辑数据库或租户建立常驻连接。
+[HTTP/2](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.2)提供流级和连接级流控，仍共享底层 TCP。T30 每个通道先建立独立 TCP 和 mTLS 握手，再由 Hyper 独占连接，使用 tonic 编解码双向 gRPC 消息，在测试中按两端 socket 和连接代核实物理隔离。[tonic::Channel 的 clone](https://docs.rs/tonic/latest/tonic/transport/struct.Channel.html)复用同一个后台连接和缓冲。要核对代理到后端一跳，防止代理重新合并。按节点对共享连接，多个 Raft 组按组代路由。仅在有活跃需求时建立，禁止按逻辑数据库或租户建立常驻连接。
 
 | 路径 | 物理隔离和流型 | 接收与完成条件 |
 |---|---|---|

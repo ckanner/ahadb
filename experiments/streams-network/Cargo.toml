@@ -1,0 +1,19 @@
+[package]
+name = "ahadb-streams-network"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+# All code in this package is integration-only.
+
+[dev-dependencies]
+ahadb-streams = { path = "../../crates/cloud/streams" }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tokio = { version = "=1.55.1", features = ["macros", "rt-multi-thread", "net", "time", "io-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"

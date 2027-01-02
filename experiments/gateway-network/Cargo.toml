@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "ahadb-gateway-network"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+publish = false
+
+[dev-dependencies]
+ahadb-gateway = { path = "../../crates/cloud/gateway" }
+bytes = "=1.12.2"
+h2 = "=0.4.21"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.23", features = ["tokio"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+tokio = { version = "=1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

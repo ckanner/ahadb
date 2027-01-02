@@ -32,6 +32,8 @@ COPY experiments/raft-io-restart/Cargo.toml experiments/raft-io-restart/Cargo.lo
 COPY experiments/checkpoint-restart/Cargo.toml experiments/checkpoint-restart/Cargo.lock /tmp/scap-source/experiments/checkpoint-restart/
 COPY experiments/consensus-network/Cargo.toml experiments/consensus-network/Cargo.lock /tmp/scap-source/experiments/consensus-network/
 COPY experiments/transaction-restart/Cargo.toml experiments/transaction-restart/Cargo.lock /tmp/scap-source/experiments/transaction-restart/
+COPY experiments/gateway-network/Cargo.toml experiments/gateway-network/Cargo.lock /tmp/scap-source/experiments/gateway-network/
+COPY experiments/streams-network/Cargo.toml experiments/streams-network/Cargo.lock /tmp/scap-source/experiments/streams-network/
 # prepare installs checksum-pinned Node 22.16.0 plus its bundled npm under
 # /opt/scap/node; enter.sh exposes them without relying on host Node packages.
 RUN python3 /usr/local/lib/scap-environment/bootstrap.py prepare \
