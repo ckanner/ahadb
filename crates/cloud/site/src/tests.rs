@@ -627,3 +627,68 @@ fn content_policy_has_an_independent_installation_and_requires_a_project() {
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     assert!(make(digest).is_ok());
 }
+
+#[tokio::test]
+async fn attested_installation_requires_the_bound_node_roster_and_transport() {
+    let parent = tempdir().unwrap();
+    let witness = tempdir().unwrap();
+    let definition = definition();
+    let members = [1, 2, 3].map(|i| settings(i).identity);
+    let keys = members.map(|_| KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap());
+    let enrollment = ahadb_replica::Enrollment {
+        revision: id(1),
+        members,
+        bundle: [10; 32],
+        public_keys: keys
+            .each_ref()
+            .map(|k| k.public_key_raw().try_into().unwrap()),
+    };
+    let binding = enrollment.digest().unwrap();
+    let signer = enrollment
+        .unlock(binding, members[0], &keys[0].serialize_der())
+        .unwrap();
+    let open = |voter, mode, boot| {
+        let mut db = database(&definition, parent.path(), 1);
+        db.open = mode;
+        let mut cfg = settings(voter);
+        cfg.boot = id(boot);
+        Site::open_attested(
+            cfg,
+            vec![db],
+            Box::new(|_| None),
+            witness.path(),
+            signer.clone(),
+        )
+    };
+    assert!(matches!(
+        open(2, Open::Create, 10),
+        Err(Error::Configuration)
+    ));
+    assert!(parent.path().read_dir().unwrap().next().is_none());
+    let site = open(1, Open::Create, 11).unwrap();
+    assert_eq!(site.attestation, Some(binding));
+    let record = std::fs::read(witness.path().join("7-8/progress")).unwrap();
+    assert_eq!(&record[..8], b"AHADBRT3");
+    assert_eq!(record[8..40], binding);
+    let tls = Certificates::new();
+    let run = async |site: Site, roster: Option<[Identity; 3]>| {
+        let mut channels = tls.connections([tls.dial(2), tls.dial(3)]).await;
+        channels.roster = roster.map(|members| ahadb_peer::Roster {
+            members,
+            launch: NonZeroU32::MIN,
+        });
+        let (tx, rx) = oneshot::channel();
+        tx.send(()).unwrap();
+        site.run(channels, rx).await
+    };
+    assert!(matches!(run(site, None).await, Err(Error::Configuration)));
+    let mut wrong = members;
+    wrong[2].volume_incarnation = id(42);
+    assert!(matches!(
+        run(open(1, Open::Fenced, 12).unwrap(), Some(wrong)).await,
+        Err(Error::Storage(ahadb_host::Error::Installation))
+    ));
+    run(open(1, Open::Fenced, 13).unwrap(), Some(members))
+        .await
+        .unwrap();
+}

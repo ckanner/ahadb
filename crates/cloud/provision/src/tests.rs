@@ -430,3 +430,94 @@ fn content_support_is_individual_canonical_and_sealed_per_database() {
     doc["databases"][0]["content"] = json!(false);
     assert_eq!(issue(&doc), Err(Error::Definition));
 }
+
+#[test]
+fn enrollment_requires_the_exact_bundle_order_members_and_keys() {
+    let bytes = issue(&spec()).unwrap();
+    let bundle = pin(&bytes);
+    let installation = Cluster::open(&bytes, bundle).unwrap();
+    let roster = [1u128, 2, 3].map(|n| Identity {
+        node: Id::new(n).unwrap(),
+        deployment: Id::new(97).unwrap(),
+        volume_incarnation: Id::new(400 + n).unwrap(),
+    });
+    let list = [1u8, 2, 3].map(|n| {
+        json!({"node": n, "volume_incarnation":400+u16::from(n),
+        "public_key":hex::encode([n;32])})
+    });
+    let doc = json!({"format":"ahadb.attestation.3","revision":11,"deployment":97,
+        "bundle_sha256":hex::encode(bundle), "members":list});
+    let parse = |doc: &Value, roster| installation.enrollment(doc.to_string().as_bytes(), roster);
+    let enrollment = parse(&doc, roster).unwrap();
+    assert_eq!(
+        enrollment,
+        Enrollment {
+            revision: Id::new(11).unwrap(),
+            bundle,
+            members: roster,
+            public_keys: [[1; 32], [2; 32], [3; 32]]
+        }
+    );
+    let mutate = |at: &str, value: Value| {
+        let mut changed = doc.clone();
+        *changed.pointer_mut(at).unwrap() = value;
+        changed
+    };
+    for (at, value, expected) in [
+        ("/format", json!("ahadb.attestation.1"), Error::Document),
+        ("/deployment", json!(98), Error::Mismatch),
+        ("/revision", json!(0), Error::Document),
+        ("/members", json!([]), Error::Document),
+        ("/members/0/node", json!(3), Error::Mismatch),
+        ("/members/1/volume_incarnation", json!(99), Error::Mismatch),
+        (
+            "/bundle_sha256",
+            json!(hex::encode([17; 32])),
+            Error::Mismatch,
+        ),
+        (
+            "/members/1/public_key",
+            json!(hex::encode([2; 31])),
+            Error::Document,
+        ),
+        (
+            "/members/1/public_key",
+            json!(hex::encode([3; 32])),
+            Error::Definition,
+        ),
+        (
+            "/members/2/public_key",
+            json!(hex::encode([0; 32])),
+            Error::Definition,
+        ),
+    ] {
+        assert_eq!(parse(&mutate(at, value), roster), Err(expected));
+    }
+    let mut changed = roster;
+    changed[1].volume_incarnation = changed[0].volume_incarnation;
+    assert_eq!(
+        parse(
+            &mutate("/members/1/volume_incarnation", json!(401)),
+            changed
+        ),
+        Err(Error::Mismatch)
+    );
+    let mut extra = doc.clone();
+    extra["approved_sha256"] = json!(hex::encode(enrollment.digest().unwrap()));
+    assert_eq!(parse(&extra, roster), Err(Error::Document));
+    extra = doc.clone();
+    extra["members"][0]["secret"] = json!("unrecognized");
+    assert_eq!(parse(&extra, roster), Err(Error::Document));
+    let revision = mutate("/revision", json!(12));
+    assert_ne!(
+        parse(&revision, roster).unwrap().digest().unwrap(),
+        enrollment.digest().unwrap()
+    );
+    let rebound = mutate("/members/2/public_key", json!(hex::encode([4; 32])));
+    assert_ne!(
+        parse(&rebound, roster).unwrap().digest().unwrap(),
+        enrollment.digest().unwrap()
+    );
+    let databases = installation.into_attested_databases(Path::new("data"), Open::Fenced);
+    assert_eq!(databases[0].path, Path::new("data/attested-46-2"));
+}

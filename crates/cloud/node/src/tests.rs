@@ -482,3 +482,292 @@ async fn content_policy_cannot_reinterpret_an_existing_volume_in_either_directio
         me.outcome().await.unwrap();
     }
 }
+
+// Issue fresh, disposable keys outside the node. Neither the boot code nor
+// the test operator computes authority from an on-disk progress record.
+struct Signed {
+    registry: Value,
+    enrollment: ahadb_provision::Enrollment,
+    keys: [KeyPair; 3],
+}
+
+impl Signed {
+    fn new(setup: &Setup) -> Self {
+        let keys = [(); 3].map(|_| KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap());
+        let members = [1u128, 2, 3].map(|n| ahadb_transaction::Identity {
+            node: Id::new(n).unwrap(),
+            deployment: Id::new(93).unwrap(),
+            volume_incarnation: Id::new(40 + n).unwrap(),
+        });
+        let enrollment = ahadb_provision::Enrollment {
+            revision: Id::new(10).unwrap(),
+            members,
+            bundle: pin(&fs::read(setup.cfg.join("bundle.json")).unwrap()),
+            public_keys: keys
+                .each_ref()
+                .map(|pair| pair.public_key_raw().try_into().unwrap()),
+        };
+        let registry = json!({"format":"ahadb.attestation.3", "deployment":93, "revision":10,
+            "bundle_sha256":setup.boot["bundle_sha256"],
+            "members":([0,1,2].map(|i| json!({"node":i+1, "volume_incarnation":41+i,
+                "public_key":hex::encode(enrollment.public_keys[i])})))});
+        Self {
+            registry,
+            enrollment,
+            keys,
+        }
+    }
+    fn write(&self, setup: &Setup) {
+        fs::write(
+            setup.cfg.join("attestation.json"),
+            self.registry.to_string(),
+        )
+        .unwrap();
+        let key = setup.cfg.join("signer.key");
+        fs::write(&key, self.keys[1].serialize_der()).unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fn config(&self, me: &Setup, root: &Path, generation: u32) -> Value {
+        let mut cfg = me.boot.clone();
+        let name = if generation == 1 {
+            "install_attested"
+        } else {
+            "resume_attested"
+        };
+        cfg["format"] = json!("ahadb.boot.3");
+        cfg["boot"] = json!(300 + generation);
+        cfg["launches"] = json!([1, generation, 1]);
+        cfg["mode"] = json!({(name):{"progress":root, "approved_sha256":hex::encode(self.enrollment.digest().unwrap())}});
+        cfg
+    }
+}
+
+#[tokio::test]
+async fn boot_version_covers_every_mode_and_cannot_mix_legacy_and_signing_files() {
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let path = witness.path();
+    let signer = Signed::new(&me);
+    for mode in [
+        json!("create"),
+        json!("fenced"),
+        json!({"install":path}),
+        json!({"resume":path}),
+    ] {
+        let mut cfg = me.boot.clone();
+        cfg["format"] = json!("ahadb.boot.3");
+        cfg["mode"] = mode;
+        me.write(&cfg);
+        assert_eq!(me.outcome().await, Err(Error::Document));
+    }
+    for generation in [1, 2] {
+        let mut cfg = signer.config(&me, path, generation);
+        cfg["format"] = json!("ahadb.boot.1");
+        me.write(&cfg);
+        assert_eq!(me.outcome().await, Err(Error::Document));
+    }
+    let mut cfg = signer.config(&me, path, 1);
+    for invalid in [
+        json!({"progress":path}),
+        json!({"progress":path,"approved_sha256":"xx"}),
+        json!({"progress":path,"approved_sha256":null}),
+        json!({"progress":path,"approved_sha256":hex::encode([1;32]),"unknown":true}),
+    ] {
+        cfg["mode"]["install_attested"] = invalid;
+        me.write(&cfg);
+        assert_eq!(me.outcome().await, Err(Error::Document));
+    }
+    signer.write(&me);
+    me.write(&me.boot);
+    assert_eq!(me.outcome().await, Err(Error::Document));
+    fs::remove_file(me.cfg.join("attestation.json")).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Document));
+    assert_eq!(me.data.read_dir().unwrap().count(), 0);
+    assert_eq!(path.read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn private_signer_is_checked_before_bind_and_never_accepted_as_a_tls_key() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let signer = Signed::new(&me);
+    let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = signer.config(&me, witness.path(), 1);
+    cfg["client"] = json!(busy.local_addr().unwrap().to_string());
+    me.write(&cfg);
+    assert_eq!(me.outcome().await, Err(Error::File));
+    signer.write(&me);
+    let file = me.cfg.join("signer.key");
+    let meta = fs::metadata(&file).unwrap();
+    assert!(!boot::signing::private(&meta, meta.uid() ^ 1));
+    assert_eq!(me.outcome().await, Err(Error::Bind));
+    for mode in [0o640, 0o644, 0o700, 0o1600] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::File));
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = me.cfg.join("spare");
+    fs::hard_link(&file, &alias).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::File));
+    fs::remove_file(&file).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::File));
+    symlink(&alias, &file).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::File));
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::File));
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&alias, &file).unwrap();
+    fs::write(&file, [7; 4097]).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::File));
+    for wrong in [vec![], signer.keys[0].serialize_der(), vec![0; 4096]] {
+        fs::write(&file, wrong).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::Document));
+    }
+    signer.write(&me);
+    let registry = me.cfg.join("attestation.json");
+    fs::write(&registry, b"{}").unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Document));
+    signer.write(&me);
+    let cert = CertificateParams::new(vec!["localhost".into()])
+        .unwrap()
+        .self_signed(&signer.keys[2])
+        .unwrap();
+    for name in [
+        "authority.der",
+        "peer-1.der",
+        "peer-2.der",
+        "peer-3.der",
+        "client.der",
+    ] {
+        let path = me.cfg.join(name);
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, cert.der()).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::Document));
+        fs::write(&path, b"invalid").unwrap();
+        assert_eq!(me.outcome().await, Err(Error::Tls));
+        fs::write(&path, original).unwrap();
+    }
+    assert_eq!(me.outcome().await, Err(Error::Bind));
+    cfg["mode"]["install_attested"]["approved_sha256"] = json!(hex::encode([42; 32]));
+    me.write(&cfg);
+    assert_eq!(me.outcome().await, Err(Error::Document));
+    assert_eq!(me.data.read_dir().unwrap().count(), 0);
+    assert_eq!(witness.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn signed_restart_uses_the_same_witness_even_before_the_first_cut() {
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let path = witness.path();
+    let mut signer = Signed::new(&me);
+    signer.write(&me);
+    let private = me.cfg.join("signer.key");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o400)).unwrap();
+    me.write(&signer.config(&me, path, 1));
+    me.outcome().await.unwrap();
+    let storage = me.data.join("rolling-v3");
+    assert!(storage.join("attested-45-2").is_dir());
+    assert_eq!(
+        storage.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let file = path.join("45-2/progress");
+    let seal = fs::read(&file).unwrap();
+    assert_eq!(seal.len(), 770);
+    assert_eq!(&seal[..8], b"AHADBRT3");
+    assert_eq!(seal[8..40], signer.enrollment.digest().unwrap());
+    me.write(&signer.config(&me, path, 2));
+    me.outcome().await.unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    let legacy = me.data.join("rolling-v1");
+    fs::create_dir(&legacy).unwrap();
+    me.write(&signer.config(&me, path, 3));
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    fs::remove_dir(legacy).unwrap();
+
+    // A freshly authorized revision must not reinterpret an old witness.
+    signer.enrollment.revision = Id::new(11).unwrap();
+    signer.registry["revision"] = json!(11);
+    signer.write(&me);
+    me.write(&signer.config(&me, path, 4));
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    assert_eq!(fs::read(&file).unwrap(), seal);
+    signer.enrollment.revision = Id::new(10).unwrap();
+    signer.registry["revision"] = json!(10);
+    signer.write(&me);
+    me.write(&signer.config(&me, path, 5));
+    me.outcome().await.unwrap();
+    fs::remove_file(&private).unwrap();
+    fs::remove_file(me.cfg.join("attestation.json")).unwrap();
+    for mode in [
+        json!("create"),
+        json!("fenced"),
+        json!({"resume":path}),
+        json!({"install":path}),
+    ] {
+        let mut cfg = me.boot.clone();
+        cfg["mode"] = mode;
+        me.write(&cfg);
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+        // Even passing the inner directory directly cannot bypass v3.
+        assert!(matches!(
+            boot::open(&me.cfg, &storage).await,
+            Err(Error::Startup)
+        ));
+    }
+    signer.write(&me);
+    me.write(&signer.config(&me, path, 6));
+    me.outcome().await.unwrap();
+    me.write(&signer.config(&me, path, 7));
+    fs::write(&file, &seal[40..354]).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    fs::remove_file(&file).unwrap();
+    assert_eq!(me.outcome().await, Err(Error::Startup));
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn cannot_enable_signed_transfer_on_an_existing_unsigned_database() {
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let mut cfg = me.boot.clone();
+    cfg["mode"] = json!({"install":witness.path()});
+    me.write(&cfg);
+    me.outcome().await.unwrap();
+    let file = witness.path().join("45-2/progress");
+    let seal = fs::read(&file).unwrap();
+    let signer = Signed::new(&me);
+    signer.write(&me);
+    for generation in [1, 2] {
+        me.write(&signer.config(&me, witness.path(), generation));
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+    }
+    assert_eq!(fs::read(file).unwrap(), seal);
+    assert!(!me.data.join("rolling-v3").exists());
+}
+
+#[tokio::test]
+async fn signed_boot_rejects_config_nested_in_either_writable_root_and_aliases() {
+    let me = Setup::new();
+    let witness = tempdir().unwrap();
+    let signer = Signed::new(&me);
+    signer.write(&me);
+    let child = me.cfg.join("writable");
+    fs::create_dir(&child).unwrap();
+    let alias = witness.path().join("alias");
+    std::os::unix::fs::symlink(&child, &alias).unwrap();
+    for bad in [me.cfg.as_path(), me.cfg.parent().unwrap(), &child, &alias] {
+        me.write(&signer.config(&me, bad, 1));
+        assert_eq!(me.outcome().await, Err(Error::Startup));
+        me.write(&signer.config(&me, witness.path(), 1));
+        assert!(matches!(
+            boot::open(&me.cfg, bad).await,
+            Err(Error::Startup)
+        ));
+    }
+    assert_eq!(me.data.read_dir().unwrap().count(), 0);
+    assert_eq!(child.read_dir().unwrap().count(), 0);
+}

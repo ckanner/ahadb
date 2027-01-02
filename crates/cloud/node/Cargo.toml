@@ -13,6 +13,7 @@ ahadb-provision = { path = "../provision" }
 ahadb-site = { path = "../site" }
 ahadb-transaction = { path = "../transaction" }
 hex = "=0.4.3"
+rustix = { version = "=1.1.7", features = ["fs", "process"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["std","aws_lc_rs","prefer-post-quantum"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
