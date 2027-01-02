@@ -53,6 +53,7 @@ async fn connect(init: &mut Initial, group: Group) -> Network {
 
 struct Actor {
     n: u64,
+    stop_before_publication: bool,
     seed: Seed,
     node: Node,
     rotation: Rotation,
@@ -76,7 +77,9 @@ fn sent(result: peer::Result<()>, target: u64) {
 impl Actor {
     fn dispatch(&mut self, out: tx::Output) {
         let progress = self.node.status().unwrap().progress;
+        let start = std::time::Instant::now();
         self.rotation.observe(progress).unwrap();
+        self.state.witness_ns += start.elapsed().as_nanos() as u64;
         let suffix = progress.last_index - self.node.floor().unwrap();
         self.state.peak_suffix = self.state.peak_suffix.max(suffix);
         for packet in out.packets {
@@ -121,6 +124,12 @@ impl Actor {
 
     fn step(&mut self, command: Command) {
         use Command::*;
+        // Probe the actual three mTLS channels before triggering replay.
+        // A crash in a pending transition may make proofs available before
+        // election. The controller requires every online send to succeed.
+        if matches!(command, Probe) {
+            return;
+        }
         for _ in 0..64 {
             let Some((from, packet)) = self.network.try_recv() else {
                 break;
@@ -135,17 +144,22 @@ impl Actor {
             assert_ne!(proof.statement().identity.node, id(1));
             self.rotation.receive(proof).unwrap();
         }
-        let proofs = self
-            .rotation
-            .poll(&mut self.node, matches!(command, Tick))
-            .unwrap();
+        let start = std::time::Instant::now();
+        let proofs = if self.stop_before_publication && self.rotation.intent().is_some() {
+            [None; 2]
+        } else {
+            self.rotation
+                .poll(&mut self.node, matches!(command, Tick))
+                .unwrap()
+        };
+        self.state.rotation_ns += start.elapsed().as_nanos() as u64;
         for p in proofs.into_iter().flatten() {
             for to in ALL.into_iter().filter(|&i| i != self.n) {
                 sent(self.network.try_send_proof(to, p), to);
             }
         }
         let out = match command {
-            Poll => return,
+            Poll | Probe => return,
             MeasureBase => {
                 use ahadb_consensus::Machine;
                 use std::time::Instant;
@@ -202,6 +216,7 @@ impl Actor {
         s.witness = Some(status.progress.into());
         s.ready = status.ready;
         s.floor = self.node.floor().unwrap();
+        s.intent = self.rotation.intent().map(|c| c.index());
         assert_eq!(self.rotation.current().map_or(0, |c| c.index()), s.floor);
         s.generations = ALL.map(|n| LANES.map(|lane| self.network.generation(n, lane)));
         s.launches = ALL.map(|n| self.network.remote_launch(n));
@@ -228,10 +243,13 @@ pub fn worker() {
         Some(w) if n == PRIMARY => tx::Open::Exact(w.into()),
         Some(_) => tx::Open::Fenced,
     };
-    let workspace = Workspace::local(
+    let mut workspace = Workspace::local(
         initial.root.with_file_name(format!("authority-{n}")),
         ALL.map(identity),
     );
+    if initial.prepare {
+        workspace = workspace.with_preparation(45_000.try_into().unwrap());
+    }
     let start = Boot {
         identity: identity(n),
         boot: id(boot),
@@ -250,6 +268,7 @@ pub fn worker() {
     let network = rt.block_on(connect(&mut initial, seed.group()));
     let mut actor = Actor {
         n,
+        stop_before_publication: initial.prepare && initial.prior.is_none(),
         seed,
         node,
         rotation,

@@ -56,6 +56,21 @@ impl Node {
             .map_err(Error::from)
     }
 
+    /// Precondition: the exact old and new cuts are independently durable.
+    pub fn prepare_certified(&mut self, votes: &raft::Certificate) -> Result<raft::RollJob> {
+        self.host
+            .prepare_certified(self.group, votes)
+            .map_err(Error::from)
+    }
+
+    /// The same permit is returned intact while a strong read is pending.
+    pub fn try_publish(
+        &mut self,
+        prepared: raft::PreparedRoll,
+    ) -> Result<Option<raft::PreparedRoll>> {
+        self.host.try_publish(prepared).map_err(Error::from)
+    }
+
     /// A scheduling hint, never proof of the latest committed position.
     pub fn floor(&self) -> Result<u64> {
         self.host.floor(self.group).map_err(Error::from)

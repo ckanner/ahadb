@@ -6,9 +6,19 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{self, JoinHandle};
 
 pub(super) struct Worker {
-    input: Option<SyncSender<raft::Segment>>,
-    output: Receiver<Result<raft::Prepared>>,
+    input: Option<SyncSender<Job>>,
+    output: Receiver<Result<Finished>>,
     handle: Option<JoinHandle<()>>,
+}
+
+pub(super) enum Job {
+    Project(Box<raft::Segment>),
+    Prepare(raft::RollJob),
+}
+
+pub(super) enum Finished {
+    Projected(Box<raft::Prepared>),
+    Prepared(Box<raft::PreparedRoll>),
 }
 
 fn replay(
@@ -32,7 +42,7 @@ impl Worker {
         base: Option<(Certificate, Vec<u8>)>,
         wake: Arc<Notify>,
     ) -> std::io::Result<Self> {
-        let (send, jobs) = sync_channel::<raft::Segment>(1);
+        let (send, jobs) = sync_channel::<Job>(1);
         let (results, output) = sync_channel(1);
         thread::Builder::new()
             .name("ahadb-rotation".into())
@@ -46,7 +56,18 @@ impl Worker {
                     }
                 };
                 while let Ok(job) = jobs.recv() {
-                    let result = job.replay(&mut state).map_err(Error::from);
+                    let result = match job {
+                        Job::Project(part) => part
+                            .replay(&mut state)
+                            .map(Box::new)
+                            .map(Finished::Projected),
+                        Job::Prepare(job) => job
+                            .run()
+                            .map(Box::new)
+                            .map(Finished::Prepared)
+                            .map_err(raft::Error::from),
+                    }
+                    .map_err(Error::from);
                     let stop = result.is_err();
                     let _ = results.try_send(result);
                     wake.notify_one();
@@ -63,6 +84,10 @@ impl Worker {
     }
 
     pub fn submit(&self, job: raft::Segment) -> Result<()> {
+        self.send(Job::Project(Box::new(job)))
+    }
+
+    pub fn send(&self, job: Job) -> Result<()> {
         self.input
             .as_ref()
             .expect("worker sender")
@@ -70,7 +95,7 @@ impl Worker {
             .map_err(|_| Error::Stopped)
     }
 
-    pub fn poll(&self) -> Result<Option<raft::Prepared>> {
+    pub fn poll(&self) -> Result<Option<Finished>> {
         match self.output.try_recv() {
             Ok(result) => result.map(Some),
             Err(TryRecvError::Empty) => Ok(None),

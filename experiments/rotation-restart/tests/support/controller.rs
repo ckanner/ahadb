@@ -97,10 +97,11 @@ struct Cluster {
     launches: [u32; 3],
     ports: [u16; 3],
     deadline: Instant,
+    prepare: bool,
 }
 
 impl Cluster {
-    fn new() -> Self {
+    fn new(prepare: bool) -> Self {
         let mut root = CertificateParams::new(Vec::new()).unwrap();
         root.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         root.key_usages = vec![
@@ -135,11 +136,12 @@ impl Cluster {
             launches: [1; 3],
             ports: [0; 3],
             deadline: Instant::now() + Duration::from_secs(2700),
+            prepare,
         };
         for n in LIVE {
             c.start(n, None);
         }
-        c.wait("initial mTLS mesh", Self::connected);
+        c.connect();
         c
     }
 
@@ -150,6 +152,7 @@ impl Cluster {
         let baseline = self.seed.baseline();
         let actor = Replica::start(Initial {
             n,
+            prepare: self.prepare,
             root: self.root.path().join(n.to_string()),
             ports: self.ports,
             launches: self.launches,
@@ -202,6 +205,17 @@ impl Cluster {
         true
     }
 
+    fn connect(&mut self) {
+        let end = Instant::now() + Duration::from_secs(45);
+        while !self.connected() {
+            assert!(Instant::now() < end, "three authenticated channels");
+            for n in LIVE {
+                self.send(n, Probe);
+            }
+            thread::sleep(Duration::from_micros(250));
+        }
+    }
+
     fn cycle(&mut self) {
         for n in ALL {
             if self.peers.contains_key(&n) {
@@ -242,11 +256,13 @@ impl Cluster {
         assert_eq!(self.query(Inspect), Reply::View(cut));
     }
 
-    fn submit(&mut self, start: u32, width: u32) {
+    fn submit(&mut self, start: u32, width: u32) -> Instant {
         let index = self.tip(PRIMARY).last + 1;
         self.send(PRIMARY, Write(start, width));
+        let issued = Instant::now();
         assert_eq!(self.snapshot(PRIMARY).admitted, index);
         self.wait("committed and applied", |c| c.tip(PRIMARY).commit == index);
+        issued
     }
 
     fn resolve(&mut self, start: u32, width: u32, origin: u64, current: u64) -> Vec<Vec<u8>> {
@@ -297,11 +313,23 @@ impl Cluster {
             assert_eq!(self.snapshot(n).floor, floor);
             assert!(!self.snapshot(n).ready);
         }
-        self.wait("new launches", Self::connected);
+        self.connect();
     }
 }
 
 pub fn scenario() {
+    match std::env::var("AHADB_ROTATION_PUBLICATION").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("sync") => run(false),
+        Ok("prepare") => run(true),
+        Ok("both") => {
+            run(false);
+            run(true);
+        }
+        _ => panic!("expected sync, prepare or both"),
+    }
+}
+
+fn run(prepare: bool) {
     let (members, width) = match std::env::var("AHADB_ROTATION_PROFILE").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("smoke") => (272u32, 1u32),
         Ok("long") => (57_600, 16),
@@ -309,18 +337,45 @@ pub fn scenario() {
     };
     let batches = members / width;
     assert_eq!(members, batches * width);
-    let mut c = Cluster::new();
+    let trace = std::env::var_os("AHADB_ROTATION_TRACE").is_some();
+    let mut c = Cluster::new(prepare);
     c.elect(0);
+    if prepare {
+        c.wait("durable unpublished intent", |c| {
+            LIVE.iter().all(|&n| c.snapshot(n).intent == Some(1))
+        });
+        for n in LIVE {
+            assert_eq!(c.snapshot(n).floor, 0);
+            assert_eq!(c.tip(n).commit, 1);
+        }
+        c.cold_restart(0);
+        c.elect(0);
+        c.wait("resumed first cut", |c| {
+            LIVE.iter().all(|&n| c.snapshot(n).floor == 1)
+        });
+    }
     let mut receipts = Vec::with_capacity(members as usize);
     let mut elapsed = Vec::with_capacity(batches as usize);
     let begin = Instant::now();
     for i in 0..batches {
         let at = Instant::now();
         let start = 1 + i * width;
-        c.submit(start, width);
+        let issued = c.submit(start, width);
+        let committed = Instant::now();
         let cut = u64::from(i + 1);
         receipts.extend(c.resolve(start, width, cut, cut));
         elapsed.push(at.elapsed());
+        if trace {
+            let observed = LIVE.map(|n| c.snapshot(n).witness_ns);
+            let rotation = LIVE.map(|n| c.snapshot(n).rotation_ns);
+            let floors = LIVE.map(|n| c.snapshot(n).floor);
+            println!(
+                "sample cut={cut} width={width} issue_ns={} replicate_ns={} verify_ns={} observe_total_ns={observed:?} rotate_total_ns={rotation:?} floors={floors:?}",
+                (issued - at).as_nanos(),
+                (committed - issued).as_nanos(),
+                committed.elapsed().as_nanos()
+            );
+        }
         if (i + 1).is_multiple_of(300) {
             println!(
                 "completed={} floor={} elapsed={:?}",
@@ -361,7 +416,7 @@ pub fn scenario() {
     elapsed.sort_unstable();
     let p = |q: usize| elapsed[(q * elapsed.len()).div_ceil(100) - 1];
     println!(
-        "verified={} width={} batches={batches} floor={floor} suffix_peak={peak:?} write_and_prove={writes:?} batch_p50={:?} batch_p99={:?} batch_max={:?} restart_elect_inspect={boot:?} recheck_and_new_write={:?}",
+        "verified={} width={} batches={batches} floor={floor} suffix_peak={peak:?} write_and_prove={writes:?} batch_p50={:?} batch_p99={:?} batch_max={:?} restart_elect_inspect={boot:?} recheck_and_new_write={:?} prepared={prepare}",
         receipts.len(),
         width,
         p(50),
