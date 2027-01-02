@@ -377,3 +377,56 @@ fn versioned_project_spec_binds_the_separate_cursor_secret_and_exact_grants() {
         assert_eq!(issue(&changed), Err(Error::Document));
     }
 }
+
+#[test]
+fn content_support_is_individual_canonical_and_sealed_per_database() {
+    let mut doc = spec();
+    doc["databases"][0]["content"] = json!(true);
+    assert_eq!(issue(&doc), Err(Error::Definition));
+    doc["databases"][0]["subjects"][0]["projects"] = json!([200]);
+    doc["format"] = json!(2);
+    doc["cursor_sha256"] = json!(hex::encode(pin(&[88; 32])));
+    assert_eq!(issue(&doc), Err(Error::Definition));
+    doc["format"] = json!(3);
+    let mut second = doc["databases"][0].clone();
+    second["group"] = json!(10);
+    second["tenant"] = json!(42);
+    second.as_object_mut().unwrap().remove("content");
+    doc["databases"].as_array_mut().unwrap().push(second);
+    let bytes = issue(&doc).unwrap();
+    let cluster = Cluster::open(&bytes, pin(&bytes)).unwrap();
+    let root = Path::new("/sandbox");
+    let db = cluster.into_databases(root, Open::Fenced);
+    assert_eq!(db.len(), 2);
+    assert_eq!(db[0].path, root.join("10-2"));
+    assert!(!db[0].definition.content);
+    assert_eq!(db[1].path, root.join("46-2-content-3"));
+    assert!(db[1].definition.content);
+
+    let mut rewrapped: Value = serde_json::from_slice(&bytes).unwrap();
+    rewrapped["spec"]["format"] = json!(2);
+    rewrapped["spec"]["databases"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("content");
+    assert!(matches!(check(&rewrapped), Err(Error::Mismatch)));
+
+    let mut bad = doc.clone();
+    bad["databases"][0]["subjects"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("projects");
+    assert_eq!(issue(&bad), Err(Error::Definition));
+    bad = doc.clone();
+    bad["databases"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("content");
+    assert_eq!(issue(&bad), Err(Error::Definition));
+    for invalid in [Value::Null, json!(1), json!("true")] {
+        doc["databases"][0]["content"] = invalid;
+        assert_eq!(issue(&doc), Err(Error::Document));
+    }
+    doc["databases"][0]["content"] = json!(false);
+    assert_eq!(issue(&doc), Err(Error::Definition));
+}

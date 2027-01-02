@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 // Absent fields preserve v1 byte-for-byte. Reject explicit nulls and
-// require v2 for every explicit project policy.
+// require v2+ for projects, v3 for explicit non-vector support.
 fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -43,6 +43,12 @@ struct DatabaseSpec {
     max_cancellations: NonZeroU32,
     max_retained_bytes: NonZeroU32,
     subjects: Vec<Subject>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    content: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +74,7 @@ pub(super) struct Entry {
     plan: Plan,
     subjects: BTreeMap<Id, (NonZeroU64, Rights)>,
     projects: BTreeSet<(Id, Id)>,
+    content: bool,
     ownership: Ownership,
     limits: Limits,
     pub tasks: u16,
@@ -78,7 +85,7 @@ impl Spec {
     pub(super) fn layout(&self) -> Result<(Vec<Entry>, Option<Digest>)> {
         let cursor = match (self.format, &self.cursor_sha256) {
             (1, None) => None,
-            (2, Some(text)) => {
+            (2 | 3, Some(text)) => {
                 let mut digest = [0; 32];
                 hex::decode_to_slice(text, &mut digest).map_err(|_| Error::Document)?;
                 if hex::encode(digest) != *text {
@@ -97,6 +104,9 @@ impl Spec {
             .map(|db| db.entry(self.deployment))
             .collect::<Result<Vec<_>>>()?;
         if cursor.is_some() != entries.iter().any(|e| !e.projects.is_empty()) {
+            return Err(Error::Definition);
+        }
+        if (self.format == 3) != entries.iter().any(|e| e.content) {
             return Err(Error::Definition);
         }
         entries.sort_by_key(|e| (e.authority.group, e.authority.group_incarnation));
@@ -143,6 +153,12 @@ impl DatabaseSpec {
                 return Err(Error::Definition);
             }
         }
+        // Omission is the sole encoding of a disabled feature.
+        let content = match self.content {
+            None => false,
+            Some(true) if !projects.is_empty() => true,
+            _ => return Err(Error::Definition),
+        };
         let authority = Authority {
             scope: Scope {
                 deployment,
@@ -183,6 +199,7 @@ impl DatabaseSpec {
             },
             subjects,
             projects,
+            content,
             tasks: self.tasks.get(),
             width: self.width,
         })
@@ -208,6 +225,7 @@ impl Entry {
             plan: self.plan,
             subjects: self.subjects,
             projects: self.projects,
+            content: self.content,
             ownership: self.ownership,
             limits: self.limits,
             baseline,

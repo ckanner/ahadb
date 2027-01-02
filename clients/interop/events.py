@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from cluster import Cluster, HERE, TARGET, VOTERS, issue, owner, primary, save
-from ahadb_cloud import prepare_event, put, remove, row, search, watch
+from ahadb_cloud import decode_change, prepare_event, put, put_content, remove, row, search, watch
 
 
 def vector(task):
@@ -110,7 +110,70 @@ async def controls(c, leader):
     save(c.root / "miss", miss.raw)
 
 
+async def content_case(binary):
+    with tempfile.TemporaryDirectory() as directory, closing(
+        Cluster(directory, binary, events=True, content=True)
+    ) as c:
+        c.start(1, 3)
+        leader = await owner(c)
+        client, token = c.client(leader), c.tokens[2]
+        text = put_content("200", "第一版".encode() + bytes([0, 255]), b"changed")
+        disabled = await owner(c, tenant=12)
+        other = c.client(disabled, 12)
+        blocked = prepare_event(primary(12), TARGET, "1/301", task=3, expected=0,
+                                operation="301", change=text)
+
+        async def persist(raw):
+            assert raw == blocked
+            await asyncio.to_thread(save, file(c, "disabled"), raw)
+            return True
+
+        assert (await other.transaction(blocked, c.tokens[12], persist)).code == "NOT_ADMITTED"
+        assert (await other.lookup(blocked, c.tokens[12])).code == "NOT_ADMITTED"
+        assert (await other.cancel(blocked, c.tokens[12])).code == "NOT_ADMITTED"
+        assert await read(c, disabled, row("200", 3), 302, tenant=12) is None
+        assert (await read(c, disabled, watch("200"), 303, tenant=12)).event is None
+        denied = journal(3, n=304, data=put_content("201", b"private", b"changed"))
+        assert (await submit(client, c, denied, 304)).code == "DENIED"
+
+        first = await submit(client, c, journal(3), 3)
+        assert first.code == "COMMITTED" and first.result[0] == 1
+        query = search("200", "203", vector(3), 2, "202")
+        assert [h.task for h in await read(c, leader, query, 305)] == [3]
+        raw = journal(3, n=306, expected=1, data=text)
+        ack = await submit(client, c, raw, 306)
+        assert ack.code == "COMMITTED" and ack.result[0] == 1
+        save(c.root / "ack-306", ack.raw)
+        assert not await read(c, leader, query, 307)
+        answer, _ = await node(c, leader, "content")
+        final = put_content("200", b"\xff\x00", "第二版".encode())
+        written = journal(3, n=308, expected=2, data=final)
+        assert written == file(c, 308).read_bytes()
+        c.stop(1, 3, crash=True)
+        c.start(*(v for v in VOTERS if v != leader))
+        successor = await owner(c)
+        assert successor != leader
+        for original, result in [(raw, ack.raw), (written, bytes.fromhex(answer))]:
+            check = await c.client(successor).lookup(original, token)
+            assert check.code == "COMMITTED" and check.raw == result
+        live = await read(c, successor, row("200", 3), 309)
+        assert (live.revision, live.change) == (3, final)
+        detail = decode_change(live.change)
+        assert (detail.model, detail.tag, detail.embedding) == (None, None, None)
+        assert (detail.content, detail.payload) == (b"\xff\x00", "第二版".encode())
+        assert not await read(c, successor, query, 310)
+        cursor = None
+        for i, expected in enumerate((change(3), text, final), start=1):
+            page = await read(c, successor, watch("200", cursor) if cursor else watch("200"), 310 + i)
+            assert page.end == (i == 3) and page.event.task == 3
+            assert (page.event.revision, page.event.change) == (i, expected)
+            cursor = page.cursor
+        c.stop(*tuple(c.children))
+        print("CONTENT voters=3 projects=1 mixed_groups=2 sdk_writes=2 replaced=1 stale_hits=0 receipts=2 gated=3")
+
+
 async def run(binary):
+    await content_case(binary)
     with tempfile.TemporaryDirectory() as directory, closing(Cluster(directory, binary, events=True)) as c:
         # Boot without the configured owner. This failed before the handoff fix.
         c.start(1, 3)
