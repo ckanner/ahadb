@@ -686,3 +686,454 @@ async fn canonical_plain_evidence_recovers_a_legacy_receipt_but_a_new_fingerprin
     wrong.request.fingerprint[0] ^= 1;
     refused(&service, wrong, Outcome::IdentityMismatch).await;
 }
+
+mod public_reads {
+    use super::*;
+    use ahadb_transaction::{
+        Change, EventAnswer, EventError, EventHit, EventQuery, Head, Operation, Position, Record,
+    };
+    use sha2::{Digest as _, Sha256};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn head() -> Head {
+        Head {
+            authority: authority(),
+            cut: 9,
+            root: [17; 32],
+        }
+    }
+    fn api(bytes: &[u8]) -> Command {
+        let mut cmd = command(Action::Query, 1, 1, 1);
+        let data: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        cmd.body = format!(r#"{{"event_query":"{data}"}}"#).into_bytes().into();
+        cmd.request.fingerprint = Sha256::new()
+            .chain_update(b"ahadb/query/1\0")
+            .chain_update(bytes)
+            .finalize()
+            .into();
+        cmd
+    }
+    fn payload(op: u8, project: u128, params: &[u8]) -> Vec<u8> {
+        let mut data = vec![op];
+        data.extend(project.to_be_bytes());
+        data.extend(params);
+        data
+    }
+    fn row(task: u16) -> Vec<u8> {
+        payload(1, 11, &task.to_be_bytes())
+    }
+    fn watch(bytes: &[u8]) -> Vec<u8> {
+        payload(3, 11, bytes)
+    }
+    fn search(model: u128, tag: u128, k: u16, n: usize) -> Vec<u8> {
+        let mut data = payload(2, 11, &model.to_be_bytes());
+        data.extend(tag.to_be_bytes());
+        data.extend(k.to_be_bytes());
+        data.extend(1f32.to_le_bytes().repeat(n));
+        data
+    }
+    fn key() -> Arc<hmac::Key> {
+        Arc::new(hmac::Key::new(hmac::HMAC_SHA256, &[9; 32]))
+    }
+    fn parsed(data: &[u8]) -> (Read, Request) {
+        let cmd = api(data);
+        (
+            Read::parse(cmd.request, &cmd.body, Some(&key())).unwrap(),
+            cmd.request,
+        )
+    }
+    fn result(bytes: &[u8]) -> Vec<u8> {
+        let payload = bytes
+            .strip_prefix(br#"{"cut":"9","event_result":""#)
+            .unwrap()
+            .strip_suffix(br#""}"#)
+            .unwrap();
+        binary(payload).unwrap()
+    }
+    fn record() -> Record {
+        let request = command(Action::Transaction, 1, 2, 3).request;
+        Record {
+            position: Position {
+                cut: 8,
+                member: 3,
+                event: 0,
+            },
+            request,
+            operation: Operation {
+                id: id(2),
+                semantics: request.fingerprint,
+            },
+            task: 1,
+            revision: 12,
+            stamp: -77,
+            change: Change::Put {
+                project: id(11),
+                model: id(21),
+                tag: id(31),
+                content: vec![5; 768].into(),
+                embedding: 1f32.to_le_bytes().repeat(1536).into(),
+                payload: vec![7; 768].into(),
+            },
+        }
+    }
+    fn boundary(cut: u64) -> Position {
+        Position {
+            cut,
+            member: u32::MAX,
+            event: u32::MAX,
+        }
+    }
+    fn page(snapshot_cut: u64, covered_through: Position, events: Vec<Record>) -> EventAnswer {
+        let mut resume = [12; 56];
+        resume[..8].copy_from_slice(&snapshot_cut.to_be_bytes());
+        resume[8..16].copy_from_slice(&covered_through.cut.to_be_bytes());
+        resume[16..20].copy_from_slice(&covered_through.member.to_be_bytes());
+        resume[20..24].copy_from_slice(&covered_through.event.to_be_bytes());
+        EventAnswer::Page {
+            snapshot_cut,
+            covered_through,
+            resume,
+            events: events.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_inputs_and_internal_capabilities_cannot_enter_the_query_queue() {
+        let (service, _owner) = projects(|_, _, _, _| true);
+        let bad = Outcome::QueryInvalid;
+        for data in [
+            vec![],
+            row(0),
+            row(257),
+            payload(1, 0, &[0, 1]),
+            payload(1, 11, &[1]),
+            payload(1, 11, &[0, 1, 0]),
+            payload(2, 11, &[1]),
+            search(0, 2, 2, 512),
+            search(3, 2, 0, 512),
+            search(3, 2, 257, 512),
+            search(3, 2, 1, 511),
+            payload(0, 11, &[]),
+            payload(4, 11, b"/private/inbox"),
+            payload(5, 11, &[0; 32]),
+        ] {
+            refused(&service, api(&data), bad).await;
+        }
+        let mut mismatch = api(&row(1));
+        mismatch.request.fingerprint[3] ^= 1;
+        refused(&service, mismatch, Outcome::IdentityMismatch).await;
+        for body in [
+            "",
+            "{}",
+            r#"{"event_query":"AA"}"#,
+            r#"{"event_query":"123"}"#,
+            r#"{"event_query":""} "#,
+        ] {
+            let mut cmd = api(&row(1));
+            cmd.body = body.as_bytes().into();
+            refused(&service, cmd, bad).await;
+        }
+        refused(&service, api(&row(65)), Outcome::QueryInvalid).await;
+        refused(&service, api(&watch(&[])), Outcome::Denied).await;
+        assert_eq!(service.catalog.usage(Access::Query), Usage::default());
+        let (service, _owner) = setup(1);
+        refused(&service, api(&row(1)), Outcome::Denied).await;
+        refused(&service, api(&row(255)), Outcome::Denied).await;
+        assert!(router().with_cursor_key([0; 32]).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_query_does_not_consume_or_substitute_a_transaction_or_receipt() {
+        let mut endpoint = router().with_projects(|_, subject, project, right| {
+            subject == id(9) && project == id(11) && right == Access::Query
+        });
+        let mut inbox = endpoint
+            .register(group(), authority().scope, n(8), n(1), n(1))
+            .unwrap();
+        let service = Arc::new(endpoint);
+        let pending = send(&service, api(&row(1))).await;
+        refused(&service, api(&row(2)), Outcome::NotAdmitted).await;
+        let write = send(&service, command(Action::Transaction, 1, 1, 1)).await;
+        let lookup = send(&service, command(Action::Lookup, 1, 1, 1)).await;
+        let take = |q: &mut Inbox| q.take(unit(16)).pop().unwrap();
+        let receipt_item = take(&mut inbox);
+        assert!(receipt_item.event_query(head()).is_none());
+        receipt_item.complete_query(head(), Ok(EventAnswer::Row(None)));
+        assert_eq!(lookup.await.unwrap(), Err(Outcome::Unknown));
+        let ordinary = take(&mut inbox);
+        assert!(ordinary.write().is_some());
+        ordinary.refuse();
+        assert_eq!(write.await.unwrap(), Err(Outcome::NotAdmitted));
+        let read = take(&mut inbox);
+        assert!(read.payload.as_ref().unwrap().claim().is_none());
+        assert!(read.write().is_none() && read.event_write().is_none() && !read.is_cancel());
+        assert!(
+            matches!(read.event_query(head()),Some(EventQuery::Row{access,task:1}) if !access.dispatch && access.head==head() && access.subject==id(9)&&access.project==id(11))
+        );
+        let mut stale = head();
+        stale.authority.owner_epoch += 1;
+        assert!(read.event_query(stale).is_none());
+        complete(read, authority(), Ok(Answer::Committed(receipt())));
+        assert_eq!(pending.await.unwrap(), Err(Outcome::Unknown));
+        let denied = send(&service, api(&row(1))).await;
+        take(&mut inbox).complete_query(stale, Ok(EventAnswer::Row(None)));
+        assert_eq!(denied.await.unwrap(), Err(Outcome::Unknown));
+        assert!(inbox.take(unit(3)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn project_revocation_is_rechecked_before_returning_the_read_buffer() {
+        let active = Arc::new(AtomicBool::new(true));
+        let flag = active.clone();
+        let (service, mut inbox) = projects(move |_, _, _, _| flag.load(Ordering::Acquire));
+        for enabled in [true, false] {
+            let pending = send(&service, api(&row(1))).await;
+            let item = inbox.take(unit(1)).pop().unwrap();
+            active.store(enabled, Ordering::Release);
+            item.complete_query(head(), Ok(EventAnswer::Row(None)));
+            let out = pending.await.unwrap();
+            if enabled {
+                assert_eq!(result(&out.unwrap()), [1]);
+            } else {
+                assert_eq!(out, Err(Outcome::Denied));
+            }
+        }
+    }
+
+    #[test]
+    fn row_includes_only_business_fields_and_preserves_the_exact_opaque_change() {
+        let (q, request) = parsed(&row(1));
+        assert_eq!(q.task(), Some(1));
+        let r = record();
+        let mut expected = vec![1];
+        expected.extend(8u64.to_be_bytes());
+        expected.extend(3u32.to_be_bytes());
+        expected.extend(0u32.to_be_bytes());
+        expected.extend(1u16.to_be_bytes());
+        expected.extend(12u32.to_be_bytes());
+        expected.extend((-77i64).to_be_bytes());
+        expected.extend(2u128.to_be_bytes());
+        expected.extend(r.change.encode().unwrap());
+        let encode = |r| q.encode(head(), request, Ok(EventAnswer::Row(Some(Box::new(r)))));
+        assert_eq!(result(&encode(r.clone()).unwrap()), expected);
+        let bad = Outcome::Unknown;
+        let mut cross = r.clone();
+        cross.request.key.subject = id(8);
+        assert_eq!(encode(cross), Err(bad));
+        let mut wrong = r.clone();
+        if let Change::Put { project, .. } = &mut wrong.change {
+            *project = id(12);
+        }
+        assert_eq!(encode(wrong), Err(bad));
+        let mut empty = r.clone();
+        if let Change::Put { content, .. } = &mut empty.change {
+            *content = Box::default();
+        }
+        assert_eq!(encode(empty), Err(bad));
+        assert_eq!(
+            encode(Record {
+                task: 4,
+                ..r.clone()
+            }),
+            Err(bad)
+        );
+        assert_eq!(
+            encode(Record {
+                position: boundary(12),
+                ..r.clone()
+            }),
+            Err(bad)
+        );
+        assert_eq!(
+            encode(Record {
+                change: Change::Delete {
+                    project: id(11),
+                    payload: vec![1].into()
+                },
+                ..r
+            }),
+            Err(bad)
+        );
+        assert_eq!(
+            q.encode(head(), request, Ok(EventAnswer::Installed([0; 32]))),
+            Err(bad)
+        );
+        for (error, expected) in [
+            (EventError::Cursor, Outcome::CursorInvalid),
+            (EventError::Invalid, Outcome::QueryInvalid),
+            (EventError::Denied, Outcome::Denied),
+            (EventError::Decision(Reason::Denied), Outcome::Denied),
+            (EventError::Decision(Reason::StaleBase), Outcome::Unknown),
+            (EventError::Inconsistent, Outcome::Unknown),
+        ] {
+            assert_eq!(q.encode(head(), request, Err(error)), Err(expected));
+        }
+    }
+
+    #[test]
+    fn search_uses_exact_finite_big_endian_scores_and_preserves_the_optional_filter() {
+        for (tag, n) in [(0, 512), (31, 1536)] {
+            let input = search(21, tag, 1, n);
+            if n == 1536 {
+                assert_eq!(api(&input).body.len(), ahadb_gateway::QUERY_BODY_BYTES);
+            }
+            let (q, request) = parsed(&input);
+            assert_eq!(q.task(), None);
+            assert!(
+                matches!(q.bind(head(),id(9)), EventQuery::Search{model,tag:t,embedding,k:1,access} if model==id(21) && t==Id::new(tag)&&embedding.len()==4*n && !access.dispatch)
+            );
+            let hit = |score| EventHit {
+                task: 3,
+                revision: 4,
+                stamp: -5,
+                score,
+            };
+            let encode =
+                |hits: Vec<_>| q.encode(head(), request, Ok(EventAnswer::Hits(hits.into())));
+            assert_eq!(result(&encode(vec![]).unwrap()), [2]);
+            let mut expected = vec![2];
+            expected.extend(3u16.to_be_bytes());
+            expected.extend(4u32.to_be_bytes());
+            expected.extend((-5i64).to_be_bytes());
+            expected.extend((-0.625f64).to_be_bytes());
+            assert_eq!(result(&encode(vec![hit(-0.625)]).unwrap()), expected);
+            assert_eq!(encode(vec![hit(0.), hit(1.)]), Err(Outcome::Unknown));
+            assert_eq!(encode(vec![hit(f64::INFINITY)]), Err(Outcome::Unknown));
+        }
+    }
+
+    #[test]
+    fn signed_cursors_bind_the_entire_stream_and_authority_but_not_election_or_attempt_number() {
+        let (first, request) = parsed(&watch(&[]));
+        first.verify(authority(), request).unwrap();
+        assert!(
+            matches!(first.bind(head(),id(9)),EventQuery::Watch{access,previous:None,limit:1} if !access.dispatch)
+        );
+        let initial = result(
+            &first
+                .encode(head(), request, Ok(page(8, boundary(8), vec![])))
+                .unwrap(),
+        );
+        assert_eq!((initial[0], initial.len()), (3, 113));
+        let token = &initial[25..];
+        // Independent fixture from Python hmac.digest with the same canonical fields.
+        assert_eq!(
+            &token[56..],
+            binary(b"09f1f4c89072b5229ed68d4863f67501fcdcdcac00f9851ece4d5ccce7de7cf8").unwrap()
+        );
+        let (next, mut current) = parsed(&watch(token));
+        current.key.request = id(900);
+        assert!(
+            matches!(next.bind(head(),id(9)),EventQuery::Watch{access,previous:Some(t),limit:1} if !access.dispatch && t==token[..56])
+        );
+        next.verify(authority(), current).unwrap();
+        next.verify(
+            Authority {
+                owner: id(3),
+                owner_epoch: 2,
+                ..authority()
+            },
+            current,
+        )
+        .unwrap();
+        for i in 0..12 {
+            let mut a = authority();
+            match i {
+                0 => a.scope.deployment = id(77),
+                1 => a.scope.tenant = id(77),
+                2 => a.scope.database = id(77),
+                3 => a.scope.branch = id(77),
+                4 => a.scope.incarnation = id(77),
+                5 => a.scope.generation = id(77),
+                6 => a.group = id(77),
+                7 => a.group_incarnation = id(77),
+                8 => a.policy_epoch += 1,
+                9 => a.acl_version += 1,
+                10 => a.schema_version += 1,
+                _ => a.placement_epoch += 1,
+            }
+            assert_eq!(next.verify(a, current), Err(Outcome::CursorInvalid));
+        }
+        for key in [
+            Key {
+                subject: id(14),
+                ..current.key
+            },
+            Key {
+                epoch: 4,
+                ..current.key
+            },
+        ] {
+            assert_eq!(
+                next.verify(authority(), Request { key, ..current }),
+                Err(Outcome::CursorInvalid)
+            );
+        }
+        let (other, req) = parsed(&payload(3, 12, token));
+        assert_eq!(other.verify(authority(), req), Err(Outcome::CursorInvalid));
+        for byte in [0, 8, 16, 20, 25, 55, 56, 87] {
+            let mut bad = token.to_vec();
+            bad[byte] ^= 1;
+            let (q, r) = parsed(&watch(&bad));
+            assert_eq!(q.verify(authority(), r), Err(Outcome::CursorInvalid));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_errors_are_rejected_after_current_project_checks_and_before_any_read() {
+        let mut router = router()
+            .with_projects(|_, _, p, _| p == id(11))
+            .with_cursor_key([19; 32])
+            .unwrap();
+        let _inbox = router
+            .register(group(), authority().scope, n(16), n(1), n(1))
+            .unwrap();
+        let service = Arc::new(router);
+        for width in [1, 56, 87, 88, 89] {
+            refused(
+                &service,
+                api(&watch(&vec![0; width])),
+                Outcome::CursorInvalid,
+            )
+            .await;
+        }
+        refused(&service, api(&payload(3, 12, &[0; 88])), Outcome::Denied).await;
+        let (q, r) = parsed(&watch(&[]));
+        let data = result(
+            &q.encode(head(), r, Ok(page(8, boundary(8), vec![])))
+                .unwrap(),
+        );
+        // This credential names the same subject, but the issuer changed keys.
+        refused(&service, api(&watch(&data[25..])), Outcome::CursorInvalid).await;
+    }
+
+    #[test]
+    fn a_cursor_is_never_minted_for_a_partial_inconsistent_or_foreign_page() {
+        let (q, r) = parsed(&watch(&[]));
+        let answer = |value| q.encode(head(), r, Ok(value));
+        let event = record();
+        let response = answer(page(8, event.position, vec![event.clone()])).unwrap();
+        assert!(response.len() <= ahadb_gateway::QUERY_RESULT_BYTES);
+        let data = result(&response);
+        assert_eq!(data.len(), 113 + 46 + event.change.encode().unwrap().len());
+        assert_eq!(&data[1..25], &data[25..49]);
+        assert_eq!(&data[9..25], &data[113..129]);
+        let mut foreign = event.clone();
+        foreign.request.key.subject = id(31);
+        let mut invalid = page(8, boundary(8), vec![]);
+        if let EventAnswer::Page { resume, .. } = &mut invalid {
+            resume[23] ^= 1;
+        }
+        for bad in [
+            invalid,
+            page(10, boundary(10), vec![]),
+            page(8, boundary(7), vec![]),
+            page(8, event.position, vec![]),
+            page(8, event.position, vec![event.clone(), event.clone()]),
+            page(8, event.position, vec![foreign]),
+            page(7, boundary(7), vec![event]),
+        ] {
+            assert_eq!(answer(bad), Err(Outcome::Unknown));
+        }
+    }
+}

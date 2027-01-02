@@ -1,4 +1,5 @@
 use super::*;
+use ahadb_transaction::{EventAnswer, EventError, EventQuery, Head};
 
 /// A trusted owner may only answer with the result of this item's own fresh
 /// lookup. Dropping without an answer, including during shutdown, means UNKNOWN.
@@ -26,14 +27,9 @@ impl Item {
     fn allowed(&self, right: Access) -> bool {
         self.payload
             .as_ref()
-            .and_then(Payload::event)
-            .is_none_or(|event| {
-                (self.projects)(
-                    self.route,
-                    self.work.request().key.subject,
-                    event.project(),
-                    right,
-                )
+            .and_then(Payload::project)
+            .is_none_or(|project| {
+                (self.projects)(self.route, self.work.request().key.subject, project, right)
             })
     }
 
@@ -56,6 +52,31 @@ impl Item {
             (Some(Payload::Event(write)), Access::Write) => Some(write),
             _ => None,
         }
+    }
+
+    /// Bind client-visible reads to the owner's confirmed head. Never issue
+    /// local consumer installation or delivery on behalf of an API caller.
+    pub fn event_query(&self, head: Head) -> Option<EventQuery> {
+        match &self.payload {
+            Some(Payload::Read(read)) if head.authority == self.route => {
+                Some(read.bind(head, self.work.request().key.subject))
+            }
+            _ => None,
+        }
+    }
+
+    /// Correlation of this exact pending query and ReadId is the trusted
+    /// owner's responsibility. The immutable grant must still be current.
+    pub fn complete_query(self, head: Head, answer: Result<EventAnswer, EventError>) {
+        let Some(Payload::Read(read)) = &self.payload else {
+            return;
+        };
+        let result = match self.current() {
+            Ok(route) if route == head.authority => read.encode(head, self.work.request(), answer),
+            Err(Reject::Denied) => Err(Outcome::Denied),
+            _ => Err(Outcome::Unknown),
+        };
+        let _ = self.reply.send(result);
     }
 
     /// Used for transactions, explicit cancellations and original receipt
@@ -91,7 +112,7 @@ impl Item {
     /// The owner supplies the exact authority and correlated authoritative
     /// lookup. Re-check policy, owner, generation and deadline at disclosure.
     pub fn complete(self, authority: Authority, decision: Decision) {
-        if decision.lookup != self.receipt() {
+        if self.work.action() == Access::Query || decision.lookup != self.receipt() {
             return;
         }
         let result = match self.current() {
@@ -117,28 +138,38 @@ impl Item {
     }
 }
 
-/// Single consumer. Alternate ready writes with resolution traffic, leaving
-/// each lane its own queue. All buffered items still own their admission slots.
+#[derive(Clone, Copy)]
+enum Lane {
+    Control,
+    Data,
+    Query,
+}
+
+/// One bounded turn per ready lane. A query never waits in the receipt
+/// queue. All buffered items still own their admission slots.
 pub struct Inbox {
     data: mpsc::Receiver<Item>,
+    queries: mpsc::Receiver<Item>,
     control: mpsc::Receiver<Item>,
     ready: Arc<Notify>,
     held: Option<Item>,
-    prefer_control: bool,
+    lane: Lane,
 }
 
 impl Inbox {
     pub(super) fn new(
         data: mpsc::Receiver<Item>,
+        queries: mpsc::Receiver<Item>,
         control: mpsc::Receiver<Item>,
         ready: Arc<Notify>,
     ) -> Self {
         Self {
             data,
+            queries,
             control,
             ready,
             held: None,
-            prefer_control: true,
+            lane: Lane::Control,
         }
     }
 
@@ -152,13 +183,29 @@ impl Inbox {
     /// Preserve arrival order on contention. The caller can shrink the limit,
     /// for example when the remaining tenant quota is smaller than the SQL cap.
     pub fn take(&mut self, limit: NonZeroU8) -> Vec<Item> {
-        if self.prefer_control
-            && let Ok(item) = self.control.try_recv()
-        {
-            self.prefer_control = false;
-            return vec![item];
+        for _ in 0..3 {
+            let batch = match self.lane {
+                Lane::Control => {
+                    self.lane = Lane::Data;
+                    self.control.try_recv().into_iter().collect()
+                }
+                Lane::Data => {
+                    self.lane = Lane::Query;
+                    self.writes(limit)
+                }
+                Lane::Query => {
+                    self.lane = Lane::Control;
+                    self.queries.try_recv().into_iter().collect()
+                }
+            };
+            if !batch.is_empty() {
+                return batch;
+            }
         }
-        self.prefer_control = true;
+        Vec::new()
+    }
+
+    fn writes(&mut self, limit: NonZeroU8) -> Vec<Item> {
         let mut batch = Vec::new();
         let mut budget = EventWrite::BATCH_BYTES;
         while batch.len() < usize::from(limit.get()).min(ahadb_owner::MAX_MEMBERS) {
@@ -173,12 +220,6 @@ impl Inbox {
             budget -= charge;
             batch.push(next);
         }
-        if batch.is_empty()
-            && let Ok(item) = self.control.try_recv()
-        {
-            self.prefer_control = false;
-            batch.push(item);
-        }
         batch
     }
 }
@@ -186,9 +227,14 @@ impl Inbox {
 fn conflict(left: &Item, right: &Item) -> bool {
     let a = left.payload.as_ref().expect("write lane");
     let b = right.payload.as_ref().expect("write lane");
-    let scope = |p: &Payload| p.event().map(|e| (e.project(), e.request().key.subject));
-    scope(a) != scope(b)
-        || a.claim().task == b.claim().task
-        || a.claim().operation == b.claim().operation
+    let scope = |p: &Payload, item: &Item| {
+        p.project()
+            .map(|project| (project, item.work.request().key.subject))
+    };
+    let claim_a = a.claim().expect("write lane");
+    let claim_b = b.claim().expect("write lane");
+    scope(a, left) != scope(b, right)
+        || claim_a.task == claim_b.task
+        || claim_a.operation == claim_b.operation
         || left.work.request().key == right.work.request().key
 }

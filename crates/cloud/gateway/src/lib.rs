@@ -25,12 +25,17 @@ use wire::Failure;
 
 pub const BODY_BYTES: usize = 64 * 1024;
 pub const RESULT_BYTES: usize = 16 * 1024;
+/// Exact JSON envelope, including twice the maximum 1,536-dimensional
+/// search input. A page returns at most one attachment plus signed cursor.
+pub const QUERY_BODY_BYTES: usize = 18 + 2 * (1 + 16 + 16 + 16 + 2 + 6144);
+pub const QUERY_RESULT_BYTES: usize = 17 * 1024;
 pub const HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_STREAMS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Transaction,
+    Query,
     Lookup,
     Cancel,
 }
@@ -68,6 +73,8 @@ pub enum Outcome {
     Unknown,
     Cancelled,
     IdentityMismatch,
+    CursorInvalid,
+    QueryInvalid,
     Retired,
 }
 
@@ -84,7 +91,8 @@ pub trait Backend: Send + Sync + 'static {
         deadline: Instant,
     ) -> impl Future<Output = Option<Grant<Self::Proof>>> + Send;
 
-    /// Return the exact nonempty JSON result (at most RESULT_BYTES) only after
+    /// Return the exact nonempty JSON (QUERY_RESULT_BYTES for queries,
+    /// RESULT_BYTES for transactions and identity resolution) only after
     /// satisfying the requested operation's durability and visibility contract.
     fn dispatch(
         &self,
@@ -117,6 +125,7 @@ pub struct Gateway<B> {
     draining: watch::Sender<()>,
     authentication: Semaphore,
     transactions: Arc<Pool>,
+    queries: Arc<Pool>,
     resolution: Arc<Pool>,
 }
 
@@ -152,6 +161,7 @@ impl<B: Backend> Gateway<B> {
             draining: watch::channel(()).0,
             authentication: Semaphore::new(limits.authentication.get().into()),
             transactions: Pool::new(limits.transactions),
+            queries: Pool::new(limits.transactions),
             resolution: Pool::new(limits.resolution),
         })
     }
@@ -160,6 +170,12 @@ impl<B: Backend> Gateway<B> {
     /// write barrier. Includes detached work and retained output buffers.
     pub fn in_flight(&self) -> (u16, u16) {
         (self.transactions.used(), self.resolution.used())
+    }
+
+    /// Independent pool with the transaction pool's node/tenant/database
+    /// dimensions. A query never spends a receipt or transaction slot.
+    pub fn queries_in_flight(&self) -> u16 {
+        self.queries.used()
     }
 
     pub fn begin_drain(&self) {
@@ -193,6 +209,7 @@ impl<B: Backend> Gateway<B> {
         };
         let pool = match head.action {
             Action::Transaction => &self.transactions,
+            Action::Query => &self.queries,
             Action::Lookup | Action::Cancel => &self.resolution,
         };
         let ticket = pool.reserve(scope).ok_or(Failure::Busy)?;
@@ -234,7 +251,12 @@ impl<B: Backend> Gateway<B> {
                 .dispatch(command, proof)
                 .await
                 .map_err(Failure::Backend)?;
-            if data.is_empty() || data.len() > RESULT_BYTES {
+            let limit = if action == Action::Query {
+                QUERY_RESULT_BYTES
+            } else {
+                RESULT_BYTES
+            };
+            if data.is_empty() || data.len() > limit {
                 return Err(Failure::Backend(Outcome::Unknown));
             }
             Ok(Bytes::from_owner(Retained {

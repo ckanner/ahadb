@@ -11,6 +11,8 @@ struct Round {
     verified: Option<(Head, bool)>,
     barrier: Option<ReadId>,
     items: Vec<Item>,
+    // A public data read owns one fresh barrier. It cannot become a lookup.
+    query: Option<(Head, Item)>,
 }
 
 pub(super) struct Flow {
@@ -55,7 +57,10 @@ impl Flow {
             return refuse(inbox.take(self.width));
         }
         let round = &mut self.round;
-        if round.barrier.is_some() || status.applied != status.progress.last_index {
+        if round.barrier.is_some()
+            || round.query.is_some()
+            || status.applied != status.progress.last_index
+        {
             return Step::Break(false);
         }
         if !round.items.is_empty() {
@@ -90,6 +95,12 @@ impl Flow {
         if items.iter().any(|item| item.current() != Ok(route)) {
             return refuse(items);
         }
+        round.verified = None;
+        if let Some(query) = first.event_query(head) {
+            let item = items.into_iter().next().expect("one query per turn");
+            round.query = Some((head, item));
+            return Step::Continue(Plan::ReadEvent(Box::new(query)));
+        }
         let plan = if first.is_cancel() {
             Plan::Cancel(route, first.receipt())
         } else if first.event_write().is_some() {
@@ -116,8 +127,6 @@ impl Flow {
             Plan::Receipts(vec![first.receipt()])
         };
         round.items = items;
-        // A cached approved head can never prove a receipt or survive a proposal.
-        round.verified = None;
         Step::Continue(plan)
     }
 
@@ -143,7 +152,7 @@ impl Flow {
         };
         if self.align(status) {
             self.round
-                .accept(out.read, out.answer, out.receipts, self.local)?;
+                .accept(out.read, out.answer, out.receipts, out.events, self.local)?;
         }
         Ok(Turn {
             again: true,
@@ -172,12 +181,26 @@ impl Round {
             std::result::Result<Answer, ahadb_transaction::Reject>,
         )>,
         receipts: Option<Receipts>,
+        events: Option<(ReadId, std::result::Result<EventAnswer, EventError>)>,
         local: Id,
     ) -> Result<()> {
         if let Some(id) = read
             && (id.term != self.term || self.barrier.replace(id).is_some())
         {
             return Err(Error::Inconsistent);
+        }
+        if (self.query.is_some() || events.is_some()) && (answer.is_some() || receipts.is_some()) {
+            return Err(Error::Inconsistent);
+        }
+        if let Some((id, result)) = events {
+            self.correlate(id)?;
+            let (head, item) = self.query.take().ok_or(Error::Inconsistent)?;
+            // A successful read used exactly this head under ledger authorization.
+            // On any failure force the next attempt to inspect the group again.
+            if result.is_ok() {
+                self.verified = Some((head, true));
+            }
+            item.complete_query(head, result);
         }
         if let Some((id, answer)) = answer {
             self.correlate(id)?;

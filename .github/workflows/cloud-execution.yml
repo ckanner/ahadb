@@ -41,7 +41,7 @@ jobs:
               consensus-network 1
           - lane: transactions
             suites: |
-              event-service 1
+              event-service 2
               owner-restart 1
               transaction-restart 1
               event-outbox 3
@@ -164,6 +164,7 @@ jobs:
             done
           fi
           if [[ "$PROBE" == event-service ]]; then
+            test "$(grep -Fxc 'EVENT_READ dim=1536 paged=stable revoke=denied delete=checked' "$report")" = 1
             test "$(grep -Fxc 'EVENT_CLAIM tls=h2 concurrent=3 revoked=denied replay=exact cancel=checked' "$report")" = 1
           fi
           if [[ "$PROBE" == rotation-restart ]]; then

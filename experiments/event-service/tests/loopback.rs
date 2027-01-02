@@ -150,13 +150,16 @@ fn installed(permit: Arc<AtomicBool>) -> (Arc<Service>, Inbox) {
         cat.observe(((index + 1) as u64).try_into().unwrap(), fact)
             .unwrap();
     }
-    let mut router =
-        Service::new(cat.clone(), token).with_projects(move |route, subject, project, _| {
+    let mut router = Service::new(cat.clone(), token)
+        .with_projects(move |route, subject, project, right| {
             permit.load(Ordering::SeqCst)
                 && route == authority()
                 && subject == id(9)
-                && project == id(200)
-        });
+                && (project == id(200)
+                    || (project == id(201) && right == ahadb_catalog::Access::Query))
+        })
+        .with_cursor_key([57; 32])
+        .unwrap();
     let inbox = router
         .register(group(), a.scope, n(16), n(16), n(16))
         .unwrap();
@@ -281,6 +284,9 @@ impl Cluster {
     }
     fn run(&mut self, n: u64, event: Input) -> bool {
         let turn = self.step(n, event);
+        self.deliver(turn)
+    }
+    fn deliver(&mut self, turn: Turn) -> bool {
         let mut q = VecDeque::from(turn.packets);
         let mut turns = 0;
         while let Some(packet) = q.pop_front() {
@@ -459,7 +465,7 @@ impl Client {
 
     async fn close(self) {
         timeout(Duration::from_secs(5), async {
-            while self.gateway.in_flight() != (0, 0) {
+            while self.gateway.in_flight() != (0, 0) || self.gateway.queries_in_flight() != 0 {
                 tokio::task::yield_now().await;
             }
             self.gateway.begin_drain();
@@ -607,4 +613,241 @@ async fn multiplexed_events_require_proof_and_a_live_grant_through_recovery() {
     .await
     .unwrap();
     println!("EVENT_CLAIM tls=h2 concurrent=3 revoked=denied replay=exact cancel=checked");
+}
+
+mod reads {
+    use super::*;
+    use ahadb_transaction::Change;
+    use sha2::{Digest as _, Sha256};
+
+    fn vector(first: f32) -> Vec<u8> {
+        let mut vector = vec![0; 6144];
+        vector[..4].copy_from_slice(&first.to_le_bytes());
+        vector
+    }
+    fn input(task: u16, first: f32, tag: u128) -> EventWrite {
+        EventWrite::new(
+            key(task),
+            claim(task),
+            Change::Put {
+                project: id(200),
+                model: id(201),
+                tag: id(tag),
+                content: vec![task as u8; 768].into(),
+                embedding: vector(first).into(),
+                payload: vec![task as u8; 768].into(),
+            },
+        )
+        .unwrap()
+    }
+    fn api(op: u8, project: u128, params: &[u8]) -> (Attempt, Vec<u8>) {
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(500);
+        let mut data = vec![op];
+        data.extend(project.to_be_bytes());
+        data.extend(params);
+        let encoded = hex(&data);
+        let fingerprint = Sha256::new()
+            .chain_update(b"ahadb/query/1\0")
+            .chain_update(&data)
+            .finalize()
+            .into();
+        (
+            Attempt {
+                key: key(NEXT.fetch_add(1, Ordering::Relaxed)),
+                fingerprint,
+            },
+            format!(r#"{{"event_query":"{encoded}"}}"#).into_bytes(),
+        )
+    }
+    fn search(tag: u128, first: f32) -> (Attempt, Vec<u8>) {
+        let mut params = 201u128.to_be_bytes().to_vec();
+        params.extend(tag.to_be_bytes());
+        params.extend(2u16.to_be_bytes());
+        params.extend(vector(first));
+        let call = api(2, 200, &params);
+        assert_eq!(call.1.len(), ahadb_gateway::QUERY_BODY_BYTES);
+        call
+    }
+    fn row(project: u128) -> (Attempt, Vec<u8>) {
+        api(1, project, &1u16.to_be_bytes())
+    }
+    fn page(token: &[u8]) -> (Attempt, Vec<u8>) {
+        api(3, 200, token)
+    }
+    async fn read(
+        client: &Client,
+        cluster: &mut Cluster,
+        (req, body): (Attempt, Vec<u8>),
+        cut: u64,
+    ) -> Vec<u8> {
+        let before = cluster.applied();
+        let (reply, _) = client.queue("query", req, body).await;
+        cluster.poll();
+        let json = received(reply, 200).await;
+        assert!(json.len() <= ahadb_gateway::QUERY_RESULT_BYTES);
+        assert_eq!(cluster.applied(), before);
+        let data = json
+            .strip_prefix(&format!(r#"{{"cut":"{cut}","event_result":""#))
+            .unwrap()
+            .strip_suffix(r#""}"#)
+            .unwrap();
+        assert!(data.len().is_multiple_of(2));
+        assert!(
+            data.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        (0..data.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&data[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    async fn rejected(client: &Client, (req, body): (Attempt, Vec<u8>), status: u16, reason: &str) {
+        let (reply, _) = client.send("query", req, body).await;
+        assert_eq!(
+            received(reply, status).await,
+            format!(r#"{{"code":"{reason}"}}"#)
+        );
+    }
+    fn check_record(record: &[u8], original: &EventWrite, cut: u64, member: u32) {
+        assert_eq!(record[..8], cut.to_be_bytes());
+        assert_eq!(record[8..12], member.to_be_bytes());
+        assert_eq!(record[12..16], 0u32.to_be_bytes());
+        assert_eq!(record[16..18], original.claim().task.to_be_bytes());
+        assert_eq!(
+            record[18..22],
+            (original.claim().expected + 1).to_be_bytes()
+        );
+        assert_eq!(
+            record[30..46],
+            original.claim().operation.get().to_be_bytes()
+        );
+        assert_eq!(record[46..], original.bytes()[22..]);
+    }
+    fn check_page(page: &[u8], upper: u64, end: bool) -> &[u8] {
+        assert_eq!(page[0], 3);
+        assert_eq!(page[1..9], upper.to_be_bytes());
+        assert_eq!(page[1..25], page[25..49]);
+        assert_eq!(page[17..25] == [255; 8], end);
+        if end {
+            assert_eq!(page[9..17], upper.to_be_bytes());
+        } else {
+            assert_eq!(page[9..25], page[113..129]);
+        }
+        &page[25..113]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn private_rows_exact_cosine_and_signed_snapshot_pages_survive_reopen() {
+        timeout(Duration::from_secs(120), async {
+            let dir = tempfile::tempdir().unwrap();
+            let origin = seed();
+            let mut group = Cluster::open(dir.path(), &origin, None);
+            let client = connect(&group).await;
+            assert_eq!(read(&client, &mut group, row(200), 0).await, [1]);
+            let genesis = read(&client, &mut group, page(&[]), 0).await;
+            assert_eq!(genesis.len(), 113);
+            let start = check_page(&genesis, 0, true);
+            for private in [4, 5, 6] {
+                rejected(
+                    &client,
+                    api(private, 200, b"/not/public"),
+                    422,
+                    "QUERY_INVALID",
+                )
+                .await;
+            }
+            let first = input(1, 1., 202);
+            let second = input(2, -1., 203);
+            let (a, _) = client
+                .queue("transaction", first.request(), evidence(&first))
+                .await;
+            let (b, _) = client
+                .queue("transaction", second.request(), evidence(&second))
+                .await;
+            group.poll();
+            received(a, 200).await;
+            received(b, 200).await;
+
+            let raw = read(&client, &mut group, row(200), 1).await;
+            assert_eq!(raw[0], 1);
+            check_record(&raw[1..], &first, 1, 0);
+            assert_eq!(read(&client, &mut group, row(201), 1).await, [1]);
+            let all = read(&client, &mut group, search(0, 1.), 1).await;
+            assert_eq!(all.len(), 1 + 2 * 22);
+            assert_eq!(all[0], 2);
+            assert_eq!(all[1..7], raw[17..23]);
+            assert_eq!(all[7..15], raw[23..31]);
+            assert_eq!(all[15..23], 1.0f64.to_be_bytes());
+            assert_eq!(all[23..25], 2u16.to_be_bytes());
+            assert_eq!(all[37..45], (-1.0f64).to_be_bytes());
+            let filtered = read(&client, &mut group, search(203, 1.), 1).await;
+            assert_eq!(&filtered[1..], &all[23..]);
+            assert_eq!(read(&client, &mut group, search(204, 1.), 1).await, [2]);
+            let (req, body) = search(0, 0.);
+            let (invalid, _) = client.queue("query", req, body).await;
+            group.poll();
+            assert_eq!(received(invalid, 422).await, r#"{"code":"QUERY_INVALID"}"#);
+
+            let frozen = read(&client, &mut group, page(start), 1).await;
+            let token = check_page(&frozen, 1, false);
+            assert_eq!(&frozen[113..], &raw[1..]);
+            rejected(&client, api(3, 201, token), 409, "CURSOR_INVALID").await;
+            let mut changed = token.to_vec();
+            changed[55] ^= 1;
+            rejected(&client, page(&changed), 409, "CURSOR_INVALID").await;
+            let late = input(3, 1., 204);
+            client.event(&mut group, "transaction", &late, 200).await;
+            client.close().await;
+            let prior = group.close();
+
+            let mut group = Cluster::open(dir.path(), &origin, Some(prior));
+            let client = connect(&group).await;
+            let next = read(&client, &mut group, page(token), 2).await;
+            let end = check_page(&next, 1, true);
+            check_record(&next[113..], &second, 1, 1);
+            assert_eq!(read(&client, &mut group, page(token), 2).await, next);
+            let fresh = read(&client, &mut group, page(end), 2).await;
+            let high = check_page(&fresh, 2, true);
+            check_record(&fresh[113..], &late, 2, 0);
+
+            let (req, body) = row(200);
+            let (reply, _) = client.queue("query", req, body).await;
+            let started = group.step(1, Input::Poll);
+            assert!(!started.packets.is_empty());
+            assert_eq!(client.gateway.queries_in_flight(), 1);
+            group.permit.store(false, Ordering::SeqCst);
+            group.deliver(started);
+            group.poll();
+            assert_eq!(received(reply, 403).await, DENIED);
+            rejected(&client, page(high), 403, "DENIED").await;
+            group.permit.store(true, Ordering::SeqCst);
+
+            let delete = EventWrite::new(
+                key(20),
+                Claim {
+                    task: 1,
+                    expected: 1,
+                    operation: id(8000),
+                },
+                Change::Delete {
+                    project: id(200),
+                    payload: vec![42].into(),
+                },
+            )
+            .unwrap();
+            client.event(&mut group, "transaction", &delete, 200).await;
+            assert_eq!(read(&client, &mut group, row(200), 3).await, [1]);
+            assert_eq!(read(&client, &mut group, search(202, 1.), 3).await, [2]);
+            let deleted = read(&client, &mut group, page(high), 3).await;
+            let last = check_page(&deleted, 3, true);
+            check_record(&deleted[113..], &delete, 3, 0);
+            let empty = read(&client, &mut group, page(last), 3).await;
+            assert_eq!(empty.len(), 113);
+            assert_eq!(check_page(&empty, 3, true), last);
+            client.close().await;
+        })
+        .await
+        .unwrap();
+        println!("EVENT_READ dim=1536 paged=stable revoke=denied delete=checked");
+    }
 }

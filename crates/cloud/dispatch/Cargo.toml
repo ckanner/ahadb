@@ -10,6 +10,9 @@ ahadb-catalog = { path = "../catalog" }
 ahadb-gateway = { path = "../gateway" }
 ahadb-owner = { path = "../owner" }
 ahadb-transaction = { path = "../transaction" }
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["non-fips"] }
+sha2.workspace = true
+zeroize = "=1.9.2"
 tokio = { version = "=1.55.1", features = ["sync", "time"] }
 
 [dev-dependencies]
