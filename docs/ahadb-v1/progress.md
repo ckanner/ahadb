@@ -2,14 +2,14 @@
 
 [阶段与任务](roadmap.md) · [Milestones](https://github.com/ckanner/ahadb/milestones) · [评审问题](review.md) · [历史实验](verification.md)
 
-2027-01-01 UTC，T30 独立节点进程送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
+2027-01-01 UTC，T32 三节点与跨进程查证送审时的快照。分支合入、单机通过、云上认证、Mesh 替换四种状态分别核验。当前生产切换结论为 **未准入**。
 
 | 阶段 | 状态 | 已有证据 | 下一项必须通过的检查 |
 |---|---|---|---|
-| [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 的 f949e1c 工具 81 项通过，425/425 语句、196/196 分支。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
+| [M0](https://github.com/ckanner/ahadb/issues/2) | 复核中 | [#1](https://github.com/ckanner/ahadb/pull/1) 以 7525f37 合入，30/30 检查通过，原有 85 个生产文件逐文件四项满分；[#10](https://github.com/ckanner/ahadb/pull/10) 以 18e83d5 合入，33/33。[#11](https://github.com/ckanner/ahadb/pull/11) 设计以 52f511b 合入，8 通过、11 按范围跳过。设计、版本及原始证据分别归档 | 各 PR 的最终树、完整 Linux 证据和两轮审查。许可证未授予，不发布软件包 |
 | [M1](https://github.com/ckanner/ahadb/issues/3) | 隔离验证中 | [旧 Raft 差分](raft-replay.md)、[快照实验](snapshot-probe.md)、[协议反例](protocol-models.md)。[本地合成业务](../../experiments/mesh-acceptance/README.md)、[Turso](../../experiments/turso-boundary/README.md)、[Raft Engine](../../experiments/raft-durability/README.md)、[RocksDB](../../experiments/rocks-durability/README.md) 和 [SlateDB](../../experiments/slate-readiness/README.md) 已分开验证 | T10–T14 逐项验收，旧原型和内核单测不能证明新协议可用 |
 | [M2](https://github.com/ckanner/ahadb/issues/4) | 局部实现 | [持久化、复制与任务条件写](quorum.md)已在本机验证。出现两种不同的失联结局 | 持久多数派、拒绝旧负责人、查证与崩溃恢复 |
-| [M3](https://github.com/ckanner/ahadb/issues/5) | 局部实现 | [外部网关与内部双向流](network-io.md)已通过独立连接测试 | 新运行时多主机、多租户、并行事务与 SDK 验收 |
+| [M3](https://github.com/ckanner/ahadb/issues/5) | 局部实现 | [外部网关与内部双向流](network-io.md)已完成固定三投票进程和双 SDK 本地联验 | 新运行时多主机、多租户、并行事务与 SDK 验收 |
 | [M4](https://github.com/ckanner/ahadb/issues/6) | NOT_RUN | 已有对象合同作为负对照 | 连续归档、断桶换主、配额耗尽、恢复与回切 |
 | [M5](https://github.com/ckanner/ahadb/issues/7) | NOT_RUN | Kubernetes 拓扑已设计 | 本地集群、EKS/S3、VKE/TOS 分别核验 |
 | [M6](https://github.com/ckanner/ahadb/issues/8) | NOT_RUN | Mesh 只读盘点和小样 | 真实适配器、旁路差分、切换演练与观察窗口 |
@@ -173,6 +173,14 @@ TiKV Raft Engine 使用 e7a2224b 与标准文件实现，Raft 数据类型固定
 ## T30 独立节点进程
 
 [ahadb-node](../../crates/cloud/node/README.md)串起唯一物理基线、可信配置摘要、三票独立启动代、双向 TLS 和外部 HTTPS。启动时严格区分创建与已隔离卷重开。单元覆盖单独校验，实际三进程与客户端流量另验。当前尚无自动签发世代、真正外部进度托管以及轮换和归档调度。
+
+## T32 三节点与跨进程查证
+
+[三进程验收](../../clients/README.md)使用正式的 ahadb-node、Python 和 Node，在本机回环通过 TLS 操作同一库。8 笔并发含一对争用，两个租户复用业务与请求号。丢弃一份真实成功响应并强杀原主，两种语言分别在新主查得 9 份一致回执。再失一票后写、强读与取消均无确认。三份原卷隔离重启后跨租户核对 11 份原始结果以及取消和新写。
+
+保留一次真实失败。早期同机 50 ms tick 重复到第 5 轮，三机重启后请求 26 的最后一次条件更新得到服务端 `UNKNOWN`。原始执行没有任期证据，不能确定唯一原因。增加记录后同配置 8 轮成功。另在隔离的观测构建中暂停两票，观测到一票已追加但未提交，随后在同一任期失去主角色，回给客户端 `UNKNOWN`，恢复后查到 `COMMITTED`。新合同等内核确认两票暂停，不修改 5 秒请求时限，保留重启后成功更新的硬断言。新增的独立暂停用例必须取得服务端的明确未知结果，再用原身份查证或封住迟到写。测试固定 150 ms tick，为同机多卷刷盘留出 1.5 秒最小选举间隔。计时不代表云上承诺。
+
+生产接管、实云、Mesh 业务迁移及断桶长测单独验收。
 
 ## 更新方式
 
