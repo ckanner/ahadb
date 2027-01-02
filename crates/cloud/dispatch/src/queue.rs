@@ -32,8 +32,22 @@ impl Item {
     /// Used for transactions, explicit cancellations and original receipt
     /// queries alike. No proposal response can substitute for the lookup.
     pub fn lookup(&self) -> Query {
-        let request = self.work.request();
+        let ahadb_transaction::Lookup {
+            scope,
+            subject,
+            request,
+        } = self.receipt();
         Query::Lookup {
+            scope,
+            subject,
+            request,
+        }
+    }
+
+    /// Preserve authenticated authority, principal and identity before ReadIndex.
+    pub fn receipt(&self) -> ahadb_transaction::Lookup {
+        let request = self.work.request();
+        ahadb_transaction::Lookup {
             scope: self.route.scope,
             subject: request.key.subject,
             request,

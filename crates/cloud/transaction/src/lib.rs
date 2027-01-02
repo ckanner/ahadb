@@ -265,6 +265,30 @@ pub struct Envelope {
     pub packet: Packet,
 }
 
+/// Caller supplies the verified subject and scope independently of the key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Lookup {
+    pub scope: Scope,
+    pub subject: Id,
+    pub request: Request,
+}
+
+#[derive(Debug)]
+pub struct Decision {
+    pub lookup: Lookup,
+    pub result: std::result::Result<Answer, Reject>,
+}
+
+/// One read fence shared exclusively by the exact, previously frozen requests.
+/// Head and active are trusted routing metadata and cannot be served as rows.
+#[derive(Debug)]
+pub struct Receipts {
+    pub read: ReadId,
+    pub head: Head,
+    pub active: bool,
+    pub decisions: Box<[Decision]>,
+}
+
 #[derive(Default, Debug)]
 pub struct Output {
     pub packets: Vec<Envelope>,
@@ -273,4 +297,5 @@ pub struct Output {
     pub answer: Option<(ReadId, std::result::Result<Answer, Reject>)>,
     /// Exactly one response channel can complete a particular read barrier.
     pub events: Option<(ReadId, events::Result<EventAnswer>)>,
+    pub receipts: Option<Receipts>,
 }
