@@ -26,6 +26,7 @@ pub(super) struct Projection {
     control_reserve: u128,
     events: events::Projection,
     active: bool,
+    frozen: Option<Freeze>,
     adopted: sql::Head,
     local: RefCell<Local>,
     outcomes: BTreeMap<u64, (Digest, std::result::Result<Head, Reject>)>,
@@ -130,6 +131,7 @@ impl Projection {
             events,
             adopted,
             active: true,
+            frozen: None,
             local: RefCell::new(Local {
                 owner,
                 pinned: None,
@@ -142,6 +144,23 @@ impl Projection {
 
     pub(super) fn head(&self) -> Head {
         self.ledger.head()
+    }
+
+    fn writable(&self) -> Result<()> {
+        match self.frozen {
+            None => Ok(()),
+            Some(_) => Err(Reject::Fenced.into()),
+        }
+    }
+
+    // Apply this both before proposing and again in log order. A freeze
+    // changes neither the data cut nor the owner epoch, so an old command
+    // can still match the exact same basis after the fence.
+    fn admit(&self, action: &Action) -> Result<()> {
+        match action {
+            Action::Change(Control::Revoke(_) | Control::Activate | Control::Fence(_)) => Ok(()),
+            _ => self.writable(),
+        }
     }
 
     pub(super) fn prepare(
@@ -180,6 +199,7 @@ impl Projection {
         writes: &[Write],
         events: Option<&[EventWrite]>,
     ) -> Result<Vec<u8>> {
+        self.writable()?;
         if !self.active || node != self.head().authority.owner || base != self.head() {
             return Err(Error::Unavailable);
         }
@@ -272,7 +292,14 @@ impl Projection {
         if action.basis(head) != basis {
             return Err(Reject::Fenced.into());
         }
+        self.admit(action)?;
         match action {
+            Action::Change(Control::Freeze(id)) => {
+                self.frozen = Some(Freeze {
+                    id: *id,
+                    index: self.applied + 1,
+                });
+            }
             Action::Change(Control::Revoke(id)) => self.ledger.revoke(head.authority, *id)?,
             Action::Change(Control::Fence(id)) => {
                 if !matches!(id.get(), 1..=3) {
@@ -354,6 +381,10 @@ impl Projection {
         let head = self.head();
         let a = head.authority;
         match query {
+            Query::FreezeStatus => Ok(Answer::FreezeStatus {
+                head,
+                frozen: self.frozen,
+            }),
             Query::Inspect => Ok(Answer::View {
                 head,
                 active: self.active,

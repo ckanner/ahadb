@@ -127,6 +127,11 @@ impl Item {
                 }
                 Ok(Answer::Committed(receipt)) => Ok(receipt.json().into_boxed_slice()),
                 Ok(Answer::Cancelled) => Err(Outcome::Cancelled),
+                // The fresh barrier ruled out an admitted mutation. Keep
+                // the lookup API conservative even for a frozen database.
+                Ok(Answer::FrozenAbsent) if self.work.action() != Access::Lookup => {
+                    Err(Outcome::NotAdmitted)
+                }
                 Err(Reason::IdentityMismatch) => Err(Outcome::IdentityMismatch),
                 Err(Reason::Denied) => Err(Outcome::Denied),
                 _ => Err(Outcome::Unknown),

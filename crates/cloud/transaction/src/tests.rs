@@ -890,6 +890,7 @@ fn explicit_control_and_cancel_frames_reject_every_truncated_prefix() {
     let p = Projection::open(s.clone()).unwrap();
     let w = write(1, 1, 0);
     for action in [
+        Action::Change(Control::Freeze(id(42))),
         Action::Change(Control::Activate),
         Action::Change(Control::Fence(Id::MIN)),
         Action::Change(Control::Revoke(w.request.key.subject)),
@@ -3176,4 +3177,257 @@ fn pending_write_targets_only_narrow_an_unknown_under_the_same_barrier() {
     assert_eq!(again.decisions[0].result, Ok(Answer::Unknown));
     assert_eq!(again.decisions[1].result, Err(Reject::Denied));
     assert_eq!(c.view(1).0, head);
+    let stop = c.node(1).control(head, Control::Freeze(id(901))).unwrap();
+    c.commit(stop);
+    let out = c.node(1).read_attempts(&issued).unwrap();
+    let after = c.batch_result(out).unwrap();
+    assert_eq!(after.decisions.len(), answers.len());
+    for (item, expected) in after.decisions.iter().zip(&answers) {
+        let next = match expected {
+            Ok(Answer::Unknown) => Ok(Answer::FrozenAbsent),
+            _ => expected.clone(),
+        };
+        assert_eq!(item.result, next);
+    }
+}
+
+#[test]
+fn freeze_requires_quorum_and_keeps_the_data_head_and_every_terminal() {
+    let mut c = Cluster::new(seed());
+    let start = c.view(1).0;
+    let w = write(1, 1, 0);
+    let out = c.node(1).write(start, &[w]).unwrap();
+    c.commit(out);
+    let h = c.view(1).0;
+    let first = c.check(1, lookup(w)).unwrap();
+    let original = write(2, 2, 0);
+    let out = c
+        .node(1)
+        .cancel(h.authority, id(90), original.request)
+        .unwrap();
+    c.commit(out);
+    let query = Query::FreezeStatus;
+    assert_eq!(
+        c.check(1, query),
+        Ok(Answer::FreezeStatus {
+            head: h,
+            frozen: None
+        })
+    );
+    let change = Control::Freeze(id(232));
+    // A caller whose read raced a completed batch must obtain a new head.
+    let out = c.node(1).control(start, change).unwrap();
+    let stale = c.commit(out);
+    assert_eq!(
+        c.check(1, Query::Outcome(stale)),
+        Ok(Answer::Applied(Err(Reject::Fenced)))
+    );
+    let out = c.node(1).control(h, change).unwrap();
+    assert!(out.answer.is_none());
+    assert!(c.node(1).status().unwrap().applied < out.admission.unwrap().index);
+    let stop = c.commit(out);
+    let expected = Answer::FreezeStatus {
+        head: h,
+        frozen: Some(Freeze {
+            id: id(232),
+            index: stop.index,
+        }),
+    };
+    assert_eq!(c.check(1, Query::Outcome(stop)), Ok(Answer::Applied(Ok(h))));
+    assert_eq!(c.check(1, query), Ok(expected.clone()));
+    assert_eq!(c.check(1, lookup(w)), Ok(first));
+    assert_eq!(c.check(1, lookup(original)), Ok(Answer::Cancelled));
+    let empty = write(3, 3, 0);
+    let before = c.node(1).status().unwrap().progress;
+    let n = c.node(1);
+    for result in [
+        n.write(h, &[empty]),
+        n.write_events(h, &[attached(4, 4, 0)]),
+        n.cancel(h.authority, id(90), empty.request),
+        n.control(h, change),
+        n.control(h, Control::Freeze(id(233))),
+    ] {
+        assert!(matches!(result, Err(Error::Rejected(Reject::Fenced))));
+    }
+    assert_eq!(c.node(1).status().unwrap().progress, before);
+    assert_eq!(c.check(1, lookup(empty)), Ok(Answer::Unknown));
+    assert_eq!(c.check(1, query), Ok(expected));
+    let unconfirmed = c.node(1).read(query).unwrap();
+    assert!(unconfirmed.answer.is_none() && unconfirmed.read.is_some());
+}
+
+#[test]
+fn freeze_also_rejects_commands_encoded_before_it_with_an_unchanged_basis() {
+    let s = seed();
+    let mut sealed = Projection::open(s.clone()).unwrap();
+    let h = sealed.head();
+    let item = write(2, 2, 0);
+    let event = attached(3, 3, 0);
+    let old = [
+        Projection::open(s.clone())
+            .unwrap()
+            .prepare(id(1), 1, h, &[item])
+            .unwrap(),
+        Projection::open(s.clone())
+            .unwrap()
+            .prepare_events(id(1), 1, h, std::slice::from_ref(&event))
+            .unwrap(),
+        Action::Cancel(id(90), item.request).encode(s.digest(), h),
+        Action::Change(Control::Freeze(id(4))).encode(s.digest(), h),
+        Action::Change(Control::Freeze(id(5))).encode(s.digest(), h),
+    ];
+    let stop = apply_command(&mut sealed, Action::Change(Control::Freeze(id(4))));
+    for data in old {
+        let at = sealed.applied + 1;
+        let t = Ticket::new(at, &data);
+        sealed.apply(s.group(), &entry(at, data)).unwrap();
+        assert_eq!(
+            sealed.read(Query::Outcome(t)),
+            Ok(Answer::Applied(Err(Reject::Fenced)))
+        );
+    }
+    assert_eq!(sealed.read(lookup(item)), Ok(Answer::Unknown));
+    assert_eq!(sealed.read(event_lookup(&event)), Ok(Answer::Unknown));
+    assert_eq!(
+        sealed.read(Query::FreezeStatus),
+        Ok(Answer::FreezeStatus {
+            head: h,
+            frozen: Some(Freeze {
+                id: id(4),
+                index: stop.index
+            })
+        })
+    );
+    let image = sealed.snapshot(s.group(), sealed.applied).unwrap();
+    let mut copy = Projection::open(s.clone()).unwrap();
+    copy.restore(s.group(), sealed.applied, &image).unwrap();
+    assert_eq!(copy.snapshot(s.group(), sealed.applied).unwrap(), image);
+}
+
+#[test]
+fn freeze_survives_both_encodings_with_controls_while_bad_markers_fail_atomically() {
+    let s = seed();
+    let g = s.group();
+    for legacy in [false, true] {
+        let mut p = Projection::open(s.clone()).unwrap();
+        if legacy {
+            p.history = None;
+        }
+        let w = write(1, 1, 0);
+        let command = p.prepare(id(1), 1, p.head(), &[w]).unwrap();
+        p.apply(g, &entry(1, command)).unwrap();
+        let previous = p.read(lookup(w));
+        let stamp = write(2, 2, 0);
+        apply_command(&mut p, Action::Cancel(id(90), stamp.request));
+        let stop = apply_command(&mut p, Action::Change(Control::Freeze(Id::MAX)));
+        let head = p.head();
+        for change in [
+            Control::Fence(id(2)),
+            Control::Activate,
+            Control::Revoke(id(91)),
+        ] {
+            let t = apply_command(&mut p, Action::Change(change));
+            assert_eq!(p.read(Query::Outcome(t)), Ok(Answer::Applied(Ok(p.head()))));
+        }
+        let n = p.applied;
+        let image = p.snapshot(g, n).unwrap();
+        let format = if legacy { b"AHATXS04" } else { b"AHATXS03" };
+        assert_eq!(&image[..8], format);
+        let mut copy = Projection::open(s.clone()).unwrap();
+        let at = image
+            .windows(32)
+            .position(|value| value == stop.digest)
+            .unwrap();
+        let start = at + 32 + usize::from(legacy);
+        // A torn freeze ID, a zero ID and a valid but substituted identity must fail.
+        for offset in 0..16 {
+            assert!(copy.restore(g, n, &image[..start + offset]).is_err());
+        }
+        for value in [0, 22] {
+            let mut bad = image.clone();
+            bad[start..start + 16].copy_from_slice(&u128::to_be_bytes(value));
+            assert!(copy.restore(g, n, &bad).is_err());
+        }
+        let mut old = image.clone();
+        old[..8].copy_from_slice(if legacy { b"AHATXS01" } else { b"AHATXS02" });
+        assert!(copy.restore(g, n, &old).is_err());
+        let mut bad = image.clone();
+        bad[at] ^= 1;
+        assert!(copy.restore(g, n, &bad).is_err());
+        assert_eq!(copy.applied, 0);
+        assert_eq!(copy.frozen, None);
+        copy.restore(g, n, &image).unwrap();
+        assert_eq!(copy.snapshot(g, n).unwrap(), image);
+        assert_eq!(
+            copy.read(Query::Outcome(stop)),
+            Ok(Answer::Applied(Ok(head)))
+        );
+        assert_eq!(
+            copy.read(Query::FreezeStatus),
+            Ok(Answer::FreezeStatus {
+                head: p.head(),
+                frozen: Some(Freeze {
+                    id: Id::MAX,
+                    index: stop.index
+                })
+            })
+        );
+        assert_eq!(copy.head().root, head.root);
+        assert_eq!(copy.head().cut, head.cut);
+        assert_eq!(copy.read(lookup(w)), previous);
+        assert_eq!(copy.read(lookup(stamp)), Ok(Answer::Cancelled));
+        assert_eq!(
+            copy.ledger.authorize(copy.head(), id(91)),
+            Err(Reject::Denied)
+        );
+        assert!(matches!(
+            copy.prepare(id(2), n + 1, copy.head(), &[write(4, 4, 0)]),
+            Err(Error::Rejected(Reject::Fenced))
+        ));
+    }
+}
+
+#[test]
+fn freeze_recovery_rejects_successful_data_or_cancellation_after_the_stop() {
+    let s = seed();
+    let g = s.group();
+    for legacy in [false, true] {
+        for variant in 0..3 {
+            let mut p = Projection::open(s.clone()).unwrap();
+            if legacy {
+                p.history = None;
+            }
+            apply_command(&mut p, Action::Change(Control::Freeze(id(66))));
+            // Disable the fence only while constructing a contradictory
+            // image in this test. All child digests must remain valid.
+            let original = p.frozen.take();
+            let w = write(1, 1, 0);
+            match variant {
+                0 => {
+                    let command = p.prepare(id(1), 2, p.head(), &[w]).unwrap();
+                    p.apply(g, &entry(2, command)).unwrap();
+                }
+                1 => {
+                    apply_command(&mut p, Action::Cancel(id(90), w.request));
+                }
+                _ => {
+                    apply_command(&mut p, Action::Change(Control::Freeze(id(66))));
+                }
+            }
+            p.frozen = original;
+            let mut image = p.snapshot(g, 2).unwrap();
+            if legacy && variant == 2 {
+                let first = section_offsets(&image).3 + 4;
+                assert_eq!(image[first + 40], 128);
+                let second = first + 57;
+                image.truncate(second + 40);
+                image.push(128);
+                image.extend(66u128.to_be_bytes());
+            }
+            let mut dst = Projection::open(s.clone()).unwrap();
+            assert!(dst.restore(g, 2, &image).is_err());
+            assert_eq!(dst.applied, 0);
+            assert_eq!(dst.frozen, None);
+        }
+    }
 }

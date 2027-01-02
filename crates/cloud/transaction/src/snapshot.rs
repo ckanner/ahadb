@@ -5,6 +5,10 @@ use super::*;
 use ahadb_snapshot::{Error as FrameError, MAX_BYTES, Reader, Writer, digest};
 
 const FORMAT: &[u8; 8] = b"AHATXS01";
+// Leave both old encodings intact until the first successful freeze.
+const FROZEN_JOURNAL: &[u8; 8] = b"AHATXS03";
+const FROZEN_LEGACY: &[u8; 8] = b"AHATXS04";
+const STOP: u8 = 128;
 const HEADER: u128 = 96;
 const OUTCOME: u128 = 113;
 const CANCELLATION: u128 = 73 + OUTCOME;
@@ -39,10 +43,10 @@ impl From<FrameError> for Error {
 }
 
 /// Keep headroom for each configured cancellation, each principal's
-/// revocation, and an orderly fence and activation. Administrative spam can
+/// revocation, an orderly fence and activation, and one migration freeze. Administrative spam can
 /// exhaust the image and never authorizes eviction of an old outcome.
 pub(super) fn reserve_controls(windows: usize, limits: Limits) -> u128 {
-    (windows as u128 + 2) * OUTCOME + u128::from(limits.max_cancellations.get()) * CANCELLATION
+    (windows as u128 + 3) * OUTCOME + u128::from(limits.max_cancellations.get()) * CANCELLATION
 }
 
 impl Projection {
@@ -100,10 +104,11 @@ impl Projection {
             return Err(Error::Inconsistent);
         }
         self.verify_image()?;
-        let mut w = Writer::new(if self.history.is_some() {
-            history::FORMAT
-        } else {
-            FORMAT
+        let mut w = Writer::new(match (self.history.is_some(), self.frozen.is_some()) {
+            (true, false) => history::FORMAT,
+            (false, false) => FORMAT,
+            (true, true) => FROZEN_JOURNAL,
+            (false, true) => FROZEN_LEGACY,
         });
         w.put(&self.seed);
         w.put(&group.group.get().to_be_bytes());
@@ -134,6 +139,13 @@ impl Projection {
         for (&at, (ticket, outcome)) in &self.outcomes {
             w.put(&at.to_be_bytes());
             w.put(ticket);
+            if let Some(freeze) = self.frozen
+                && at == freeze.index
+            {
+                w.put(&[STOP]);
+                w.put(&freeze.id.get().to_be_bytes());
+                continue;
+            }
             match outcome {
                 Ok(head) => {
                     w.put(&[0]);
@@ -167,12 +179,13 @@ impl Projection {
         // The private Machine callback runs only after the host has certified
         // the complete image and its index. Child digests refer to those exact
         // authenticated slices. They are not independent sources of authority.
-        let compact = bytes.starts_with(history::FORMAT);
-        let mut r = Reader::open(
-            bytes,
-            digest(bytes),
-            if compact { history::FORMAT } else { FORMAT },
-        )?;
+        let (format, compact, sealed) = match bytes.first_chunk::<8>() {
+            Some(history::FORMAT) => (history::FORMAT, true, false),
+            Some(FROZEN_JOURNAL) => (FROZEN_JOURNAL, true, true),
+            Some(FROZEN_LEGACY) => (FROZEN_LEGACY, false, true),
+            _ => (FORMAT, false, false),
+        };
+        let mut r = Reader::open(bytes, digest(bytes), format)?;
         if r.fixed::<32>()? != self.seed
             || r.id()? != group.group
             || r.id()? != group.group_incarnation
@@ -184,9 +197,7 @@ impl Projection {
             let native = r.u32()? as usize;
             let (prefix, physical) = r.split_suffix(native)?;
             let next = self.load_journal(index, physical, prefix)?;
-            next.verify_image()?;
-            *self = next;
-            return Ok(());
+            return self.install_verified(next, sealed);
         }
         let physical = r.blob()?;
         let logical = r.blob()?;
@@ -211,6 +222,7 @@ impl Projection {
             limits: self.limits,
             control_reserve: self.control_reserve,
             active: ledger.active(),
+            frozen: None,
             ledger,
             events,
             // The recovered native head must match the independently sealed
@@ -230,6 +242,13 @@ impl Projection {
         };
         next.load_outcomes(&mut r)?;
         r.finish()?;
+        self.install_verified(next, sealed)
+    }
+
+    fn install_verified(&mut self, next: Self, sealed: bool) -> Result<()> {
+        if next.frozen.is_some() != sealed {
+            return Err(Error::Inconsistent);
+        }
         next.verify_image()?;
         *self = next;
         Ok(())
@@ -245,7 +264,15 @@ impl Projection {
             }
             let digest = r.fixed()?;
             let [kind] = r.fixed()?;
-            let outcome = if kind == 0 {
+            let outcome = if kind == STOP {
+                let id = r.id()?;
+                let bytes = Action::Change(Control::Freeze(id)).encode(self.seed, prior);
+                if self.frozen.is_some() || Ticket::new(at, &bytes).digest != digest {
+                    return Err(Error::Inconsistent);
+                }
+                self.frozen = Some(Freeze { id, index: at });
+                Ok(prior)
+            } else if kind == 0 {
                 let cut = r.u64()?;
                 let root = r.fixed()?;
                 let owner = r.id()?;
@@ -281,6 +308,16 @@ impl Projection {
                     || !self.events.includes(head)
                 {
                     return Err(Error::Inconsistent);
+                }
+                if self.frozen.is_some() {
+                    // Post-freeze no-ops must prove activation. Cancellation
+                    // would otherwise leave this same head unchanged.
+                    let activate = Action::Change(Control::Activate).encode(self.seed, prior);
+                    if head.cut != prior.cut
+                        || (head == prior && Ticket::new(at, &activate).digest != digest)
+                    {
+                        return Err(Error::Inconsistent);
+                    }
                 }
                 prior = head;
                 Ok(head)

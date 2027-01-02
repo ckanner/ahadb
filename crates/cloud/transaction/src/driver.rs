@@ -315,6 +315,7 @@ impl Node {
 
     fn propose(&mut self, base: Head, action: Action) -> Result<Output> {
         let (status, machine) = self.host.inspect(self.group)?;
+        machine.admit(&action)?;
         machine.reserve_control(status.progress.last_index - status.applied)?;
         self.step(raft::Event::Propose(action.encode(self.seed, base)), None)
     }
@@ -380,6 +381,9 @@ impl Node {
                                 )
                             {
                                 result = Err(Reject::Denied);
+                            }
+                            if machine.frozen.is_some() && result == Ok(Answer::Unknown) {
+                                result = Ok(Answer::FrozenAbsent);
                             }
                             let requires_original = matches!(&result, Ok(Answer::Committed(r))
                                 if machine.requires_original(r.cut));

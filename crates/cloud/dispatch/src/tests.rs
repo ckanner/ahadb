@@ -1211,3 +1211,25 @@ mod public_reads {
         }
     }
 }
+
+#[tokio::test]
+async fn freeze_maps_proven_absence_only_to_the_attempted_write_or_cancellation() {
+    let (service, mut inbox) = setup(1);
+    for (action, answer, expected) in [
+        (
+            Action::Transaction,
+            Answer::FrozenAbsent,
+            Outcome::NotAdmitted,
+        ),
+        (Action::Cancel, Answer::FrozenAbsent, Outcome::NotAdmitted),
+        (Action::Lookup, Answer::FrozenAbsent, Outcome::Unknown),
+        (Action::Transaction, Answer::Unknown, Outcome::Unknown),
+        (Action::Cancel, Answer::Unknown, Outcome::Unknown),
+        (Action::Cancel, Answer::Cancelled, Outcome::Cancelled),
+    ] {
+        let task = send(&service, command(action, 1, 1, 1)).await;
+        let item = inbox.take(unit(1)).pop().unwrap();
+        complete(item, authority(), Ok(answer));
+        assert_eq!(task.await.unwrap(), Err(expected));
+    }
+}
