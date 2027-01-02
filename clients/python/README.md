@@ -49,6 +49,8 @@ async def remember(db, principal, target, request, operation, token, journal):
     return reply
 ```
 
+- `put_content(project, content, payload)` 生成不带向量的活跃内容。例如 `put_content("200", "会话内容".encode(), b"message.created")`。与 `put` 共享项目、内容和载荷限制。`decode_change` 返回原始 `content` 和 `payload`，`model`、`tag` 与 `embedding` 均为 `None`。用它替换向量记录后，行和事件仍可读，当前行退出向量检索。只有删除会让 `content` 变为 `None`。
+- 使用前确认[目标组代已启用第三种变更](../../crates/cloud/dispatch/README.md)，升级所有读取方。旧客户端无法解码新事件，遇到未确认结果应保留原文和游标。不可自动跳过未知事件或换成带虚假向量的命令重发。
 - `put(project, model, tag, content, embedding, payload)` 返回[规范 Change](../../crates/cloud/events/src/change.rs)。项目、模型、标签和业务号均为正 u128 十进制字符串。内容及事件负载各为 1 到 768 字节的不可变 `bytes`。向量必须是 512 或 1,536 个小端 f32 的原始字节，全部有限且范数非零。`remove(project, payload)` 返回删除记录，保留对项目的绑定。`decode_change(change)` 将原文解为 `Change`，删除项的 `model`、`tag`、`content`、`embedding` 均为 `None`。
 - `prepare_event` 产出 `journal=2` 的本地记录，整体至多 17 KiB。二进制包含大端任务号、预期版本、业务号和原始 Change。指纹使用 ASCII `ahadb/claim/2`、一个 NUL 和完整二进制计算 SHA-256。JSON 正文仅有 `event_claim` 字段，其值为小写十六进制。主体、目标、请求、精确正文和指纹按原顺序写入 `data`。校验域改用 `ahadb/journal/2` 和一个 NUL。恢复时重建整份记录核对，禁止用摘要代替原文。本地记录含敏感业务内容，应用必须控制访问和持久性。
 - 只有任务条件命中才产生事件。`COMMITTED` 也可能是未命中的原始随机回执。查证或有序取消时，客户端自动重携同一份 v2 原文，已提交结果须经服务端重新鉴权。普通 `prepare` 的 v1 记录、正文和 1,024 字节上限保持原样。其查证和取消默认仍为空体。旧快照无法证明原始类型时，仅在服务端支持原体查证的情况下，显式调用 `lookup(record, token, evidence=True)` 或 `cancel(record, token, evidence=True)`。没有自动重试或降级。

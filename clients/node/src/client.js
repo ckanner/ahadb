@@ -2,7 +2,7 @@ import http2 from 'node:http2';
 import { decode, identity, integer, LIMIT, requireValid, responseHeaders, unknown } from './wire.js';
 import { decodeRead, readRequest, READ_LIMIT, restoreWrite } from './events.js';
 
-export { prepareEvent, put, remove, decodeChange, row, search, watch } from './events.js';
+export { prepareEvent, put, putContent, remove, decodeChange, row, search, watch } from './events.js';
 export { prepare } from './wire.js';
 
 // Wait for authenticated TLS and peer settings before accepting any command.

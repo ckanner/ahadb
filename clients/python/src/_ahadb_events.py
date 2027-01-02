@@ -87,6 +87,11 @@ def put(project, model, tag, content, embedding, payload):
             + _field(content, 768) + _field(_vector(embedding), 6144) + _field(payload, 768))
 
 
+def put_content(project, content, payload):
+    """Replace a private attachment without assigning it any vector metadata."""
+    return _CHANGE + b"\x03" + _id(project) + _field(content, 768) + _field(payload, 768)
+
+
 def remove(project, payload):
     """Encode a tombstone. The project binding survives the deletion."""
     return _CHANGE + b"\x02" + _id(project) + _field(payload, 768)
@@ -99,6 +104,8 @@ def decode_change(change):
     if kind == 1:
         value = Change(project, reader.identifier(), reader.identifier(), reader.field(768),
                        _vector(reader.field(6144)), reader.field(768))
+    elif kind == 3:
+        value = Change(project, None, None, reader.field(768), None, reader.field(768))
     else:
         _require(kind == 2)
         value = Change(project, None, None, None, None, reader.field(768))
@@ -202,7 +209,7 @@ def _record(data, upper, query):
     change = decode_change(reader.rest)
     _require(change.project == query.project)
     if query.op == 1:
-        _require(task == query.task and change.model is not None)
+        _require(task == query.task and change.content is not None)
     return Record(position, task, revision, str(stamp), operation, reader.rest)
 
 

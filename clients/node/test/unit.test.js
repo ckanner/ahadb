@@ -6,7 +6,7 @@ import http2 from 'node:http2';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { decodeRead, readRequest, restoreWrite } from '../src/events.js';
-import { connect, prepare, prepareEvent, put, remove, decodeChange, row, search, watch } from '../src/client.js';
+import { connect, prepare, prepareEvent, put, putContent, remove, decodeChange, row, search, watch } from '../src/client.js';
 import { decode, responseHeaders, restore, unknown } from '../src/wire.js';
 
 const vectors = JSON.parse(readFileSync(new URL('../../vectors.json', import.meta.url)));
@@ -304,6 +304,40 @@ test('independent event journal and query vectors agree across runtimes', () => 
     content: null, embedding: null, payload });
   assert.deepEqual(decodeChange(change), { project: '200', model: '201', tag: '202',
     content: Buffer.from('c'), embedding: v, payload: Buffer.from('p') });
+});
+
+test('nonvector content stays a live row and keeps the exact original journal and watch record', () => {
+  const content = Buffer.from([65, 0, 255]), data = Buffer.from([1, 112]);
+  const note = putContent('200', content, data);
+  assert.equal(note.toString('hex'),
+    '61686164622f6368616e67652f310003000000000000000000000000000000c800034100ff00020170');
+  assert.deepEqual(decodeChange(note), { project: '200', model: null, tag: null,
+    content, embedding: null, payload: data });
+  const journal = prepareEvent({ ...eventParams, task: 3, expected: 2, operation: '123', change: note });
+  assert.equal(hash(journal), '6b7ccafd030f691a1892992be8f698590ebd6b934a62352fbba796162a81f799');
+  const restored = restoreWrite(journal, eventParams.principal, eventParams.target);
+  assert.deepEqual(restored.snapshot, journal);
+  assert.equal(restored.digest, '08b03311e2744eade3cf0ea63c820a0837a6ffa6ee0a60d6ed137557ec637351');
+  assert.deepEqual(Buffer.from(JSON.parse(restored.body).event_claim, 'hex').subarray(22), note);
+  assert.deepEqual(read(rowBytes, 3, cat(1, reply(note))).value.change, note);
+  assert.deepEqual(read(pageBytes, 3, page(3, terminal(3), reply(note))).value.event.change, note);
+  const other = reply(putContent('201', content, data));
+  assert.equal(read(rowBytes, 3, cat(1, other)).code, 'UNKNOWN');
+  assert.equal(read(pageBytes, 3, page(3, terminal(3), other)).code, 'UNKNOWN');
+});
+
+test('content accepts opaque bounded bytes and refuses unknown formats', () => {
+  const large = Buffer.alloc(768);
+  const data = putContent('200', large, large);
+  assert.equal(data.length, 1572);
+  assert.deepEqual(decodeChange(data).content, large);
+  for (const invalid of [null, new Uint8Array(1), Buffer.alloc(0), Buffer.alloc(769)]) {
+    assert.throws(() => putContent('1', invalid, payload), TypeError);
+    assert.throws(() => putContent('1', payload, invalid), TypeError);
+  }
+  for (const invalid of [bad(data, 15, 4), bad(data, 32, 0), data.subarray(0, -1), cat(data, 0)]) {
+    assert.throws(() => decodeChange(invalid), TypeError);
+  }
 });
 
 test('opaque attachment lengths, float32 and id boundaries', () => {

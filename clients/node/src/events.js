@@ -63,6 +63,10 @@ export function put(project, model, tag, content, embedding, payload) {
     u16(data.length), data, field(payload)]);
 }
 
+export function putContent(project, content, payload) {
+  return Buffer.concat([CHANGE, Buffer.from([3]), id(project), field(content), field(payload)]);
+}
+
 export function remove(project, payload) {
   return Buffer.concat([CHANGE, Buffer.from([2]), id(project), field(payload)]);
 }
@@ -77,6 +81,8 @@ export function decodeChange(change) {
     tag = r.identifier();
     content = r.field(768);
     embedding = vector(r.field(6144));
+  } else if (kind === 3) {
+    content = r.field(768);
   } else {
     requireValid(kind === 2);
   }
@@ -168,7 +174,7 @@ function record(data, upper, read) {
   requireValid(pos.event === 0 && task > 0 && task <= 256 && revision > 0);
   const change = decodeChange(r.rest);
   requireValid(change.project === read.project);
-  if (read.op === 1) requireValid(task === read.task && change.model !== null);
+  if (read.op === 1) requireValid(task === read.task && change.content !== null);
   return { position: pos, task, revision, stamp, operation, change: r.rest };
 }
 
