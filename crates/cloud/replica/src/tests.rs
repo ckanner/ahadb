@@ -1054,3 +1054,46 @@ async fn mixed_or_uncorrelated_query_outputs_never_release_a_pending_response() 
         }
     }
 }
+
+#[tokio::test]
+async fn unknown_receipts_only_deny_the_particular_disallowed_attempt() {
+    let mut c = Cluster::new();
+    let event = event_write(1, 0);
+    let ack = event_request(&c, Action::Transaction, &event, true).await;
+    c.poll(1);
+    let bytes = ack.await.unwrap().unwrap();
+    let before = c.peers[&1].status().unwrap().applied;
+    let wrong = Claim {
+        task: 1,
+        expected: 1,
+        ..claim(13)
+    };
+    let request = wrong.bind(key(13)).request;
+    let bound = submit(
+        &c.clients[&1],
+        c.peers[&1].notifier(),
+        Action::Transaction,
+        request,
+        wrong.bytes().into(),
+    )
+    .await;
+    let unrelated = c.enqueue(1, Action::Transaction, 2).await;
+    assert!(c.run(1, Input::Poll));
+    assert!(!bound.is_finished() && !unrelated.is_finished());
+    c.poll(1);
+    assert_eq!(bound.await.unwrap(), Err(Outcome::Denied));
+    assert_eq!(unrelated.await.unwrap(), Err(Outcome::Unknown));
+    let lookup = submit(
+        &c.clients[&1],
+        c.peers[&1].notifier(),
+        Action::Lookup,
+        request,
+        Box::new([]),
+    )
+    .await;
+    let earlier = event_request(&c, Action::Lookup, &event, true).await;
+    c.poll(1);
+    assert_eq!(lookup.await.unwrap(), Err(Outcome::Unknown));
+    assert_eq!(earlier.await.unwrap().unwrap(), bytes);
+    assert_eq!(c.peers[&1].status().unwrap().applied, before);
+}

@@ -9,7 +9,7 @@ pub use transfer::{Certified, Installer, Transfer};
 
 enum Pending {
     Ordinary(Query),
-    Receipts(Box<[Lookup]>),
+    Receipts(Box<[ReceiptCheck]>),
     Events(Box<EventQuery>),
 }
 
@@ -217,10 +217,26 @@ impl Node {
     /// Freeze the complete set before starting ReadIndex. Later arrivals must
     /// use a new barrier, even when the current confirmation has not arrived.
     pub fn read_receipts(&mut self, lookups: &[Lookup]) -> Result<Output> {
-        if !(1..=sql::MAX_MEMBERS).contains(&lookups.len()) {
+        self.check_batch(lookups.iter().map(|&lookup| ReceiptCheck {
+            lookup,
+            attempted: None,
+        }))
+    }
+
+    /// Trusted caller supplies only targets from the already verified write
+    /// payloads. Recheck their project bindings at the lookup's ReadIndex.
+    pub fn read_attempts(&mut self, checks: &[ReceiptCheck]) -> Result<Output> {
+        self.check_batch(checks.iter().copied())
+    }
+
+    fn check_batch(
+        &mut self,
+        items: impl ExactSizeIterator<Item = ReceiptCheck>,
+    ) -> Result<Output> {
+        if !(1..=sql::MAX_MEMBERS).contains(&items.len()) {
             return Err(Error::Invalid);
         }
-        self.step(raft::Event::Read, Some(Pending::Receipts(lookups.into())))
+        self.step(raft::Event::Read, Some(Pending::Receipts(items.collect())))
     }
 
     /// Shares the same single outstanding read and quorum barrier as read().
@@ -342,17 +358,29 @@ impl Node {
                 Pending::Receipts(items) => {
                     let decisions = items
                         .iter()
-                        .map(|&lookup| {
+                        .map(|&ReceiptCheck { lookup, attempted }| {
                             let Lookup {
                                 scope,
                                 subject,
                                 request,
                             } = lookup;
-                            let result = machine.read(Query::Lookup {
+                            let mut result = machine.read(Query::Lookup {
                                 scope,
                                 subject,
                                 request,
                             });
+                            // Never hide an existing receipt, cancellation, or
+                            // mismatch because the task was subsequently bound.
+                            if result == Ok(Answer::Unknown)
+                                && let Some(target) = attempted
+                                && !machine.events.allows_claim(
+                                    target.task,
+                                    subject,
+                                    target.project,
+                                )
+                            {
+                                result = Err(Reject::Denied);
+                            }
                             let requires_original = matches!(&result, Ok(Answer::Committed(r))
                                 if machine.requires_original(r.cut));
                             Decision {

@@ -3058,3 +3058,102 @@ fn evidence_tracks_only_committed_data_cuts_including_an_all_miss_event_after_re
         );
     }
 }
+
+#[test]
+fn pending_write_targets_only_narrow_an_unknown_under_the_same_barrier() {
+    let mut c = Cluster::new(seed());
+    let base = c.view(1).0;
+    let original = write(1, 1, 0);
+    let out = c.node(1).write(base, &[original]).unwrap();
+    c.commit(out);
+    let head = c.view(1).0;
+    let cancelled = write(2, 1, 1);
+    let out = c
+        .node(1)
+        .cancel(head.authority, id(90), cancelled.request)
+        .unwrap();
+    c.commit(out);
+    let head = c.view(1).0;
+    let bound = attached(3, 1, 1);
+    let out = c
+        .node(1)
+        .write_events(head, std::slice::from_ref(&bound))
+        .unwrap();
+    c.commit(out);
+    let head = c.view(1).0;
+    let query = |request: Request, attempted| ReceiptCheck {
+        lookup: Lookup {
+            scope: head.authority.scope,
+            subject: id(90),
+            request,
+        },
+        attempted,
+    };
+    let plain = Some(WriteTarget {
+        task: 1,
+        project: None,
+    });
+    let target = |project| {
+        Some(WriteTarget {
+            task: 1,
+            project: Some(id(project)),
+        })
+    };
+    let future = write(4, 1, 2).request;
+    let known = c.check(1, lookup(original));
+    let event = c.check(1, event_lookup(&bound));
+    assert!(matches!(known, Ok(Answer::Committed(_))) && matches!(event, Ok(Answer::Committed(_))));
+    let mut checks = [
+        query(original.request, plain),
+        query(cancelled.request, plain),
+        query(bound.request(), target(200)),
+        query(write(3, 1, 2).request, plain),
+        query(future, plain),
+        query(future, None),
+        query(attached(5, 1, 2).request(), target(200)),
+        query(future, target(201)),
+        query(
+            write(6, 2, 0).request,
+            Some(WriteTarget {
+                task: 2,
+                project: None,
+            }),
+        ),
+    ];
+    assert!(matches!(c.node(1).read_attempts(&[]), Err(Error::Invalid)));
+    assert!(matches!(
+        c.node(1).read_attempts(&[checks[0]; 17]),
+        Err(Error::Invalid)
+    ));
+    let issued = checks;
+    let output = c.node(1).read_attempts(&checks).unwrap();
+    assert!(output.receipts.is_none());
+    checks[4].attempted = None;
+    checks[5].attempted = plain;
+    let receipts = c.batch_result(output).unwrap();
+    assert!(receipts.active);
+    assert_eq!(receipts.head, head);
+    let answers = [
+        known,
+        Ok(Answer::Cancelled),
+        event,
+        Err(Reject::IdentityMismatch),
+        Err(Reject::Denied),
+        Ok(Answer::Unknown),
+        Ok(Answer::Unknown),
+        Err(Reject::Denied),
+        Ok(Answer::Unknown),
+    ];
+    assert_eq!(receipts.decisions.len(), answers.len());
+    for (i, decision) in receipts.decisions.iter().enumerate() {
+        assert_eq!(decision.lookup, issued[i].lookup);
+        assert_eq!(decision.result, answers[i]);
+        assert_eq!(decision.requires_original, i == 2);
+    }
+    let next = c.node(1).read_attempts(&checks[4..6]).unwrap();
+    let again = c.batch_result(next).unwrap();
+    assert_ne!(receipts.read, again.read);
+    assert_eq!(again.decisions[0].result, Ok(Answer::Unknown));
+    assert_eq!(again.decisions[1].result, Err(Reject::Denied));
+    assert_eq!(c.view(1).0, head);
+}
