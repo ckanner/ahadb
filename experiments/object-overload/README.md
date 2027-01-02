@@ -17,6 +17,36 @@
 71 个到达、64 个真实阻塞调用仍拒绝 7 个的证明。历史失败与修订来源见
 [生命周期验证台账](../../docs/engineering/admission-lifecycle-validation-2026-11-22.md)。
 
+## 过载阶段的证据写入与实际调度
+
+[Linux 首次失败](https://github.com/ckanner/ahadb/actions/runs/53158151104/job/164703348138)
+使用 checkout `8ad4c6ab166bd4b69d3e8bb8b0dc0a46755d36bb`。
+[原始归档](https://github.com/ckanner/ahadb/actions/runs/53158151104/artifacts/18430266525)
+ZIP SHA-256 为 `e974db0a5e13fe69bcce1fce46c84ed6a61972479d4c6d47c98830d152ae04f9`。
+全部 1,140 次到达都有原 POST，生成器最高已占用 8 槽，35 次 `call_started` 超过
+1 秒。首个为 hot-557 的 1,008.212 ms，最大为 hot-575 的 1,284.132 ms。原 oracle
+拒绝 `offered-rate-not-reached`，原件必须在原 checkout 审计。六个窗口都有三条
+lane 取得进展，仍保留整次失败。
+
+旧探针在事件循环中逐行同步刷盘，且与 S3 观察器争用同一原件锁。仅
+`call_offered` 到 `call_started` 间就出现 186.606 ms 间隔，`call_started`
+到 `http_request` 最长 521.016 ms。S3 与资源采样也出现交叠空档，原件无逐个
+系统调用计时，无法将每次停顿唯一归因于磁盘或锁。
+
+新探针保留原输入的同步准备和所有非过载阶段的同步写入。仅过载期间，
+[异步证据写入器](overload_journal.mjs) 在一批落盘期间接收下一批，上一批结束即
+刷写，始终按顺序处理。锁轮询让出事件循环，原件锁内先持久化累计预算，再独占
+创建并同步每个新内容，全部操作完成后才解锁。随后逐文件追加并同步该批账本。
+待写原始字节另外受 128 MiB 上限约束。写入失败将使后续屏障失败，无法通过正常
+排空。发出请求前须等到该请求及之前的到达与开始记录全部落盘，响应持久化后才
+交给 SDK，已提交原结果和回执持久化后才记录调用结束。等待期间始终占用调用槽。
+
+除原开始时刻之外，oracle 还根据终态中的 `dispatched_ns` 检查进入实际
+`fetch` 的时刻同样距原计划至多 1 秒。该时刻位于请求证据刷盘之后，不等同于
+数据包离开网卡的时刻。缺失、错序或超时均失败。测试覆盖持锁时完整生成并按 64
+槽拒绝、证据写入失败、真实 SDK 与本机 HTTP 的提交字节、解码失败、拒绝和断线。
+这些回归只验证探针。完整 Linux 服务、S3 归档与负控必须用新 checkout 独立重跑。
+
 ## 执行
 
 需要正式 release `ahadb-server` 及完整构建 receipt、Node 22.16.0、SeaweedFS 4.51。
@@ -50,7 +80,7 @@ runner 只产生 `OBSERVED_NOT_AUDITED`。独立 oracle、18 个负控、修改 
 
 ## 读数
 
-- `open_loop`：完整 1,140 次计划到达、实际生成延迟、六个 5 秒窗口的各 lane 进展。
+- `open_loop`：完整 1,140 次计划到达、实际生成与 fetch 启动延迟、六个 5 秒窗口的各 lane 进展。
   本窗到达的成功须在本窗结束前完成；排空后的成功不能填补停滞窗口。
 - `measured.single/batch`：同逻辑数据的独立事务数、逻辑操作数、原始延迟和 S3 工作量。
   固定先 single 后 batch 的一次对照不提供稳定提速比例或统计置信区间。
