@@ -10,6 +10,11 @@ const ERRORS = new Map([
   [410, ['RETIRED']], [504, ['UNKNOWN']],
 ]);
 
+const READ_ERRORS = new Map(ERRORS);
+READ_ERRORS.delete(410);
+READ_ERRORS.set(409, ['IDENTITY_MISMATCH', 'CURSOR_INVALID']);
+READ_ERRORS.set(422, ['QUERY_INVALID']);
+
 export function requireValid(valid) {
   if (!valid) throw new TypeError('invalid ahadb input or response');
 }
@@ -29,18 +34,22 @@ export function identity(text, ...bits) {
 
 /** Stable journal bytes. The token and endpoint are never included. */
 export function prepare({ principal, target, request, task, expected, operation }) {
-  identity(principal, 128, 128, 128);
-  identity(target, 128, 128, 128, 128);
-  identity(request, 64, 128);
   identity(operation, 128);
   integer(task, 1, 256);
   integer(expected, 0, 0xffffffff);
   const body = '{"claim":{"task":' + task + ',"expected":' + expected + ',"operation":"' + operation + '"}}';
   const digest = createHash('sha256').update('ahadb/claim/1\0').update(body).digest('hex');
+  return journal(1, principal, target, request, body, digest);
+}
+
+export function journal(version, principal, target, request, body, digest) {
+  identity(principal, 128, 128, 128);
+  identity(target, 128, 128, 128, 128);
+  identity(request, 64, 128);
   const data = '{"principal":"' + principal + '","target":"' + target + '","request":"' +
     request + '","body":' + body + ',"fingerprint":"' + digest + '"}';
-  const checksum = createHash('sha256').update('ahadb/journal/1\0').update(data).digest('hex');
-  return Buffer.from('{"journal":1,"data":' + data + ',"checksum":"' + checksum + '"}');
+  const checksum = createHash('sha256').update('ahadb/journal/' + version + '\0').update(data).digest('hex');
+  return Buffer.from('{"journal":' + version + ',"data":' + data + ',"checksum":"' + checksum + '"}');
 }
 
 export function restore(record, principal, target) {
@@ -54,7 +63,7 @@ export function restore(record, principal, target) {
   return { snapshot, request, body: Buffer.from(original), digest, task, expected };
 }
 
-export function responseHeaders(pairs) {
+export function responseHeaders(pairs, bodyLimit = LIMIT) {
   requireValid(Array.isArray(pairs) && pairs.length <= 130);
   const h = new Map();
   let size = 0;
@@ -69,7 +78,7 @@ export function responseHeaders(pairs) {
   requireValid(!h.has('transfer-encoding') && !h.has('content-encoding') && !h.has('trailer'));
   requireValid(h.get('content-type') === 'application/json' && h.get('cache-control') === 'no-store');
   const length = h.get('content-length');
-  requireValid(length === undefined || (/^[1-9][0-9]{0,4}$/.test(length) && Number(length) <= LIMIT));
+  requireValid(length === undefined || (/^[1-9][0-9]{0,4}$/.test(length) && Number(length) <= bodyLimit));
   return { status: Number(h.get(':status')), length };
 }
 
@@ -91,7 +100,12 @@ export function decode(status, raw, { task, expected }) {
       }
     }
   }
-  for (const code of ERRORS.get(status) ?? []) {
+  return failure(status, text, raw, false);
+}
+
+export function failure(status, text, raw, query) {
+  const errors = query ? READ_ERRORS : ERRORS;
+  for (const code of errors.get(status) ?? []) {
     if (text === '{"code":"' + code + '"}') return { code, raw };
   }
   return unknown(raw);

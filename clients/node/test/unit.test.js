@@ -4,7 +4,9 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http2 from 'node:http2';
 import { test } from 'node:test';
-import { connect, prepare } from '../src/client.js';
+import { createHash } from 'node:crypto';
+import { decodeRead, readRequest, restoreWrite } from '../src/events.js';
+import { connect, prepare, prepareEvent, put, remove, decodeChange, row, search, watch } from '../src/client.js';
 import { decode, responseHeaders, restore, unknown } from '../src/wire.js';
 
 const vectors = JSON.parse(readFileSync(new URL('../../vectors.json', import.meta.url)));
@@ -249,5 +251,232 @@ test('late dispatch and late response checks use the absolute deadline', async t
   t.mock.method(performance, 'now', () => times.shift());
   for (let i = 0; i < 2; i++) assert.equal((await c.lookup(record, 'x')).code, 'UNKNOWN');
   assert.equal(s.requests.length, 1);
+  c.close();
+});
+
+const payload = Buffer.from('x');
+const v = Buffer.alloc(6144);
+v.writeFloatLE(1);
+const eventParams = { principal: '1/2/9', target: '3/4/5/6', request: '1/11',
+  task: 1, expected: 0, operation: '100', change: remove('200', payload) };
+const eventRecord = prepareEvent(eventParams);
+const change = put('200', '201', '202', Buffer.from('c'), v, Buffer.from('p'));
+const rowBytes = row('200', 1);
+const searchBytes = search('200', '201', v, 2);
+const pageBytes = watch('200');
+const hash = data => createHash('sha256').update(data).digest('hex');
+const u = (n, width) => Buffer.from(BigInt(n).toString(16).padStart(width * 2, '0'), 'hex');
+const cat = (...parts) => Buffer.concat(parts.map(x => typeof x === 'number' ? Buffer.from([x]) : x));
+const bad = (data, i, value) => { const copy = Buffer.from(data); copy[i] = value; return copy; };
+const END = 0xffffffff;
+const pos = (cut, member = 0, event = 0) => cat(u(cut, 8), u(member, 4), u(event, 4));
+const terminal = cut => pos(cut, END, END);
+const reply = (data = change, position = pos(3), task = 1, revision = 2, operation = 100) =>
+  cat(position, u(task, 2), u(revision, 4), u(0xfffffffffffffffbn, 8), u(operation, 16), data);
+const cursor = (cut, covered) => cat(u(cut, 8), covered, Buffer.alloc(64, 8));
+const page = (upper, covered, entry = Buffer.alloc(0)) =>
+  cat(3, u(upper, 8), covered, cursor(upper, covered), entry);
+const binary = (cut, data) => Buffer.from('{"cut":"' + cut + '","event_result":"' + data.toString('hex') + '"}');
+const read = (query, cut, data) => decodeRead(200, binary(cut, data), readRequest('1/3', query).read);
+const hit = (task, score, revision = 2) => {
+  const value = Buffer.alloc(8);
+  value.writeDoubleBE(score);
+  return cat(u(task, 2), u(revision, 4), u(0x8000000000000000n, 8), value);
+};
+
+test('independent event journal and query vectors agree across runtimes', () => {
+  assert.equal(eventRecord.length, 377);
+  assert.equal(hash(eventRecord), 'e357963cd68cddde3caf33ea09b9f84fe2c9fac108f87f967605bab0e9115f88');
+  const journal = JSON.parse(eventRecord);
+  assert.equal(journal.data.fingerprint, 'e801be86b7ea2134f6e3ae9bef0ab05aa0112ddec08a4dcf67857884c79da75c');
+  assert.equal(journal.checksum, '303e46e592b5a9dd9cc82ea64f70defc4daf3d8c9d5b608d506413fa03e5e331');
+  assert.equal(hash(change), '009e5132e4921d3636e184ce33d82d72e62749b225956191028727e383c022d4');
+  const fields = [[rowBytes, 19, 'bb4cc6f1ebb812e716c191bf1a23a5fd10686c39c876859499714f9c0ed12a68'],
+    [searchBytes, 6195, 'd9083ae386a9f656c10398b2f06f89701f50678104b433baed98373d04ffc3d6'],
+    [pageBytes, 17, '4bb78a827950413d3ddf61f7596a80a006c98b413430d41621c8a4f036fcd7a8']];
+  for (const [input, length, digest] of fields) {
+    const q = readRequest('1/12', input);
+    assert.equal(input.length, length);
+    assert.equal(q.digest, digest);
+    assert.equal(q.body.toString(), '{"event_query":"' + input.toString('hex') + '"}');
+  }
+  assert.deepEqual(decodeChange(eventParams.change), { project: '200', model: null, tag: null,
+    content: null, embedding: null, payload });
+  assert.deepEqual(decodeChange(change), { project: '200', model: '201', tag: '202',
+    content: Buffer.from('c'), embedding: v, payload: Buffer.from('p') });
+});
+
+test('opaque attachment lengths, float32 and id boundaries', () => {
+  const top = String((1n << 128n) - 1n), large = Buffer.alloc(768, 0xff), vec = v.subarray(0, 2048);
+  const data = put(top, top, top, large, vec, large);
+  assert.equal(decodeChange(data).project, top);
+  assert.deepEqual(decodeChange(data).embedding, vec);
+  assert.equal(search(top, top, vec, 256, top).length, 2099);
+  for (const value of [0, -0, Infinity, -Infinity, NaN]) {
+    const other = Buffer.alloc(2048);
+    other.writeFloatLE(value);
+    assert.throws(() => search('1', '2', other, 1), TypeError);
+  }
+  const invalid = [() => remove('1', Buffer.alloc(769)), () => remove('1', Buffer.alloc(0)),
+    () => put('1', '2', '3', payload, v.subarray(1), payload), () => remove('0', payload),
+    () => search('1', '2', v, 0), () => search('1', '2', v, 257), () => watch('1', new Uint8Array(88)),
+    () => watch('1', Buffer.alloc(87)), () => row('1', 257), () => watch('1', Buffer.alloc(89))];
+  for (const make of invalid) assert.throws(make, TypeError);
+  for (const input of [null, Buffer.alloc(8193), bad(data, 0, 0), bad(change, 15, 3),
+    bad(change, 64, 0xff), cat(change, 0), data.subarray(0, 44), change.subarray(0, -1),
+    bad(eventParams.change, 31, 0), bad(eventParams.change, 33, 0)]) {
+    assert.throws(() => decodeChange(input), TypeError);
+  }
+});
+
+test('invalid event proof or query fails before network admission', () => {
+  const large = prepareEvent({ ...eventParams, change, task: 256, expected: END });
+  const verify = input => restoreWrite(input, eventParams.principal, eventParams.target);
+  assert.equal(verify(large).expected, END);
+  const original = eventRecord.toString();
+  for (const input of [cat(eventRecord, 10), large.subarray(0, -1), Buffer.alloc(17409),
+    Buffer.from(original.replace('"1/2/9"', '"1/2/8"')), Buffer.from(original.replace('":2,', '":02,')),
+    Buffer.from(original.replace('00010000','0001000')), Buffer.from(original.replace('e801be86','E801be86')),
+    Buffer.from(original.replace('303e46e5','403e46e5'))]) {
+    assert.throws(() => verify(input), TypeError);
+  }
+  for (const attrs of [{ task: -0 }, { task: 0 }, { expected: END + 1 }, { operation: '0' },
+    { request: '01/2' }, { change: payload }]) {
+    assert.throws(() => prepareEvent({ ...eventParams, ...attrs }), TypeError);
+  }
+  for (const input of [Buffer.alloc(0), bad(rowBytes, 0, 0), cat(rowBytes, 0), bad(rowBytes, 16, 0),
+    bad(rowBytes, 18, 0), bad(searchBytes, 32, 0), bad(searchBytes, 50, 0),
+    searchBytes.subarray(0, -1), cat(searchBytes, 0), cat(pageBytes, 1)]) {
+    assert.throws(() => readRequest('1/1', input), TypeError);
+  }
+});
+
+test('row replies are bound to the requested task, project and read barrier', () => {
+  const found = cat(1, reply());
+  const result = read(rowBytes, 3, found);
+  assert.deepEqual(result, { code: 'READ', raw: binary(3, found), cut: '3', result: found,
+    value: { position: { cut: '3', member: 0, event: 0 }, task: 1, revision: 2, stamp: '-5',
+      operation: '100', change } });
+  assert.equal(read(rowBytes, 0, Buffer.from([1])).value, null);
+  for (const invalid of [cat(1, reply(eventParams.change)), cat(1, reply(change, pos(0))),
+    cat(1, reply(change, pos(3, 16))), cat(1, reply(change, pos(3, 0, 1))),
+    cat(1, reply(change, terminal(3))), cat(1, reply(change, pos(3), 2)),
+    cat(1, reply(change, pos(3), 0)), cat(1, reply(change, pos(3), 257)),
+    cat(1, reply(change, pos(3), 1, 0)), cat(1, reply(change, pos(3), 1, 1, 0)),
+    cat(1, reply(change, pos(4))), found.subarray(0, -1), cat(found, 0), Buffer.from([2])]) {
+    assert.equal(read(rowBytes, 3, invalid).code, 'UNKNOWN');
+  }
+  assert.equal(read(row('8', 1), 3, found).code, 'UNKNOWN');
+});
+
+test('exact search checks sorted unique finite hits including signed zeros', () => {
+  const q = search('200', '201', v, 6, '202');
+  const result = read(q, 2, cat(2, hit(3, 1), hit(4, 1), hit(2, 0), hit(1, -0), hit(5, -1)));
+  assert.deepEqual(result.value.map(item => item.task), [3, 4, 2, 1, 5]);
+  assert.deepEqual(result.value[3], { task: 1, revision: 2, stamp: '-9223372036854775808', score: -0 });
+  assert.deepEqual(read(q, 0, Buffer.from([2])).value, []);
+  for (const input of [hit(1, NaN), hit(1, Infinity), hit(1, 1, 0), hit(0, 0), hit(257, 1),
+    cat(hit(1, 1), hit(1, 0)), cat(hit(1, -0), hit(2, 0)), cat(hit(2, 0), hit(1, 0)),
+    cat(hit(2, 0), hit(1, 1)), cat(hit(1, 1), hit(2, 0), hit(3, -1)), payload]) {
+    assert.equal(read(searchBytes, 3, cat(2, input)).code, 'UNKNOWN');
+  }
+  assert.equal(read(searchBytes, 0, cat(2, hit(1, 1))).code, 'UNKNOWN');
+});
+
+test('pages pin the original upper bound and advance the exact event position', () => {
+  const first = read(pageBytes, 3, page(3, pos(2), reply(change, pos(2))));
+  assert.equal(first.value.end, false);
+  assert.equal(first.value.snapshotCut, '3');
+  assert.equal(first.value.event.operation, '100');
+  const next = watch('200', first.value.cursor);
+  const last = read(next, 4, page(3, terminal(3), reply(eventParams.change)));
+  assert.equal(last.value.end, true);
+  assert.deepEqual(last.value.event.change, eventParams.change);
+  const follow = watch('200', last.value.cursor);
+  const empty = read(follow, 4, page(4, terminal(4)));
+  assert.equal(empty.value.event, null);
+  assert.equal(empty.value.end, true);
+  assert.equal(read(pageBytes, 0, page(0, terminal(0))).code, 'READ');
+  assert.equal(read(follow, 4, page(4, pos(4), reply(change, pos(4)))).code, 'READ');
+  for (const [query, cut, data] of [
+    [pageBytes, 2, page(3, terminal(3))], [pageBytes, 4, page(3, terminal(3))],
+    [pageBytes, 3, page(3, pos(2))], [pageBytes, 3, page(3, pos(2), reply())],
+    [pageBytes, 3, bad(page(3, terminal(3)), 25, 1)], [pageBytes, 3, page(3, terminal(2))],
+    [next, 3, page(3, terminal(3))], [next, 4, page(4, terminal(4), reply())],
+    [next, 4, page(3, pos(2), reply(change, pos(2)))], [follow, 4, page(3, terminal(3))],
+    [follow, 2, page(2, terminal(2))], [follow, 4, page(4, terminal(4), reply())],
+  ]) assert.equal(read(query, cut, data).code, 'UNKNOWN');
+});
+
+test('read status and body are exact and cannot be mistaken for write outcomes', () => {
+  const parsed = readRequest('1/7', pageBytes).read;
+  for (const [status, code] of [[409, 'CURSOR_INVALID'], [409, 'IDENTITY_MISMATCH'], [422, 'QUERY_INVALID'],
+    [403, 'DENIED'], [429, 'NOT_ADMITTED'], [504, 'UNKNOWN']]) {
+    const raw = Buffer.from(JSON.stringify({ code }));
+    assert.deepEqual(decodeRead(status, raw, parsed), { code, raw });
+  }
+  for (const [status, code] of [[410, 'RETIRED'], [409, 'CANCELLED'], [400, 'DENIED']]) {
+    const raw = Buffer.from(JSON.stringify({ code }));
+    assert.deepEqual(decodeRead(status, raw, parsed), unknown(raw));
+  }
+  for (const text of ['{}', '{"cut":"3","event_result":"010"}', '{"cut":"03","event_result":"01"}',
+    '{"cut":"18446744073709551616","event_result":"01"}', '{"cut":"2","event_result":"AF"}']) {
+    const raw = Buffer.from(text);
+    assert.deepEqual(decodeRead(200, raw, parsed), unknown(raw));
+  }
+});
+
+test('event controls always replay the exact body while legacy evidence is opt-in', async t => {
+  const { s } = fixture(t);
+  const c = await connect({ ...options, principal: eventParams.principal, target: eventParams.target });
+  const record = prepareEvent({ ...eventParams, change });
+  const saved = Buffer.from(record);
+  const tx = c.transaction(record, 'key', async data => {
+    assert.deepEqual(data, saved);
+    record.fill(0);
+    return true;
+  });
+  assert.equal((await tx).code, 'COMMITTED');
+  await c.lookup(saved, 'key');
+  await c.cancel(saved, 'key');
+  const data = JSON.parse(saved).data;
+  assert.deepEqual(s.requests.map(r => r.headers[':path']), ['/v1/transaction', '/v1/lookup', '/v1/cancel']);
+  for (const { headers, body } of s.requests) {
+    assert.equal(body.toString(), JSON.stringify(data.body));
+    assert.equal(headers['ahadb-fingerprint'], data.fingerprint);
+  }
+  await assert.rejects(c.lookup(saved, 'key', 1000, 1), TypeError);
+  await assert.rejects(c.query('1/3', payload, 'key'), TypeError);
+  assert.equal(s.requests.length, 3);
+  const v1 = prepare(eventParams);
+  await c.lookup(v1, 'key', 5000, true);
+  assert.equal(s.requests[3].body.toString(), JSON.stringify(JSON.parse(v1).data.body));
+  c.close();
+});
+
+test('query uses a single stream, separate read bounds and no journal callback', async t => {
+  const { s } = fixture(t);
+  const c = await connect(options);
+  const raw = binary(1, cat(1, reply(change, pos(1))));
+  let size = raw.length;
+  s.handler = stream => {
+    stream.emit('response', {}, 0, [...pairs, 'content-length', String(size)]);
+    stream.emit('data', raw.subarray(0, 55));
+    stream.emit('data', raw.subarray(55));
+    stream.emit('end');
+  };
+  const result = await c.query('1/12', rowBytes, 'key');
+  assert.equal(result.code, 'READ');
+  assert.deepEqual(result.value.change, change);
+  assert.equal(s.requests[0].headers[':path'], '/v1/query');
+  assert.equal(s.requests[0].headers['ahadb-request'], '1/12');
+  assert.equal(s.requests[0].body.toString(), readRequest('1/12', rowBytes).body.toString());
+  size = 17409;
+  assert.equal((await c.query('1/13', rowBytes, 'key', 2000)).code, 'UNKNOWN');
+  size = 17408;
+  assert.equal((await c.query('1/14', rowBytes, 'key')).code, 'UNKNOWN');
+  s.handler = stream => stream.emit('data', Buffer.alloc(17409));
+  assert.equal((await c.query('1/15', rowBytes, 'key')).code, 'UNKNOWN');
+  assert.equal(s.requests.length, 4);
   c.close();
 });

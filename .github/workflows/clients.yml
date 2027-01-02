@@ -54,8 +54,8 @@ jobs:
           grep -E '^Ran 22 tests in ' "$RUNNER_TEMP/python-unit.txt"
           grep -Fx 'OK' "$RUNNER_TEMP/python-unit.txt"
           node clients/node/test/coverage.js | tee "$RUNNER_TEMP/node-unit.tap"
-          grep -Fx '# tests 10' "$RUNNER_TEMP/node-unit.tap"
-          grep -Fx '# pass 10' "$RUNNER_TEMP/node-unit.tap"
+          grep -Fx '# tests 19' "$RUNNER_TEMP/node-unit.tap"
+          grep -Fx '# pass 19' "$RUNNER_TEMP/node-unit.tap"
       - name: Exercise independent clients over loopback TLS
         shell: bash
         run: |
