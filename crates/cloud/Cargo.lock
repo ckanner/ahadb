@@ -195,6 +195,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-site"
+version = "0.1.0"
+dependencies = [
+ "ahadb-catalog",
+ "ahadb-consensus",
+ "ahadb-dispatch",
+ "ahadb-gateway",
+ "ahadb-host",
+ "ahadb-owner",
+ "ahadb-peer",
+ "ahadb-replica",
+ "ahadb-transaction",
+ "futures-util",
+ "rcgen",
+ "rustls",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.30",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+]
+
+[[package]]
 name = "ahadb-snapshot"
 version = "0.1.0"
 dependencies = [

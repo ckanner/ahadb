@@ -1,0 +1,228 @@
+//! One fixed deployment with a single storage thread, bounded client TLS
+//! admissions and separate authenticated control and replication streams.
+//! A trusted installer provisions the same definitions on all three voters.
+
+mod serving;
+mod tests;
+
+use ahadb_catalog::{Catalog, Credential, Mount, Plan, Rights};
+use ahadb_dispatch::Router;
+use ahadb_gateway::Gateway;
+use ahadb_host::Host;
+use ahadb_peer::{Binding, Network, Remote};
+use ahadb_replica::{Installation, Ownership, Replica};
+use ahadb_transaction::{Authority, Baseline, Digest, Id, Identity, Limits, Open, Seed};
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU8, NonZeroU16, NonZeroU64},
+    path::PathBuf,
+    sync::Arc,
+};
+use tokio::{net::TcpListener, sync::oneshot};
+
+pub use ahadb_host::Activity;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid or inconsistent installation")]
+    Configuration,
+    #[error("client listener stopped")]
+    Listener,
+    #[error("catalog rejected the installation: {0:?}")]
+    Directory(ahadb_catalog::Reject),
+    #[error(transparent)]
+    Database(#[from] ahadb_transaction::Error),
+    #[error(transparent)]
+    Network(#[from] ahadb_peer::Error),
+    #[error(transparent)]
+    Storage(#[from] ahadb_host::Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Verification runs for every request and must check expiration, revocation,
+/// scope and subject against the same trusted deployment. It may not block.
+pub type Verify = Box<dyn Fn(&str) -> Option<Credential> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Definition {
+    pub authority: Authority,
+    pub creation: Id,
+    pub plan: Plan,
+    pub subjects: BTreeMap<Id, (NonZeroU64, Rights)>,
+    pub ownership: Ownership,
+    pub limits: Limits,
+    pub baseline: Baseline,
+}
+
+impl Definition {
+    fn mount(&self) -> Mount<'_> {
+        Mount {
+            authority: self.authority,
+            creation: self.creation,
+            plan: self.plan,
+            subjects: &self.subjects,
+        }
+    }
+
+    /// The digest extends the transaction seed with every immutable grant and
+    /// the owner policy. Physical volume, boot and network addresses stay local.
+    fn seed(&self) -> Result<Seed> {
+        let mut hash = Sha256::new()
+            .chain_update(b"ahadb/installation/1\0")
+            .chain_update(self.creation.get().to_be_bytes())
+            .chain_update([
+                u8::from(self.ownership == Ownership::Election),
+                self.plan.weight.get(),
+            ])
+            .chain_update(self.plan.scopes.get().to_be_bytes())
+            .chain_update(self.plan.subjects_per_scope.get().to_be_bytes());
+        let mut windows = BTreeMap::new();
+        for (&id, &(epoch, rights)) in &self.subjects {
+            windows.insert(id, epoch.get());
+            hash.update(id.get().to_be_bytes());
+            hash.update([
+                rights.write as u8,
+                rights.query as u8,
+                rights.lookup as u8,
+                rights.cancel as u8,
+            ]);
+        }
+        let seed =
+            Seed::from_baseline(self.authority, windows, self.limits, self.baseline.clone())?;
+        Ok(seed.with_policy(hash.finalize().into()))
+    }
+
+    /// Used by the installer. An opener must independently obtain the
+    /// approved digest; computing it from the input alone is not verification.
+    pub fn digest(&self) -> Result<Digest> {
+        self.seed().map(|s| s.digest())
+    }
+}
+
+pub struct Database {
+    pub definition: Definition,
+    pub expected: Digest,
+    pub path: PathBuf,
+    pub open: Open,
+    pub width: NonZeroU8,
+}
+
+pub struct Settings {
+    pub identity: Identity,
+    pub boot: Id,
+    pub tick_ms: NonZeroU16,
+    pub limits: ahadb_catalog::Limits,
+}
+
+pub struct Connections {
+    pub listener: TcpListener,
+    pub tls: rustls::ServerConfig,
+    pub limits: ahadb_gateway::Limits,
+    pub peers: [Remote; 2],
+}
+
+pub struct Site {
+    identity: Identity,
+    catalog: Arc<Catalog>,
+    bindings: Vec<Binding>,
+    host: Host,
+    router: Arc<Router<Verify>>,
+}
+
+impl Site {
+    /// Validate all logical bindings before opening the first physical
+    /// replica. Creation can still fail after a prior directory is durable.
+    /// Do not turn such a failure into an automatic re-create.
+    pub fn open(settings: Settings, databases: Vec<Database>, verify: Verify) -> Result<Self> {
+        if !(1..=ahadb_consensus::GROUP_LIMIT).contains(&databases.len()) {
+            return Err(Error::Configuration);
+        }
+        let Settings {
+            identity,
+            boot,
+            tick_ms,
+            limits,
+        } = settings;
+        let mut seeds = Vec::new();
+        let mut bindings = Vec::new();
+        let mut mounts = Vec::new();
+        for db in &databases {
+            let seed = db.definition.seed()?;
+            if db.expected != seed.digest()
+                || usize::from(db.width.get()) > ahadb_owner::MAX_MEMBERS
+                || u32::from(db.width.get()) > db.definition.limits.max_members.get()
+            {
+                return Err(Error::Configuration);
+            }
+            mounts.push(db.definition.mount());
+            bindings.push(Binding {
+                group: seed.group(),
+                seed: db.expected,
+            });
+            seeds.push(seed);
+        }
+        let writes = limits.write.outstanding.database;
+        let control = limits.resolution.outstanding.database;
+        let catalog = Catalog::fixed(identity.deployment, identity.node, limits, &mounts)
+            .map_err(Error::Directory)?;
+        let mut router = Router::new(catalog.clone(), verify);
+        let mut replicas = Vec::new();
+        for (db, seed) in databases.into_iter().zip(seeds) {
+            let tasks = NonZeroU16::new(seed.baseline().tasks).expect("checked baseline");
+            let inbox = router
+                .register(
+                    seed.group(),
+                    db.definition.authority.scope,
+                    tasks,
+                    writes,
+                    control,
+                )
+                .expect("validated unique group and task count");
+            let install = Installation {
+                identity,
+                boot,
+                seed,
+                expected: db.expected,
+                open: db.open,
+                ownership: db.definition.ownership,
+                width: db.width,
+            };
+            replicas.push(Replica::open(&db.path, install, inbox)?);
+        }
+        Ok(Self {
+            identity,
+            catalog,
+            bindings,
+            host: Host::new(replicas, tick_ms).expect("checked group count and unique mounts"),
+            router: Arc::new(router),
+        })
+    }
+
+    /// Run this future on the storage thread via a multi-threaded Tokio
+    /// runtime's block_on. Only TLS, network and request tasks use workers.
+    pub async fn run(
+        self,
+        connections: Connections,
+        stop: oneshot::Receiver<()>,
+    ) -> Result<Activity> {
+        let Connections {
+            listener,
+            tls,
+            limits,
+            peers,
+        } = connections;
+        let wire = Network::start(self.identity, &self.bindings, peers)?;
+        let api = Gateway::new(self.router, tls, limits);
+        serving::run(
+            self.host,
+            wire,
+            self.catalog,
+            api,
+            Box::pin(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+            stop,
+        )
+        .await
+    }
+}
