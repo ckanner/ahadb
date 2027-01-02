@@ -47,7 +47,12 @@ class PackageIdentityTests(unittest.TestCase):
                     for name, spec in crate.get(section, {}).items():
                         if isinstance(spec, dict) and "path" in spec:
                             target = (directory / spec["path"]).resolve()
-                            self.assertIn(target, members | cloud_members)
+                            if directory in members:
+                                self.assertIn(target, members, "object code cannot depend on a cloud-only source")
+                            elif directory in cloud_members:
+                                self.assertIn(target, cloud_members, "shared inputs require full evidence")
+                            else:
+                                self.assertIn(target, members | cloud_members)
                             package = spec.get("package", name)
                             self.assertEqual(package, manifest(target / "Cargo.toml")["package"]["name"])
                             self.assertIn(package, local)

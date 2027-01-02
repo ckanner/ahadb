@@ -18,7 +18,7 @@ class ScopeTests(unittest.TestCase):
         good = header + b"README.md\0" + header + b"docs/ahadb-v1/README.md\0"
         with patch.object(ci_scope.subprocess, "run") as run:
             for base in ("", "a" * 39, "0" * 40, "-C", "f" * 40 + "\n"):
-                self.assertFalse(ci_scope.docs_only(base))
+                self.assertEqual(ci_scope.select(base), ci_scope.FULL)
             run.assert_not_called()
             base = "c" * 40
             for status, data, expected in (
@@ -37,7 +37,7 @@ class ScopeTests(unittest.TestCase):
                 (0, good + header + b".github/workflows/docs.yml\0", False),
             ):
                 run.return_value = subprocess.CompletedProcess([], status, data)
-                self.assertIs(ci_scope.docs_only(base), expected)
+                self.assertEqual(ci_scope.select(base), ci_scope.Runs(False, False, False) if expected else ci_scope.FULL)
 
     def test_actual_git_delta_includes_both_sides_of_rename_and_ignores_untracked(self):
         script = Path(ci_scope.__file__).resolve()
@@ -78,4 +78,47 @@ class ScopeTests(unittest.TestCase):
                         runpy.run_path(str(script), run_name="__main__")
                     finally:
                         os.chdir(previous)
-                self.assertEqual(output.getvalue().strip(), expected)
+                flag = expected.split("=")[1]
+                self.assertEqual(output.getvalue().splitlines(), [expected, f"legacy={flag}", f"native={flag}"])
+
+    def test_other_workspaces_do_not_skip_combined_coverage_or_mixed_legacy_changes(self):
+        header = b":100644 100644 " + b"a" * 40 + b" " + b"b" * 40 + b" M\0"
+        def run(*names):
+            data = b"".join(header + name + b"\0" for name in names)
+            with patch.object(ci_scope.subprocess, "run", return_value=subprocess.CompletedProcess([],0,data)):
+                return ci_scope.select("f"*40)
+        cloud = b"crates/cloud/decision/src/lib.rs"
+        doc = b"docs/ahadb-v1/decision.md"
+        case = b"experiments/mesh-pg-reference/schema.sql"
+        old = b"crates/ahadb-sql/src/lib.rs"
+        for valid in (cloud, b"crates/cloud/coverage-policy.json", b"crates/cloud/raft-io/src/tests.rs"):
+            self.assertEqual(run(doc,valid), ci_scope.Runs(True,False,False))
+        for native in (case, b"crates/cloud/Cargo.lock", b"crates/cloud/owner/Cargo.toml",
+                       b"crates/cloud/rust-toolchain.toml", b"experiments/turso-boundary/tests/observe/mod.rs",
+                       b"experiments/mesh-acceptance/fixture.mjs", b"experiments/raft-durability/Cargo.toml"):
+            self.assertEqual(run(native),ci_scope.Runs(True,False,True))
+            self.assertEqual(run(native,cloud,doc),ci_scope.Runs(True,False,True))
+            self.assertEqual(run(cloud,doc,native),ci_scope.Runs(True,False,True))
+        for unsafe in (old, b"Cargo.lock", b"AGENTS.md", b"contracts/coverage-policy.json",
+                       b"crates/cloud/build.rs", b"crates/cloud/.cargo/config.toml",
+                       b"crates/cloud/a/src/../../x.rs", b"experiments/mesh-acceptance/vendor/arbitrary.mjs",
+                       b"experiments/raft-durability/src/lib.rs", b"scripts/ci_scope.py",
+                       b".github/workflows/cloud-native.yml", b"crates/cloud2/x/src/y.rs",
+                       b"crates/cloud/decision/src/x.rs\nREADME.md", b"crates/cloud/n/src/\xff.rs"):
+            self.assertEqual(run(cloud,case,unsafe),ci_scope.FULL)
+            self.assertEqual(run(unsafe,doc,case),ci_scope.FULL)
+
+    def test_github_jobs_select_the_intended_partition_and_fail_closed(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        selector = (workflows / "change-scope.yml").read_text()
+        for field in ci_scope.FULL._fields:
+            self.assertIn("value: " + "$" + "{{ jobs.scope.outputs." + field + " }}", selector)
+            self.assertIn(field + ": " + "$" + "{{ steps.select.outputs." + field + " }}", selector)
+        for suite,expected in (("quality", ["runtime"] + ["legacy"]*6),
+                               ("next-runtime", ["legacy"]), ("control-plane", ["legacy"]*3),
+                               ("cloud-native", ["native"]*3)):
+            with self.subTest(workflow=suite):
+                text = (workflows / (suite + ".yml")).read_text()
+                self.assertIn("uses: ./.github/workflows/change-scope.yml", text)
+                conditions = [line.strip() for line in text.splitlines() if "needs.select.outputs" in line]
+                self.assertEqual(conditions, ["if: " + "$" + "{{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs." + name + " != 'false') }}" for name in expected])

@@ -1,9 +1,15 @@
-name: Identify isolated documentation changes
+name: Compare documentation, isolated cloud sources and full runtime inputs
 on:
   workflow_call:
     outputs:
+      legacy:
+        description: Run the object service and process suites
+        value: ${{ jobs.scope.outputs.legacy }}
+      native:
+        description: Run the independent native and PG reference trials
+        value: ${{ jobs.scope.outputs.native }}
       runtime:
-        description: Run all runtime checks unless this exact delta only edits documentation
+        description: Run both production coverage suites on all code changes
         value: ${{ jobs.scope.outputs.runtime }}
 
 permissions:
@@ -14,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      native: ${{ steps.select.outputs.native }}
+      legacy: ${{ steps.select.outputs.legacy }}
       runtime: ${{ steps.select.outputs.runtime }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

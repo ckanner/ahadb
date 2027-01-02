@@ -116,7 +116,7 @@ jobs:
 
   object-authority-model:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: N0 bounded model and independent oracle
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -152,7 +152,7 @@ jobs:
 
   resource-limits:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Actual resource lifetimes and conditional GC transport
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -231,7 +231,7 @@ jobs:
 
   object-network:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Real local S3 HTTP and process recovery
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -582,7 +582,7 @@ jobs:
 
   head6-reclamation:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: HEAD6 compaction and durable GC faults
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -655,7 +655,7 @@ jobs:
 
   terminal-retirement:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Deleted terminal retirement and permanent identity faults
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -722,7 +722,7 @@ jobs:
 
   object-load-baseline:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.legacy != 'false') }}
     name: Local throughput and cold recovery baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 90

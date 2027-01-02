@@ -18,7 +18,7 @@ jobs:
 
   native:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.native != 'false') }}
     name: Native ${{ matrix.probe }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
@@ -86,7 +86,7 @@ jobs:
 
   mesh:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.native != 'false') }}
     name: Mesh SQLite / Turso on Node ${{ matrix.node }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -117,7 +117,7 @@ jobs:
 
   postgres:
     needs: select
-    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.runtime != 'false') }}
+    if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.native != 'false') }}
     name: Mesh PG ${{ matrix.version }} / Turso comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 25
