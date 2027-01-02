@@ -82,19 +82,57 @@ fn stage(root: &Path) {
     }
 }
 
+fn pause() -> ! {
+    println!("\nready-for-kill");
+    std::io::stdout().flush().unwrap();
+    thread::park_timeout(Duration::from_secs(60));
+    std::process::exit(92);
+}
+
+fn later() -> Progress {
+    Progress {
+        commit: 3,
+        ..progress(4)
+    }
+}
+
 fn child(root: &Path, stop: &str) {
     let (mut v, previous) =
         Volume::recover_roll(root, ID, (G, progress(2)), cut(1), Recovery::Strict).unwrap();
     assert_eq!(previous.unwrap().bytes, image(1));
-    v.compact(G, cut(2), &image(2), &mut |phase| {
-        if format!("{phase:?}") == stop {
-            println!("\nready-for-kill");
-            std::io::stdout().flush().unwrap();
-            thread::park_timeout(Duration::from_secs(60));
-            std::process::exit(92);
+    if let Some(point) = stop.strip_prefix("prepared/") {
+        let job = v.prepare_roll(G, cut(2), image(2)).unwrap();
+        if point == "Reserved" {
+            pause()
         }
-    })
-    .unwrap();
+        let ready = thread::spawn(move || job.run()).join().unwrap().unwrap();
+        if point == "Detached" {
+            drop(v);
+            pause()
+        }
+        let tip = later();
+        assert_eq!(
+            v.persist(G, &[entry(3), entry(4)], Some(&tip.hard_state()))
+                .unwrap(),
+            tip
+        );
+        if point == "Appended" {
+            pause()
+        }
+        v.publish_prepared(ready, &mut |phase| {
+            if format!("{phase:?}") == point {
+                pause()
+            }
+        })
+        .unwrap();
+    } else {
+        v.compact(G, cut(2), &image(2), &mut |phase| {
+            if format!("{phase:?}") == stop {
+                pause()
+            }
+        })
+        .unwrap();
+    }
     panic!("missing barrier")
 }
 
@@ -108,10 +146,17 @@ impl Drop for Guard {
 }
 
 fn recover(root: &Path) -> ahadb_checkpoint::Result<(Volume, Option<ahadb_checkpoint::Image>)> {
+    recover_at(root, progress(2))
+}
+
+fn recover_at(
+    root: &Path,
+    tip: Progress,
+) -> ahadb_checkpoint::Result<(Volume, Option<ahadb_checkpoint::Image>)> {
     Volume::recover_roll(
         root,
         ID,
-        (G, progress(2)),
+        (G, tip),
         cut(2),
         Recovery::Transition {
             previous: Some(cut(1)),
@@ -120,6 +165,10 @@ fn recover(root: &Path) -> ahadb_checkpoint::Result<(Volume, Option<ahadb_checkp
 }
 
 fn interrupt(root: &Path, phase: RollPhase) {
+    interrupt_at(root, &format!("{phase:?}"))
+}
+
+fn interrupt_at(root: &Path, phase: &str) {
     let mut child = Guard(
         Command::new(std::env::current_exe().unwrap())
             .args([
@@ -127,7 +176,7 @@ fn interrupt(root: &Path, phase: RollPhase) {
                 "kill_at_each_certified_volume_boundary",
                 "--nocapture",
             ])
-            .env(STOP, format!("{phase:?}"))
+            .env(STOP, phase)
             .env(ROOT, root)
             .stdout(Stdio::piped())
             .spawn()
@@ -217,5 +266,58 @@ fn damaged_selected_image_never_rolls_back_after_kill() {
             assert!(root.join(format!("roll-{index:016x}")).is_dir());
         }
         println!("PAGES,no_fallback,{phase:?},selected={selected}");
+    }
+}
+
+#[test]
+fn kill_background_roll_with_a_live_append_and_uncommitted_tail() {
+    for boundary in [
+        "Reserved",
+        "Detached",
+        "Appended",
+        "GenerationDurable",
+        "PointerStaged",
+        "PointerDurable",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("volume");
+        stage(&root);
+        interrupt_at(&root, &format!("prepared/{boundary}"));
+        let selected = if boundary == "PointerDurable" { 2 } else { 1 };
+        let tip = if matches!(boundary, "Reserved" | "Detached") {
+            progress(2)
+        } else {
+            assert!(recover(&root).is_err(), "stale tip at {boundary}");
+            later()
+        };
+        assert!(
+            Volume::recover_roll(&root, ID, (G, tip), cut(selected), Recovery::Strict).is_err()
+        );
+        for index in 1..=2 {
+            assert!(root.join(format!("roll-{index:016x}")).is_dir());
+        }
+        let (mut v, actual) = recover_at(&root, tip).unwrap();
+        assert_eq!(actual.unwrap().bytes, image(selected));
+        assert_eq!(v.anchor(), Some(cut(selected)));
+        assert_eq!(v.progress(G).unwrap(), tip);
+        for index in selected + 1..=tip.last_index {
+            assert_eq!(v.entry(G, index).unwrap(), Some(entry(index)));
+        }
+        if selected == 1 {
+            let staged = v.prepare_roll(G, cut(2), image(2)).unwrap().run().unwrap();
+            v.publish_prepared(staged, &mut |_| {}).unwrap();
+        }
+        drop(v);
+        let (mut v, image2) =
+            Volume::recover_roll(&root, ID, (G, tip), cut(2), Recovery::Strict).unwrap();
+        assert_eq!(image2.unwrap().bytes, image(2));
+        assert_eq!(v.progress(G).unwrap(), tip);
+        if tip == later() {
+            assert_eq!(v.entry(G, 4).unwrap(), Some(entry(4)));
+        }
+        println!(
+            "PREPARE,kill,{boundary},selected={selected},commit={},last={}",
+            tip.commit, tip.last_index
+        );
     }
 }

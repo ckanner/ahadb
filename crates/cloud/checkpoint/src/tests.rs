@@ -1250,3 +1250,395 @@ fn active_snapshot_export_rechecks_the_matching_log() {
     assert!(v.export(A, p.previous.unwrap()).is_err());
     frozen(&mut v);
 }
+
+fn reservation_fixture() -> (TempDir, PathBuf, Volume, Progress, Anchor) {
+    let (tmp, root) = path();
+    let mut v = Volume::create(&root, ID, &[A]).unwrap();
+    let (p, a) = next(&mut v, 1, b"image");
+    (tmp, root, v, p, a)
+}
+
+#[test]
+fn prepared_live_append_and_term_change_keep_the_actual_suffix() {
+    let (_tmp, root, mut v, p, a) = reservation_fixture();
+    let job = v.prepare_roll(A, a, b"image".to_vec()).unwrap();
+    assert_eq!(v.progress(A).unwrap(), p);
+    assert!(matches!(v.prepare_roll(A, a, vec![]), Err(Error::Conflict)));
+    assert!(matches!(
+        v.compact(A, a, b"image", &mut |_| {}),
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(v.discard_prepared(A, a), Err(Error::Conflict)));
+    // Original uncommitted suffix is replaced while the new log is staged.
+    v.persist(A, &[entry(2, 1), entry(3, 1)], None).unwrap();
+    let prepared = std::thread::spawn(move || job.run())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(prepared.anchor(), a);
+    assert_eq!(prepared.group(), A);
+    let saved = v.persist(A, &[entry(2, 2)], Some(&state(2, 2))).unwrap();
+    let mut vote = state(4, 2);
+    vote.vote = 2;
+    let now = v.persist(A, &[entry(3, 4)], Some(&vote)).unwrap();
+    let mut phases = Vec::new();
+    v.publish_prepared(prepared, &mut |phase| phases.push(phase))
+        .unwrap();
+    assert_eq!(
+        phases,
+        [
+            RollPhase::GenerationDurable,
+            RollPhase::PointerStaged,
+            RollPhase::PointerDurable
+        ]
+    );
+    assert_eq!(v.progress(A).unwrap(), now);
+    assert_eq!(v.export(A, a).unwrap().bytes, b"image");
+    assert_eq!(v.entry(A, 2).unwrap(), Some(entry(2, 2)));
+    assert_eq!(v.entry(A, 3).unwrap(), Some(entry(3, 4)));
+    let b = cut(saved, b"two");
+    let token = v
+        .prepare_roll(A, b, b"two".to_vec())
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(v.export(A, a).unwrap().bytes, b"image");
+    assert_eq!(v.basis(A, b).unwrap().unwrap().anchor, a);
+    let tip = v
+        .persist(A, &[], Some(&HardState { commit: 3, ..vote }))
+        .unwrap();
+    v.publish_prepared(token, &mut |_| {}).unwrap();
+    drop(v);
+    let (mut v, image) = Volume::recover_roll(&root, ID, (A, tip), b, Recovery::Strict).unwrap();
+    assert_eq!(image.unwrap().bytes, b"two");
+    assert_eq!(v.entry(A, 2).unwrap(), None);
+    assert_eq!(v.entry(A, 3).unwrap(), Some(entry(3, 4)));
+}
+
+#[test]
+fn prepared_admission_rejects_bad_cuts_without_reserving() {
+    let (_tmp, root, mut v, p, a) = reservation_fixture();
+    let (another, elsewhere) = path();
+    let mut shared = Volume::create(&elsewhere, ID, &[A, B]).unwrap();
+    assert!(matches!(
+        shared.prepare_roll(A, a, vec![]),
+        Err(Error::Roster)
+    ));
+    drop((shared, another));
+    assert!(matches!(
+        v.prepare_roll(B, a, vec![]),
+        Err(Error::UnknownGroup)
+    ));
+    for bad in [
+        Anchor { index: 2, ..a },
+        Anchor { term: 0, ..a },
+        Anchor { term: 2, ..a },
+    ] {
+        assert!(matches!(
+            v.prepare_roll(A, bad, vec![]),
+            Err(Error::Mismatch)
+        ));
+    }
+    assert!(matches!(
+        v.prepare_roll(A, a, vec![0; MAX_SNAPSHOT_BYTES + 1]),
+        Err(Error::Capacity)
+    ));
+    assert!(!root.join("roll-0000000000000001").exists());
+    assert_eq!(v.progress(A).unwrap(), p);
+    v.compact(A, a, b"image", &mut |_| {}).unwrap();
+    let (_, mut b) = next(&mut v, 2, b"two");
+    assert!(matches!(v.prepare_roll(A, a, vec![]), Err(Error::Mismatch)));
+    b.voters[0] = Id::MAX;
+    assert!(matches!(v.prepare_roll(A, b, vec![]), Err(Error::Mismatch)));
+    assert!(!root.join("roll-0000000000000002").exists());
+    fs::write(root.join("checkpoint"), b"wrong").unwrap();
+    assert!(
+        v.prepare_roll(
+            A,
+            Anchor {
+                voters: a.voters,
+                ..b
+            },
+            vec![]
+        )
+        .is_err()
+    );
+    frozen(&mut v);
+}
+
+#[test]
+fn prepared_is_linear_and_keeps_the_volume_lock_until_all_work_ends() {
+    let (_tmp, root, mut v, p, a) = reservation_fixture();
+    let job = v.prepare_roll(A, a, b"image".to_vec()).unwrap();
+    let recover = || {
+        Volume::recover_roll(
+            &root,
+            ID,
+            (A, p),
+            a,
+            Recovery::Transition { previous: None },
+        )
+    };
+    drop(v);
+    assert!(matches!(recover(), Err(Error::Io(e)) if e.kind() == ErrorKind::WouldBlock));
+    let staged = job.run().unwrap();
+    assert!(matches!(recover(), Err(Error::Io(e)) if e.kind() == ErrorKind::WouldBlock));
+    let (_other, _path, mut other, _, _) = reservation_fixture();
+    let wanted = other.prepare_roll(A, a, b"image".to_vec()).unwrap();
+    assert!(matches!(
+        other.publish_prepared(staged, &mut |_| {}),
+        Err(Error::Mismatch)
+    ));
+    let (mut reopened, image) = recover().unwrap();
+    assert!(image.is_none());
+    assert!(matches!(
+        reopened.publish_prepared(wanted.run().unwrap(), &mut |_| {}),
+        Err(Error::Mismatch)
+    ));
+    assert_eq!(reopened.progress(A).unwrap(), p);
+    frozen(&mut other);
+    other.discard_prepared(A, a).unwrap();
+    assert_eq!(other.progress(A).unwrap(), p);
+}
+
+#[test]
+fn prepared_abandonment_requires_explicit_discard_of_the_same_cut() {
+    for case in ["empty", "wrong bytes", "image", "engine", "complete"] {
+        let (_tmp, root, mut v, _, a) = reservation_fixture();
+        let bytes = if case == "wrong bytes" {
+            vec![]
+        } else {
+            b"image".to_vec()
+        };
+        let job = v.prepare_roll(A, a, bytes).unwrap();
+        let base = root.join("roll-0000000000000001");
+        let tip = v.persist(A, &[entry(2, 1)], None).unwrap();
+        match case {
+            "empty" => drop(job),
+            "wrong bytes" => assert!(matches!(job.run(), Err(Error::Mismatch))),
+            "image" => {
+                fs::write(base.join("image"), b"partial").unwrap();
+                assert!(job.run().is_err());
+            }
+            "engine" => {
+                fs::create_dir(base.join("log")).unwrap();
+                assert!(job.run().is_err());
+            }
+            _ => drop(job.run().unwrap()),
+        }
+        frozen(&mut v);
+        assert!(matches!(v.discard_prepared(B, a), Err(Error::Mismatch)));
+        assert!(matches!(
+            v.discard_prepared(A, Anchor { index: 2, ..a }),
+            Err(Error::Mismatch)
+        ));
+        assert!(base.is_dir());
+        v.discard_prepared(A, a).unwrap();
+        assert!(!base.exists());
+        assert!(matches!(v.discard_prepared(A, a), Err(Error::Mismatch)));
+        assert_eq!(v.entry(A, 2).unwrap(), Some(entry(2, 1)));
+        let ready = v
+            .prepare_roll(A, a, b"image".to_vec())
+            .unwrap()
+            .run()
+            .unwrap();
+        v.publish_prepared(ready, &mut |_| {}).unwrap();
+        assert_eq!(v.progress(A).unwrap(), tip);
+    }
+}
+
+#[test]
+fn prepared_stage_aliases_unknown_paths_and_source_substitution_are_fatal() {
+    for case in [
+        "missing", "symlink", "replace", "unknown", "root", "link", "source",
+    ] {
+        let (tmp, root, mut v, _, a) = reservation_fixture();
+        let job = v.prepare_roll(A, a, b"image".to_vec()).unwrap();
+        let base = root.join("roll-0000000000000001");
+        let elsewhere = tmp.path().join("moved");
+        match case {
+            "missing" => fs::remove_dir(&base).unwrap(),
+            "symlink" | "replace" => {
+                fs::rename(&base, &elsewhere).unwrap();
+                if case == "symlink" {
+                    symlink(&elsewhere, &base).unwrap()
+                } else {
+                    fs::create_dir(&base).unwrap()
+                }
+            }
+            "unknown" => fs::write(base.join("foreign"), b"keep").unwrap(),
+            "root" => fs::write(root.join("foreign"), b"keep").unwrap(),
+            "link" => {
+                fs::write(&elsewhere, b"keep").unwrap();
+                fs::hard_link(&elsewhere, base.join("image")).unwrap();
+            }
+            _ => {
+                fs::rename(&root, &elsewhere).unwrap();
+                fs::create_dir(&root).unwrap();
+            }
+        }
+        assert!(v.persist(A, &[entry(2, 1)], None).is_err());
+        frozen(&mut v);
+        assert_eq!(v.log.progress(A).unwrap().last_index, 1);
+        if case == "root" {
+            drop(job);
+            assert_eq!(fs::read(root.join("foreign")).unwrap(), b"keep");
+        } else {
+            assert!(job.run().is_err());
+        }
+        assert!(matches!(v.discard_prepared(A, a), Err(Error::Quarantined)));
+    }
+}
+
+#[test]
+fn prepared_rechecks_active_pointer_log_and_both_images_without_cleanup() {
+    for case in [
+        "head",
+        "base",
+        "staged",
+        "log",
+        "tip",
+        "staged-log",
+        "unknown",
+        "discard",
+    ] {
+        let (_tmp, root, mut v, _, a) = reservation_fixture();
+        v.compact(A, a, b"image", &mut |_| {}).unwrap();
+        let (p, mut second) = next(&mut v, 2, b"two");
+        if case == "tip" {
+            second.digest[0] ^= 1;
+        }
+        let staged = v
+            .prepare_roll(A, second, b"two".to_vec())
+            .unwrap()
+            .run()
+            .unwrap();
+        let prior = root.join("roll-0000000000000001");
+        let after = root.join("roll-0000000000000002");
+        match case {
+            "head" => fs::write(root.join("checkpoint"), b"bad").unwrap(),
+            "base" => fs::write(prior.join("image"), b"bad").unwrap(),
+            "staged" => fs::write(after.join("image"), b"bad").unwrap(),
+            "log" => fs::remove_file(prior.join(LOG)).unwrap(),
+            "staged-log" => fs::remove_file(after.join(LOG)).unwrap(),
+            "unknown" | "discard" => fs::write(after.join("stray"), b"foreign").unwrap(),
+            _ => {}
+        }
+        let before = fs::read(root.join("checkpoint")).unwrap();
+        if case == "discard" {
+            drop(staged);
+            assert!(v.discard_prepared(A, second).is_err());
+        } else {
+            assert!(
+                v.publish_prepared(staged, &mut |_| panic!("unexpected publication"))
+                    .is_err(),
+                "{case}"
+            );
+        }
+        assert_eq!(fs::read(root.join("checkpoint")).unwrap(), before);
+        assert!(prior.is_dir() && after.is_dir());
+        assert_eq!(p.commit, 2);
+        frozen(&mut v);
+    }
+}
+
+#[test]
+fn prepared_reservation_needs_an_intact_root_and_fresh_private_directory() {
+    for case in ["root", "foreign", "allocation", "quarantine"] {
+        let (tmp, root, mut v, _, a) = reservation_fixture();
+        match case {
+            "root" => {
+                fs::rename(&root, tmp.path().join("moved")).unwrap();
+                fs::create_dir(&root).unwrap();
+                assert!(v.prepare_roll(A, a, vec![]).is_err());
+            }
+            "foreign" => {
+                fs::write(root.join("stray"), b"do not remove").unwrap();
+                assert!(v.prepare_roll(A, a, vec![]).is_err());
+                assert_eq!(fs::read(root.join("stray")).unwrap(), b"do not remove");
+            }
+            "allocation" => {
+                let failed = v.reserve_with(A, a, vec![], &|path| {
+                    fs::create_dir(path)?;
+                    Err(io::Error::other("failed opening new directory"))
+                });
+                assert!(matches!(failed, Err(Error::Io(_))));
+                assert!(root.join("roll-0000000000000001").is_dir());
+            }
+            _ => {
+                let ready = v
+                    .prepare_roll(A, a, b"image".to_vec())
+                    .unwrap()
+                    .run()
+                    .unwrap();
+                fs::remove_file(root.join("checkpoint")).unwrap();
+                assert!(v.persist(A, &[entry(2, 1)], None).is_err());
+                assert!(matches!(
+                    v.publish_prepared(ready, &mut |_| {}),
+                    Err(Error::Quarantined)
+                ));
+            }
+        }
+        frozen(&mut v);
+    }
+}
+
+#[test]
+fn prepared_worker_rejects_each_failed_sync_and_rereads_after_sealing() {
+    for case in ["image", "dir", "root", "damage", "unknown"] {
+        let (_tmp, root, mut v, p, a) = reservation_fixture();
+        let base = root.join("roll-0000000000000001");
+        let job = v.prepare_roll(A, a, b"image".to_vec()).unwrap();
+        let mut barriers = 0;
+        let failure = job.run_with(&mut |file| {
+            barriers += 1;
+            match (case, barriers) {
+                ("image", 1) | ("dir", 2) | ("root", 3) => Err(io::Error::other("sync failure")),
+                ("damage", 3) => fs::write(base.join("image"), b"wrong"),
+                ("unknown", 3) => fs::write(base.join("stray"), b"foreign"),
+                _ => file.sync_all(),
+            }
+        });
+        assert!(failure.is_err());
+        frozen(&mut v);
+        if case == "unknown" {
+            assert!(v.discard_prepared(A, a).is_err());
+            assert_eq!(fs::read(base.join("stray")).unwrap(), b"foreign");
+            frozen(&mut v);
+        } else {
+            v.discard_prepared(A, a).unwrap();
+            assert_eq!(v.progress(A).unwrap(), p);
+        }
+    }
+}
+
+#[test]
+fn prepared_discard_seals_the_exact_old_generation_or_fails_closed() {
+    for stop in 0..=5 {
+        let (_tmp, root, mut v, _, a) = reservation_fixture();
+        let base = root.join("roll-0000000000000001");
+        drop(v.prepare_roll(A, a, vec![]).unwrap());
+        let before = fs::read(root.join("checkpoint")).unwrap();
+        if stop == 0 {
+            fs::remove_file(root.join(LOG)).unwrap();
+            assert!(v.discard_prepared(A, a).is_err());
+        } else if stop == 5 {
+            assert!(
+                v.discard_with(A, a, &mut |file| {
+                    fs::write(base.join("unknown"), b"keep")?;
+                    file.sync_all()
+                })
+                .is_err()
+            );
+            assert!(base.join("unknown").exists());
+        } else {
+            assert!(matches!(
+                v.discard_with(A, a, &mut fail_at(stop)),
+                Err(Error::Io(_))
+            ));
+        }
+        assert_eq!(base.is_dir(), stop != 4);
+        assert_eq!(fs::read(root.join("checkpoint")).unwrap(), before);
+        frozen(&mut v);
+    }
+}

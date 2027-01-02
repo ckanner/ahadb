@@ -17,7 +17,10 @@ pub use ahadb_raft_io::{
     MAX_ENTRY_BYTES, MAX_GROUPS, Progress, Result,
 };
 use directory::{Barrier, Directory};
-pub use roll::{Image, MAX_SNAPSHOT_BYTES, Recovery, Replacement, RollPhase, image_digest};
+pub use roll::{
+    Image, MAX_SNAPSHOT_BYTES, PreparedRoll, Recovery, Replacement, RollJob, RollPhase,
+    image_digest,
+};
 use std::fs::File;
 use std::path::Path;
 use witness::Witness;
@@ -91,7 +94,7 @@ impl Volume {
     }
 
     fn ready(&self) -> Result<()> {
-        if self.quarantined {
+        if self.quarantined || self.directory.abandoned() {
             return Err(Error::Quarantined);
         }
         Ok(())
@@ -134,6 +137,11 @@ impl Volume {
         self.quarantined = true;
         let prior = self.directory.read(self.witness.size())?;
         self.witness.verify(&prior)?;
+        // A failed reservation must not create a live suffix that can no
+        // longer be certified by the original progress witness.
+        if self.directory.reserved.is_some() {
+            self.directory.check_layout()?;
+        }
         self.quarantined = false;
         // Log enforces its own fail-stop boundary for uncertain inner I/O.
         // Once it advances, a failed publish or panic freezes every group.

@@ -10,6 +10,11 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
+#[path = "prepared.rs"]
+mod prepared;
+pub(super) use prepared::Reservation;
+pub use prepared::{PreparedRoll, RollJob};
+
 pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 const STAGED: &str = "roll.pending";
 const IMAGE: &str = "image";
@@ -243,10 +248,21 @@ impl Directory {
     }
 
     pub(super) fn rolled_layout(&self) -> Result<()> {
-        let base = self.base(self.active);
-        if names(&self.root)? != BTreeSet::from([HEAD.into(), generation(self.active)]) {
+        let mut files = names(&self.root)?;
+        if let Some(reserved) = &self.reserved {
+            let name = generation(Some(reserved.anchor.index));
+            if !files.remove(&name) {
+                return Err(Error::Mismatch);
+            }
+            reserved.validate()?;
+        }
+        if files != BTreeSet::from([HEAD.into(), generation(self.active)]) {
             return Err(Error::Mismatch);
         }
+        if self.active.is_none() {
+            return directory(&self.log()).map(drop);
+        }
+        let base = self.base(self.active);
         check_base(&base)?;
         regular(&base.join(IMAGE), MAX_SNAPSHOT_BYTES).map(|_| ())
     }
@@ -417,13 +433,13 @@ impl Volume {
             bytes,
             replacement,
         } = generation;
+        if self.directory.reserved.is_some() {
+            return Err(Error::Conflict);
+        }
         verify_image(anchor, bytes)?;
         self.quarantined = true;
         self.installed()?;
-        let d = &mut self.directory;
-        let head = d.root.join(HEAD);
-        let next = Some(anchor.index);
-        let base = d.base(next);
+        let base = self.directory.base(Some(anchor.index));
         stage(&base, bytes, sync)?;
         let log_path = base.join(LOG);
         let id = self.witness.identity;
@@ -433,6 +449,22 @@ impl Volume {
             self.log.roll(&log_path, group, anchor)
         };
         drop(created?);
+        self.switch_generation(group, progress, anchor, observe, sync)
+    }
+
+    fn switch_generation(
+        &mut self,
+        group: Group,
+        progress: Progress,
+        anchor: Anchor,
+        observe: &mut dyn FnMut(RollPhase),
+        sync: Barrier<'_>,
+    ) -> Result<()> {
+        let id = self.witness.identity;
+        let d = &mut self.directory;
+        let head = d.root.join(HEAD);
+        let next = Some(anchor.index);
+        let base = d.base(next);
         File::open(&base).and_then(|dir| sync(&dir))?;
         sync(&d.lock)?;
         drop(open_generation(&base, id, group, progress, anchor)?);

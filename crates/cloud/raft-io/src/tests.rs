@@ -1103,3 +1103,82 @@ fn active_generation_reverification_rejects_missing_live_file_names() {
     assert!(v.verify_live().is_err());
     assert!(matches!(v.verify_live(), Err(Error::Quarantined)));
 }
+
+#[test]
+fn prepared_roll_uses_current_term_vote_and_exact_retained_suffix() {
+    for (end, commit) in [(1, 1), (2, 1), (12, 9), (17, 17)] {
+        let (tmp, source) = path();
+        let dest = tmp.path().join("staged");
+        let mut v = Volume::create(&source, ID, &[GROUP]).unwrap();
+        let base = v
+            .persist(GROUP, &[entry(1, 1)], Some(&hard(1, 2, 1)))
+            .unwrap();
+        let cut = anchor(base);
+        let target = Volume::create_compacted(&dest, ID, GROUP, base, cut).unwrap();
+        let suffix: Vec<_> = (2..=end).map(|i| entry(i, 2)).collect();
+        let tip = if end == 1 {
+            base
+        } else {
+            v.persist(GROUP, &suffix, Some(&hard(4, 1, commit)))
+                .unwrap()
+        };
+        v.finish_roll(GROUP, cut, target).unwrap();
+        assert_eq!(v.progress(GROUP).unwrap(), tip);
+        let mut new = Volume::recover_compacted(&dest, ID, GROUP, tip, cut).unwrap();
+        assert_eq!(new.entry(GROUP, 1).unwrap(), None);
+        for log in suffix {
+            assert_eq!(new.entry(GROUP, log.index).unwrap(), Some(log));
+        }
+    }
+}
+
+#[test]
+fn prepared_target_is_never_a_source_of_votes_entries_or_authority() {
+    for case in [
+        "unknown",
+        "identity",
+        "digest",
+        "target-cut",
+        "tail",
+        "future",
+        "target-file",
+        "source-file",
+    ] {
+        let (tmp, source) = path();
+        let dest = tmp.path().join("staged");
+        let mut v = Volume::create(&source, ID, &[GROUP]).unwrap();
+        let mut prefix = v
+            .persist(GROUP, &[entry(1, 1)], Some(&hard(1, 2, 1)))
+            .unwrap();
+        let mut cut = anchor(prefix);
+        let mut other = cut;
+        let mut identity = ID;
+        match case {
+            "identity" => identity.node = Id::MAX,
+            "target-cut" => other.state[0] ^= 1,
+            "digest" => {
+                prefix.digest[0] ^= 1;
+                cut.digest = prefix.digest;
+                other = cut;
+            }
+            "future" => prefix.term += 1,
+            _ => {}
+        }
+        let mut staged = Volume::create_compacted(&dest, identity, GROUP, prefix, other).unwrap();
+        match case {
+            "tail" => {
+                staged.persist(GROUP, &[entry(2, 1)], None).unwrap();
+            }
+            "target-file" => fs::remove_file(dest.join(APPEND)).unwrap(),
+            "source-file" => fs::remove_file(source.join(APPEND)).unwrap(),
+            _ => {}
+        }
+        let group = if case == "unknown" { NEXT } else { GROUP };
+        assert!(v.finish_roll(group, cut, staged).is_err(), "{case}");
+        if matches!(case, "source-file" | "digest") {
+            quarantined(&mut v);
+        } else {
+            assert_eq!(v.entry(GROUP, 1).unwrap(), Some(entry(1, 1)));
+        }
+    }
+}
