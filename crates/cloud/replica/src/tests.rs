@@ -1,0 +1,747 @@
+#![cfg(test)]
+use super::*;
+use ahadb_catalog::{
+    Budget, Capacity, Catalog, Credential, Fact, Limits as BudgetLimits, Plan as Quota, Rights,
+    Transition,
+};
+use ahadb_dispatch::Router;
+use ahadb_gateway::{Action, Backend, Command, Outcome, Target};
+use ahadb_transaction::{Claim, Decision, Key, Limits, Progress, Scope};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    num::{NonZeroU16, NonZeroU64},
+    time::Duration,
+};
+use tempfile::{TempDir, tempdir};
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, timeout},
+};
+
+type Service = Router<fn(&str) -> Option<Credential>>;
+type Reply = std::result::Result<Box<[u8]>, Outcome>;
+fn id(n: u128) -> Id {
+    n.try_into().unwrap()
+}
+fn width() -> NonZeroU8 {
+    16.try_into().unwrap()
+}
+fn n(v: u16) -> NonZeroU16 {
+    v.try_into().unwrap()
+}
+fn authority() -> Authority {
+    Authority {
+        scope: Scope {
+            deployment: id(1),
+            tenant: id(2),
+            database: id(3),
+            branch: id(4),
+            incarnation: id(5),
+            generation: id(6),
+        },
+        group: id(7),
+        group_incarnation: id(8),
+        owner: id(1),
+        owner_epoch: 1,
+        placement_epoch: 1,
+        policy_epoch: 1,
+        acl_version: 1,
+        schema_version: 1,
+    }
+}
+fn token(_: &str) -> Option<Credential> {
+    Some(Credential {
+        scope: authority().scope,
+        subject: id(9),
+        policy_epoch: 1,
+        acl_version: 1,
+        request_epoch: NonZeroU64::MIN,
+        expires_at: Instant::now() + Duration::from_secs(120),
+    })
+}
+fn group() -> Group {
+    Group {
+        group: id(7),
+        group_incarnation: id(8),
+    }
+}
+fn head() -> Head {
+    Head {
+        authority: authority(),
+        cut: 0,
+        root: [24; 32],
+    }
+}
+fn ready(term: u64) -> Status {
+    Status {
+        ready: true,
+        leader: true,
+        applied: 1,
+        progress: Progress {
+            term,
+            last_index: 1,
+            ..Progress::default()
+        },
+    }
+}
+fn barrier(n: u64) -> ReadId {
+    ReadId {
+        term: 1,
+        boot: id(7),
+        sequence: n,
+    }
+}
+fn installed() -> (Arc<Catalog>, Arc<Service>, Inbox) {
+    let cap = Capacity {
+        node: n(32),
+        tenant: n(32),
+        database: n(32),
+    };
+    let budget = Budget {
+        running: cap,
+        outstanding: cap,
+    };
+    let cat = Catalog::new(
+        id(1),
+        0,
+        BudgetLimits {
+            tenants: n(1),
+            write: budget,
+            query: budget,
+            resolution: budget,
+        },
+    )
+    .unwrap();
+    let mut a = authority();
+    a.acl_version = 0;
+    let change = |transition| Fact::Changed {
+        expected: a,
+        transition,
+    };
+    let operation = id(11);
+    for (index, fact) in [
+        Fact::Tenant {
+            tenant: id(2),
+            policy: NonZeroU64::MIN,
+            plan: Quota {
+                weight: NonZeroU8::MIN,
+                scopes: n(1),
+                subjects_per_scope: n(1),
+            },
+        },
+        Fact::Reserved {
+            authority: a,
+            operation,
+        },
+        change(Transition::CreatedInactive(operation)),
+        change(Transition::Activated(operation)),
+        change(Transition::Granted {
+            subject: id(9),
+            window: NonZeroU64::MIN,
+            rights: Rights {
+                write: true,
+                lookup: true,
+                cancel: true,
+                query: true,
+            },
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cat.observe(((index + 1) as u64).try_into().unwrap(), fact)
+            .unwrap();
+    }
+    let mut router = Service::new(cat.clone(), token);
+    let inbox = router
+        .register(group(), a.scope, n(16), n(16), n(16))
+        .unwrap();
+    (cat, Arc::new(router), inbox)
+}
+fn claim(task: u16) -> Claim {
+    Claim {
+        task,
+        expected: 0,
+        operation: id(u128::from(task) * 909),
+    }
+}
+fn key(task: u16) -> Key {
+    Key {
+        subject: id(9),
+        epoch: 1,
+        request: id(u128::from(task)),
+    }
+}
+fn lookup(task: u16) -> Lookup {
+    Lookup {
+        subject: id(9),
+        scope: authority().scope,
+        request: claim(task).bind(key(task)).request,
+    }
+}
+async fn enqueue(
+    service: &Arc<Service>,
+    wake: Arc<Notify>,
+    action: Action,
+    task: u16,
+) -> JoinHandle<Reply> {
+    // A notification is a wake-up, not a permit. Only the consumer pops work.
+    let scope = authority().scope;
+    let target = Target {
+        database: scope.database,
+        branch: scope.branch,
+        incarnation: scope.incarnation,
+        generation: scope.generation,
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let proof = service
+        .authorize("valid", target, action, deadline)
+        .await
+        .unwrap()
+        .proof;
+    let cmd = Command {
+        scope,
+        action,
+        request: lookup(task).request,
+        deadline,
+        body: if action == Action::Transaction {
+            claim(task).bytes().into()
+        } else {
+            Box::new([])
+        },
+    };
+    let router = service.clone();
+    let job = tokio::spawn(async move { router.dispatch(cmd, proof).await });
+    timeout(Duration::from_secs(2), wake.notified())
+        .await
+        .expect("not enqueued");
+    job
+}
+fn seed() -> Seed {
+    Seed::new(
+        authority(),
+        BTreeMap::from([(id(9), 1)]),
+        Limits {
+            max_members: 16.try_into().unwrap(),
+            max_entries: 64.try_into().unwrap(),
+            max_cancellations: 32.try_into().unwrap(),
+            max_batch_bytes: 128 * 1024,
+            max_retained_bytes: 1024 * 1024,
+        },
+        16,
+    )
+    .unwrap()
+}
+fn installation(node: u64, seed: Seed) -> Installation {
+    let who = id(node.into());
+    Installation {
+        identity: Identity {
+            node: who,
+            deployment: id(1),
+            volume_incarnation: id(40 + u128::from(node)),
+        },
+        boot: who,
+        expected: seed.digest(),
+        seed,
+        open: Open::Create,
+        ownership: Ownership::Election,
+        width: width(),
+    }
+}
+struct Cluster {
+    peers: BTreeMap<u64, Replica>,
+    catalogs: BTreeMap<u64, Arc<Catalog>>,
+    clients: BTreeMap<u64, Arc<Service>>,
+    _dir: TempDir,
+    closed: u64,
+    publish: bool,
+}
+impl Cluster {
+    fn new() -> Self {
+        let _dir = tempdir().unwrap();
+        let mut peers = BTreeMap::new();
+        let mut catalogs = BTreeMap::new();
+        let mut clients = BTreeMap::new();
+        let origin = seed();
+        for who in 1..=3 {
+            let (cat, router, queue) = installed();
+            let r = Replica::open(
+                &_dir.path().join(who.to_string()),
+                installation(who, origin.clone()),
+                queue,
+            )
+            .unwrap();
+            assert_eq!(r.group(), group());
+            peers.insert(who, r);
+            catalogs.insert(who, cat);
+            clients.insert(who, router);
+        }
+        let mut group = Self {
+            peers,
+            catalogs,
+            clients,
+            _dir,
+            closed: 0,
+            publish: true,
+        };
+        group.run(1, Input::Campaign);
+        assert!(group.peers[&1].status().unwrap().ready);
+        group.poll(1);
+        group
+    }
+    fn step(&mut self, n: u64, event: Input) -> Turn {
+        let publish = self.publish;
+        self.peers
+            .get_mut(&n)
+            .unwrap()
+            .drive(event, &mut |_| publish)
+            .unwrap()
+    }
+    fn run(&mut self, n: u64, event: Input) -> bool {
+        let turn = self.step(n, event);
+        let mut q = VecDeque::from(turn.packets);
+        let mut turns = 0;
+        while let Some(packet) = q.pop_front() {
+            turns += 1;
+            assert!(turns < 1024);
+            let from = packet.packet.message.from;
+            let to = packet.packet.message.to;
+            if from == self.closed || to == self.closed {
+                continue;
+            }
+            let next = self.step(
+                to,
+                Input::Receive {
+                    from,
+                    packet: Box::new(packet),
+                },
+            );
+            q.extend(next.packets);
+        }
+        turn.again
+    }
+    fn poll(&mut self, n: u64) {
+        for _ in 0..32 {
+            if !self.run(n, Input::Poll) {
+                return;
+            }
+        }
+        panic!("non-quiescent foreground");
+    }
+    async fn enqueue(&self, n: u64, action: Action, task: u16) -> JoinHandle<Reply> {
+        enqueue(&self.clients[&n], self.peers[&n].notifier(), action, task).await
+    }
+    fn switch(&mut self) {
+        self.closed = 1;
+        for _ in 0..70 {
+            self.run(2, Input::Tick);
+            self.run(3, Input::Tick);
+            if self.peers[&2].status().unwrap().ready || self.peers[&3].status().unwrap().ready {
+                return;
+            }
+        }
+        panic!("election did not settle")
+    }
+    fn leader(&self) -> u64 {
+        [2, 3]
+            .into_iter()
+            .find(|n| self.peers[n].status().unwrap().ready)
+            .unwrap()
+    }
+}
+fn observe_owner(cat: &Catalog, owner: Id) {
+    let old = authority();
+    let new = Authority {
+        owner,
+        owner_epoch: 2,
+        ..old
+    };
+    cat.observe(
+        6.try_into().unwrap(),
+        Fact::Changed {
+            expected: old,
+            transition: Transition::Fenced(owner),
+        },
+    )
+    .unwrap();
+    cat.observe(
+        7.try_into().unwrap(),
+        Fact::Changed {
+            expected: new,
+            transition: Transition::Recovered,
+        },
+    )
+    .unwrap();
+}
+#[tokio::test]
+async fn every_completed_member_matches_the_single_approved_batch_and_original_receipt() {
+    let mut c = Cluster::new();
+    let mut replies = Vec::new();
+    for task in 1..=16 {
+        replies.push(c.enqueue(1, Action::Transaction, task).await);
+    }
+    let before = c.peers[&1].status().unwrap().applied;
+    assert!(c.run(1, Input::Poll)); // commit and adoption, but no receipt read
+    assert_eq!(c.peers[&1].status().unwrap().applied, before + 1);
+    assert!(replies.iter().all(|r| !r.is_finished()));
+    let mut bytes = Vec::new();
+    c.poll(1);
+    for (index, r) in replies.into_iter().enumerate() {
+        let data = r.await.unwrap().unwrap();
+        let prefix = format!(r#"{{"cut":"1","ordinal":{},"result":"01"#, index);
+        assert!(data.starts_with(prefix.as_bytes()));
+        bytes.push(data);
+    }
+    let second = c.enqueue(1, Action::Transaction, 7).await;
+    c.poll(1);
+    assert_eq!(second.await.unwrap().unwrap(), bytes[6]);
+    let lookup = c.enqueue(1, Action::Lookup, 7).await;
+    c.poll(1);
+    assert_eq!(lookup.await.unwrap().unwrap(), bytes[6]);
+    assert_eq!(c.peers[&1].status().unwrap().applied, before + 1);
+    let cancel = c.enqueue(1, Action::Cancel, 7).await;
+    c.poll(1);
+    assert_eq!(cancel.await.unwrap().unwrap(), bytes[6]);
+    let rejected = c.enqueue(2, Action::Lookup, 7).await;
+    c.poll(2);
+    assert_eq!(rejected.await.unwrap(), Err(Outcome::NotAdmitted));
+    c.publish = false;
+    let no_route = c.enqueue(1, Action::Lookup, 7).await;
+    c.poll(1);
+    assert_eq!(no_route.await.unwrap(), Err(Outcome::NotAdmitted));
+}
+
+#[tokio::test]
+async fn minority_loses_its_waiters_then_the_new_owner_fences_recovers_and_activates() {
+    let mut c = Cluster::new();
+    let original = c.enqueue(1, Action::Transaction, 1).await;
+    c.poll(1);
+    let receipt = original.await.unwrap().unwrap();
+    let cancelled = c.enqueue(1, Action::Cancel, 2).await;
+    c.poll(1);
+    assert_eq!(cancelled.await.unwrap(), Err(Outcome::Cancelled));
+    let same = c.enqueue(1, Action::Transaction, 2).await;
+    c.poll(1);
+    assert_eq!(same.await.unwrap(), Err(Outcome::Cancelled));
+    c.closed = 1;
+    let read = c.enqueue(1, Action::Lookup, 1).await;
+    assert!(c.run(1, Input::Poll));
+    assert!(!c.run(1, Input::Poll));
+    assert!(!read.is_finished());
+    for _ in 0..40 {
+        c.run(1, Input::Tick);
+    }
+    assert_eq!(read.await.unwrap(), Err(Outcome::Unknown));
+    c.switch();
+    let leader = c.leader();
+    c.poll(leader);
+    let (new, active) = c.peers[&leader].flow.round.verified.unwrap();
+    assert!(active);
+    assert_eq!(
+        (new.authority.owner_epoch, new.authority.owner),
+        (2, id(leader.into()))
+    );
+    let stale = c.enqueue(leader, Action::Lookup, 1).await;
+    c.poll(leader);
+    assert_eq!(stale.await.unwrap(), Err(Outcome::NotAdmitted));
+    observe_owner(&c.catalogs[&leader], id(leader.into()));
+    let result = c.enqueue(leader, Action::Lookup, 1).await;
+    c.poll(leader);
+    assert_eq!(result.await.unwrap().unwrap(), receipt);
+    let result = c.enqueue(leader, Action::Lookup, 2).await;
+    c.poll(leader);
+    assert_eq!(result.await.unwrap(), Err(Outcome::Cancelled));
+    let tail = c.enqueue(leader, Action::Transaction, 3).await;
+    let other = if leader == 2 { 3 } else { 2 };
+    let out = c.step(leader, Input::Poll); // do not forward this proposal
+    assert!(out.packets.iter().any(|e| e.packet.message.to == other));
+    assert!(!c.step(leader, Input::Poll).again);
+    for _ in 0..40 {
+        c.step(leader, Input::Tick);
+    }
+    assert_eq!(tail.await.unwrap(), Err(Outcome::Unknown));
+}
+
+#[tokio::test]
+async fn a_failed_replica_drops_waiters_and_cannot_be_reused() {
+    let mut c = Cluster::new();
+    let pending = c.enqueue(1, Action::Lookup, 1).await;
+    let out = c.step(1, Input::Poll);
+    let mut packet = out.packets.into_iter().next().unwrap();
+    packet.seed[2] ^= 1;
+    let r = c.peers.get_mut(&1).unwrap();
+    assert!(matches!(
+        r.drive(
+            Input::Receive {
+                from: 2,
+                packet: Box::new(packet)
+            },
+            &mut |_| true
+        ),
+        Err(Error::Inconsistent)
+    ));
+    assert_eq!(pending.await.unwrap(), Err(Outcome::Unknown));
+    assert!(r.status().is_err());
+    assert!(r.drive(Input::Tick, &mut |_| true).is_err());
+    let (_, _, inbox) = installed();
+    let mut install = installation(1, seed());
+    install.expected[5] ^= 1;
+    assert!(Replica::open(&c._dir.path().join("bad"), install, inbox).is_err());
+}
+
+fn output(answers: Option<Receipts>) -> Result<Output> {
+    Ok(Output {
+        receipts: answers,
+        ..Output::default()
+    })
+}
+fn view(
+    read: ReadId,
+) -> (
+    ReadId,
+    std::result::Result<Answer, ahadb_transaction::Reject>,
+) {
+    (
+        read,
+        Ok(Answer::View {
+            head: head(),
+            active: true,
+        }),
+    )
+}
+fn answers(nums: &[u16]) -> Receipts {
+    Receipts {
+        read: barrier(1),
+        head: head(),
+        active: true,
+        decisions: nums
+            .iter()
+            .map(|i| Decision {
+                lookup: lookup(*i),
+                result: Ok(Answer::Cancelled),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn only_the_exact_pending_read_may_change_the_known_owner() {
+    let mut f = Flow::new(id(1), Ownership::Election, width());
+    let st = ready(1);
+    let b = barrier(1);
+    for out in [
+        Output {
+            read: Some(ReadId { term: 2, ..b }),
+            ..Output::default()
+        },
+        Output {
+            answer: Some(view(b)),
+            ..Output::default()
+        },
+        Output {
+            read: Some(b),
+            answer: Some(view(barrier(2))),
+            ..Output::default()
+        },
+        Output {
+            read: Some(b),
+            answer: Some((b, Ok(Answer::Unknown))),
+            ..Output::default()
+        },
+        Output {
+            read: Some(b),
+            receipts: Some(answers(&[1])),
+            ..Output::default()
+        },
+        Output {
+            read: Some(b),
+            receipts: Some(Receipts {
+                read: barrier(2),
+                ..answers(&[])
+            }),
+            ..Output::default()
+        },
+    ] {
+        f.reset();
+        assert!(matches!(
+            f.finish(false, Ok(out), st),
+            Err(Error::Inconsistent)
+        ));
+        assert!(f.round.verified.is_none());
+    }
+    f.reset();
+    let start = || {
+        Ok(Output {
+            read: Some(b),
+            ..Output::default()
+        })
+    };
+    f.finish(false, start(), st).unwrap();
+    assert!(f.finish(false, start(), st).is_err());
+    assert!(f.finish(false, Err(Error::Invalid), st).is_err());
+    let (_, _, mut inbox) = installed();
+    for (owner, active, epoch, policy) in [
+        (1, false, 1, Ownership::Pinned),
+        (2, true, 1, Ownership::Pinned),
+        (2, true, u64::MAX, Ownership::Election),
+    ] {
+        f.reset();
+        f.policy = policy;
+        let mut h = head();
+        h.authority.owner = id(owner);
+        h.authority.owner_epoch = epoch;
+        f.round = Round {
+            term: 1,
+            verified: Some((h, active)),
+            ..Round::default()
+        };
+        assert!(matches!(
+            f.next(st, &mut inbox, &mut |_| true),
+            Step::Break(false)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn no_disclosure_from_invalid_batch_positions_inactive_installations_or_new_terms() {
+    for test in 0..9 {
+        let (_, svc, mut inbox) = installed();
+        let one = enqueue(&svc, inbox.notifier(), Action::Transaction, 1).await;
+        let two = enqueue(&svc, inbox.notifier(), Action::Transaction, 2).await;
+        let mut f = Flow::new(id(1), Ownership::Election, width());
+        f.round = Round {
+            term: 1,
+            items: inbox.take(width()),
+            barrier: Some(barrier(1)),
+            ..Round::default()
+        };
+        assert_eq!(f.round.items.len(), 2);
+        let mut set = answers(&[1, 2]);
+        let st = ready(1);
+        let result = match test {
+            0 => f.finish(false, output(Some(answers(&[1]))), st),
+            1 => f.finish(false, output(Some(answers(&[1, 3]))), st),
+            2 => f.finish(
+                false,
+                Ok(Output {
+                    answer: Some(view(barrier(1))),
+                    ..Output::default()
+                }),
+                st,
+            ),
+            3 => {
+                set.active = false;
+                f.finish(false, output(Some(set)), st)
+            }
+            4 => {
+                set.head.authority.owner = id(2);
+                f.finish(false, output(Some(set)), st)
+            }
+            5 => f.finish(false, output(Some(set)), ready(2)),
+            6 => {
+                set.decisions[1].lookup.request.fingerprint[0] ^= 1;
+                f.finish(false, output(Some(set)), st)
+            }
+            7 => {
+                // The catalog and items still agree, but this replica is
+                // no longer the approved owner. Catalog checks alone pass.
+                f.local = id(2);
+                f.finish(false, output(Some(set)), st)
+            }
+            _ => {
+                set.decisions[1].lookup.subject = id(11);
+                f.finish(false, output(Some(set)), st)
+            }
+        };
+        assert_eq!(result.is_ok(), matches!(test, 3 | 4 | 7));
+        drop(f);
+        for waiter in [one, two] {
+            assert_eq!(waiter.await.unwrap(), Err(Outcome::Unknown));
+        }
+    }
+}
+
+#[tokio::test]
+async fn proposal_capacity_is_distinct_from_identity_resolution() {
+    let (_, svc, mut inbox) = installed();
+    let mut f = Flow::new(id(1), Ownership::Election, width());
+    let st = ready(1);
+    f.align(st);
+    // Loss of readiness during control, heartbeat or read processing must
+    // fail the driver. Only a proposal can be treated as a local refusal.
+    for issue in [
+        Error::Unavailable,
+        Error::LookupRequired,
+        Error::Raft(RaftError::Limit),
+    ] {
+        assert!(f.finish(false, Err(issue), st).is_err());
+    }
+    for issue in [
+        Error::Unavailable,
+        Error::Sql(ahadb_owner::Error::Limit),
+        Error::Raft(RaftError::Limit),
+    ] {
+        let reply = enqueue(&svc, inbox.notifier(), Action::Transaction, 1).await;
+        f.round.items = inbox.take(width());
+        assert!(f.finish(true, Err(issue), st).unwrap().again);
+        assert_eq!(reply.await.unwrap(), Err(Outcome::NotAdmitted));
+    }
+    for issue in [
+        Error::Rejected(ahadb_transaction::Reject::IdentityMismatch),
+        Error::LookupRequired,
+    ] {
+        let reply = enqueue(&svc, inbox.notifier(), Action::Transaction, 1).await;
+        f.round.items = inbox.take(width());
+        f.finish(true, Err(issue), st).unwrap();
+        assert!(matches!(
+            f.next(st, &mut inbox, &mut |_| true),
+            Step::Continue(Plan::Receipts(_))
+        ));
+        f.round.items.clear();
+        assert_eq!(reply.await.unwrap(), Err(Outcome::Unknown));
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_committed_entry_isolates_storage_before_any_other_poll() {
+    let mut cluster = Cluster::new();
+    let result = cluster.enqueue(1, Action::Transaction, 1).await;
+    let turn = cluster.step(1, Input::Poll);
+    let mut damaged = 0;
+    for mut packet in turn.packets {
+        let m = &mut packet.packet.message;
+        let Some(entry) = m.entries.last_mut() else {
+            continue;
+        };
+        assert!(!entry.data.is_empty());
+        // A committed envelope with lost application bytes, with a valid
+        // position and framing, must cause storage isolation. Simulate the
+        // failure before scheduling a poll and during delivery respectively.
+        entry.data = vec![0x42].into();
+        m.commit = entry.index;
+        let r = cluster.peers.get_mut(&m.to).unwrap();
+        let failure = if m.to == 2 {
+            assert!(r.node.receive(1, packet).is_err());
+            r.drive(Input::Poll, &mut |_| true)
+        } else {
+            r.drive(
+                Input::Receive {
+                    from: 1,
+                    packet: Box::new(packet),
+                },
+                &mut |_| true,
+            )
+        };
+        assert!(matches!(failure, Err(Error::Raft(RaftError::Isolated))));
+        assert!(r.status().is_err());
+        assert!(matches!(
+            r.drive(Input::Poll, &mut |_| true),
+            Err(Error::Unavailable)
+        ));
+        damaged += 1;
+    }
+    assert_eq!(damaged, 2);
+    assert!(!result.is_finished());
+    drop(cluster);
+    assert_eq!(result.await.unwrap(), Err(Outcome::Unknown));
+}
