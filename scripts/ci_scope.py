@@ -11,6 +11,15 @@ DOCS = re.compile(
     rb"(?:README|CONTRIBUTING|SECURITY|docs/README|docs/ahadb-v1/[a-z0-9-]+|docs/ahadb-v1/README)\.md"
     rb"|docs/evidence/ahadb-[a-z0-9-]+\.json"
 )
+# These SDK inputs always have their own four jobs, even for docs-only changes.
+# Do not include the legacy V8 checker shared with sdk/node.
+SDK = re.compile(
+    rb"clients/(?:README\.md|vectors\.json"
+    rb"|interop/(?:observe\.mjs|run\.py|worker\.(?:py|mjs))"
+    rb"|node/(?:README\.md|package\.json|src/(?:client|wire)\.js|test/(?:coverage|unit\.test)\.js)"
+    rb"|python/(?:README\.md|pyproject\.toml|requirements-(?:test|ci)\.txt"
+    rb"|src/ahadb_cloud\.py|tests/(?:check|test_client)\.py))"
+)
 # No legacy Cargo member, build script, or application uses these files.
 # Restrict to source inputs and manifests of the separate cloud workspace.
 CLOUD = re.compile(
@@ -27,12 +36,12 @@ INDEPENDENT = re.compile(
 ATTACHED = re.compile(
     rb"experiments/(?:owner-cost|owner-restart|log-comparison|raft-io-restart|checkpoint-restart"
     rb"|consensus-network|transaction-restart|gateway-network|catalog-fairness|streams-network"
-    rb"|archive-recovery|branch-restore)/(?:Cargo\.(?:toml|lock)|README\.md"
+    rb"|peer-network|event-outbox|events-restart|archive-recovery|branch-restore)/(?:Cargo\.(?:toml|lock)|README\.md"
     rb"|tests/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs)"
 )
 REGISTRATION = re.compile(
     rb'    "experiments/(?:raft-io-restart|checkpoint-restart|consensus-network|transaction-restart'
-    rb'|gateway-network|catalog-fairness|streams-network|archive-recovery|branch-restore)/tests",\n'
+    rb'|gateway-network|catalog-fairness|streams-network|peer-network|event-outbox|events-restart|archive-recovery|branch-restore)/tests",\n'
 )
 ANCHOR = b'    "experiments/turso-boundary/tests"\n'
 ISOLATED = {b"dev/environment/Dockerfile", b"dev/environment/bootstrap.py", b"dev/environment/README.md",
@@ -98,7 +107,7 @@ def select(base: str) -> Runs:
         match = PLAIN.fullmatch(header)
         if not match or match.groups() not in CHANGES:
             return FULL
-        if DOCS.fullmatch(path):
+        if DOCS.fullmatch(path) or SDK.fullmatch(path):
             continue
         runtime = True
         if path in ISOLATED or ATTACHED.fullmatch(path):

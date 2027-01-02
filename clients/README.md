@@ -1,0 +1,50 @@
+# 云协议任务认领客户端
+
+[Python](python/README.md) 和 [Node.js](node/README.md) 共用同一套[字节向量](vectors.json)。它们面向 T32 的受控任务认领入口，沿用[服务身份和原结果合同](../docs/ahadb-v1/service.md)及[网络约束](../docs/ahadb-v1/network-io.md)。现有 [对象协议 A SDK](../sdk/node/README.md) 继续独立维护。两个新包均不发布，运行时只依赖标准库。暂不支持通用 SQL、查询、订阅或自动选路。
+
+## 一次写入与恢复
+
+1. 认证器提供部署、租户、主体和目标范围。应用把认证后的 `deployment/tenant/subject` 绑定到正确的凭据和服务端点。三项是正 u128，属于本地记录。网关从每次请求的令牌重新验证真实身份。SDK 无法解读不透明令牌，调用方必须确保刷新前后属于同一主体。
+2. 生成新的 `request_epoch/request_id` 和业务 `operation`。调用 `prepare` 得到可跨语言保存的精确字节。首次 `transaction` 要求持久化回调。按完整主体、目标、请求窗口和请求号原子地仅创建一次，确认记录可在进程退出后恢复，才返回布尔真。重复键、持久化失败、未知写入结果都不能放行。存储应受访问控制与完整性保护。SDK 不会代替应用验证底层落盘保证。
+3. 每次调用最多发起一个 POST。入口超时参数使用剩余毫秒。客户端不自动重试、重定向、换身份、切协议或发起取消。客户端无名额或本地格式错误会在命令发出前拒绝。服务端状态只能从经过校验的响应确认。连接中断、超时、取消等待或无法证明终态时按未知处理。
+4. 新进程按原始键取回同一记录并复核其中的业务身份。显式 `lookup` 使用原目标、请求和指纹。若仍未知且确需阻止迟到的写入，显式 `cancel`。收到取消确认前不能假定已取消。后续按[有序取消与退休语义](../docs/ahadb-v1/service.md)处置。既有记录绝不作为重新调用 `transaction` 的理由。
+
+## 精确格式
+
+客户端仅使用小写 ASCII DNS 名和独立端口号，要求 TLS 1.3、证书链、主机名和预期 ALPN。令牌为不含空格、逗号的可见 ASCII，最多 4,096 字节。单次超时为 1 到 2,147,483,647 毫秒。所有身份分量均为十进制正整数文本，无正号或前导零。
+
+| 用途 | 线协议 |
+|---|---|
+| 认领 | `POST /v1/transaction`，精确 UTF-8 正文形如 `{"claim":{"task":1,"expected":0,"operation":"123"}}`。顺序固定，无空格或换行。`task` 为 1 至 256，`expected` 为 u32，`operation` 为正 u128 的字符串 |
+| 查询原结果及取消 | `POST /v1/lookup`、`POST /v1/cancel`，正文为空。三种请求均设置 `Content-Length`、`Content-Type: application/json`、`Authorization: Bearer …` 及下列四个头 |
+| `ahadb-target` | `database/branch/incarnation/generation`，均为正 u128 |
+| `ahadb-request` | `request_epoch/request_id`，正 u64 和正 u128 |
+| `ahadb-fingerprint` | 计算 SHA-256，依次输入 ASCII `ahadb/claim/1`、单个零字节、精确认领正文。发送 64 位小写十六进制 |
+| `ahadb-timeout-ms` | 距离客户端单调时钟截止点的剩余整毫秒 |
+
+本地记录上限 1,024 字节，按固定次序编码 `journal=1`、`data`、`checksum` 三个 JSON 字段。`data` 包含 `principal`、`target`、`request`、对象形态的 `body` 和 `fingerprint`。整体校验依次输入 ASCII `ahadb/journal/1`、单个零字节和 `data` 的精确 JSON，输出小写 SHA-256。它能发现请求号单独损坏，无法替代认证和可信存储。记录不含令牌、地址或期限。读取时重建整个记录并逐字节比较，拒绝错主体、错目标、重复键及格式变化。
+
+## 返回值
+
+收到的有界正文保留为 `raw` 字节。头部无效、连接中断或超限时可能只保留空串或已接收的部分，严禁把片段当成结果。只接受无压缩、无尾字段的 `application/json`、`Cache-Control: no-store` 响应。头部和正文分别限制为 16 KiB，正文最多收取 1,024 块。
+
+- HTTP 200 要求精确的 `{"cut":"1","ordinal":0,"result":"010001000000018000000000000000"}` 结构。`cut` 为正 u64 文本，`ordinal` 为 0 至 15。`result` 必须是[原始 Reply](../crates/cloud/owner/src/record.rs)的小写十六进制。首字节 1 后跟大端 u16 任务号、大端 u32 新版本、大端 i64 戳记，任务和版本必须匹配本次认领。首字节 0 后跟原始大端 i64 随机数，代表条件未命中。两种决定均返回 `COMMITTED` 和原始二进制结果，调用方须区分更新与未命中。
+- 错误体只接受 `{"code":"…"}`。400、404、405、408、413、429、431 对应 `NOT_ADMITTED`，只描述本次入口拒绝。403 对应 `DENIED`。409 对应 `CANCELLED` 或 `IDENTITY_MISMATCH`。410 对应 `RETIRED`。504 对应 `UNKNOWN`。其他组合、歧义或损坏的结果均为 `UNKNOWN`。
+
+## 验证
+
+主验环境为 [Node 26.15.1 LTS](https://nodejs.org/dist/index.json) 和 [CPython 3.15.3](https://www.python.org/downloads/)。另验 22.16.0、22.24.0、24.24.0 及 Python 3.11、3.13。系统需有 OpenSSL 命令。以下命令从仓库根执行。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r clients/python/requirements-test.txt
+.venv/bin/python -B clients/python/tests/check.py
+node clients/node/test/coverage.js
+.venv/bin/python -B clients/interop/run.py
+```
+
+前两套测试只取内存单测的独立 profile。Python 使用 [coverage.py 7.18.1](https://pypi.org/project/coverage/7.18.1/) 逐文件核对语句、分支、函数和源码清单。Node 使用原生行、函数、分支阈值和[现有原始 V8 检查器](../sdk/node/test/check-coverage.mjs)核对每个执行区间。两种语言的覆盖指标和 Rust LLVM 的 region 定义不同。
+
+[独立 TLS 验收](interop/observe.mjs)使用临时本机证书和随机回环端口，拉起八个独立客户端进程。首批 12 个请求全部到达后才逆序回复，核对 11 次 HTTPS/1.1 和三条 HTTP/2 连接上的 15 个流。验收逐次检查客户端发包前的完整文件、身份、指纹、原始结果、更新与未命中、重复创建失败、断线、拒绝重定向、超时后的查证和证书拒绝。Python 和 Node 在新进程里互读对方的记录。每个子进程上限 16 秒，观察器上限 50 秒，生成临时证书另限 15 秒。临时目录退出时清理。
+
+观察器使用固定响应样本。实际数据库授权、已复制的写入、丢盘恢复、跨主机重启、性能和 Mesh 整体验收仍为 **NOT_RUN**。

@@ -1,0 +1,6 @@
+# CPython 3.11, 3.13 and 3.15 x86_64 wheels on Ubuntu 24.04.
+# https://pypi.org/pypi/coverage/7.18.1/json
+coverage==7.18.1 \
+    --hash=sha256:10c60b92f842e30261052c2d44e33d36f894cd392cf36dfb25f6dbaf1ff26392 \
+    --hash=sha256:bc797797d9b49b89fe0bfa9dc6bf4b4cfdcb4744c65745d8dfdd3a22c139c367 \
+    --hash=sha256:d2d431b12fbada4033ab3140c420a9716299a0efab05d640bdbef02a3a06c366

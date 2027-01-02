@@ -1,0 +1,49 @@
+{
+  "attempts": [
+    {
+      "principal": "1/2/3",
+      "target": "4/5/6/7",
+      "request": "1/2",
+      "task": 1,
+      "expected": 0,
+      "operation": "123",
+      "body": "{\"claim\":{\"task\":1,\"expected\":0,\"operation\":\"123\"}}",
+      "fingerprint": "5b82d74e456ab7dd2a6eb640b091d9af85b0366084bcf19452b6b48a146254ce",
+      "checksum": "e4093e6a0dc658807590f233d1d4e63d6e838cead71a133a71948a0bbe7b8acc"
+    },
+    {
+      "principal": "1/2/3",
+      "target": "4/5/6/7",
+      "request": "18446744073709551615/340282366920938463463374607431768211455",
+      "task": 256,
+      "expected": 4294967295,
+      "operation": "340282366920938463463374607431768211455",
+      "body": "{\"claim\":{\"task\":256,\"expected\":4294967295,\"operation\":\"340282366920938463463374607431768211455\"}}",
+      "fingerprint": "4c10aaf7a45d4f8adb255067e0cb86d810404b536447698e612121f307f18d70",
+      "checksum": "b6e5d73fda471516b4487b923dd7e99b85fa94575e002bc8f1c280a16aab56a0"
+    }
+  ],
+  "updated": "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"010001000000018000000000000000\"}",
+  "miss": "{\"cut\":\"18446744073709551615\",\"ordinal\":15,\"result\":\"007fffffffffffffff\"}",
+  "errors": [
+    [400,"NOT_ADMITTED"], [404,"NOT_ADMITTED"], [405,"NOT_ADMITTED"],
+    [408,"NOT_ADMITTED"], [413,"NOT_ADMITTED"], [429,"NOT_ADMITTED"],
+    [431,"NOT_ADMITTED"], [403,"DENIED"], [409,"CANCELLED"],
+    [409,"IDENTITY_MISMATCH"], [410,"RETIRED"], [504,"UNKNOWN"]
+  ],
+  "badResults": [
+    "",
+    "{}",
+    "{\"cut\":\"1\",\"cut\":\"2\",\"ordinal\":0,\"result\":\"007fffffffffffffff\"}",
+    "{\"cut\":\"18446744073709551616\",\"ordinal\":0,\"result\":\"007fffffffffffffff\"}",
+    "{\"cut\":\"01\",\"ordinal\":0,\"result\":\"007fffffffffffffff\"}",
+    "{\"cut\":\"1\",\"ordinal\":16,\"result\":\"007fffffffffffffff\"}",
+    "{\"cut\":\"1\",\"ordinal\":-0,\"result\":\"007fffffffffffffff\"}",
+    "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"007FFFFFFFFFFFFFFF\"}",
+    "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"017fffffffffffffff\"}",
+    "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"020001000000018000000000000000\"}",
+    "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"010002000000018000000000000000\"}",
+    "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"010001000000028000000000000000\"}",
+    "{\"cut\":\"1\",\"ordinal\":0,\"result\":\"007fffffffffffffff\"}\n"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@ahadb/cloud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Single-attempt HTTP/2 client for the ahadb claim protocol",
+  "type": "module",
+  "engines": { "node": ">=22.16.0" },
+  "exports": { ".": "./src/client.js" },
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test test/unit.test.js",
+    "test:coverage": "node test/coverage.js"
+  }
+}

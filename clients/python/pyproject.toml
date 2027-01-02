@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ahadb-cloud"
+version = "0.1.0"
+description = "Single-attempt asyncio client for the ahadb claim protocol"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.setuptools]
+py-modules = ["ahadb_cloud"]
+package-dir = {"" = "src"}
