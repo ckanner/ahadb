@@ -2,8 +2,11 @@
 //! This crate has no credentials, timers, shared connection or async executor.
 mod flow;
 
+use ahadb_consensus::Proof;
 use ahadb_consensus::{Error as RaftError, Status};
 use ahadb_dispatch::{Inbox, Item};
+pub use ahadb_rotation::Workspace;
+use ahadb_rotation::{self as rotation, Rotation};
 use ahadb_transaction::{
     Answer, Authority, Control, Digest, Envelope, Error, Group, Head, Id, Identity, Lookup, Node,
     Open, Output, Query, ReadId, Receipts, Result, Seed, Write,
@@ -38,6 +41,7 @@ pub struct Replica {
     inbox: Option<Inbox>,
     ready: Arc<Notify>,
     flow: Flow,
+    rotation: Option<Rotation>,
 }
 
 pub struct Turn {
@@ -103,6 +107,66 @@ impl Replica {
             ready: inbox.notifier(),
             inbox: Some(inbox),
             flow,
+            rotation: None,
+        })
+    }
+
+    /// Use an independently durable rotation record. This is opt-in;
+    /// Replica::open retains the original non-rolling installation.
+    pub fn open_rotating(
+        path: &Path,
+        install: Installation,
+        inbox: Inbox,
+        workspace: Workspace,
+    ) -> rotation::Result<Self> {
+        let group = install.seed.group();
+        let flow = Flow::new(install.identity.node, install.ownership, install.width);
+        let ready = inbox.notifier();
+        let boot = rotation::Boot {
+            identity: install.identity,
+            boot: install.boot,
+            seed: install.seed,
+            expected: install.expected,
+            open: install.open,
+        };
+        let (node, rotation) = workspace.open(path, boot, ready.clone())?;
+        Ok(Self {
+            node,
+            group,
+            inbox: Some(inbox),
+            ready,
+            flow,
+            rotation: Some(rotation),
+        })
+    }
+
+    pub fn binding(&self) -> Option<(Identity, [Identity; 3], Digest)> {
+        self.rotation
+            .as_ref()
+            .map(|r| (r.local(), r.members(), r.seed()))
+    }
+
+    pub fn accept_proof(&mut self, proof: Proof) -> Result<()> {
+        let r = self.rotation.as_mut().ok_or(Error::Inconsistent)?;
+        self.inbox.as_ref().ok_or(Error::Unavailable)?;
+        r.receive(proof).map_err(|_| {
+            self.inbox.take();
+            self.flow.reset();
+            Error::Inconsistent
+        })
+    }
+
+    /// Independent of client admission. On failure, the owner must retire
+    /// the entire replica before releasing another result or packet.
+    pub fn rotate(&mut self, tick: bool) -> Result<[Option<Proof>; 2]> {
+        let Some(r) = &mut self.rotation else {
+            return Ok([None; 2]);
+        };
+        self.inbox.as_ref().ok_or(Error::Unavailable)?;
+        r.poll(&mut self.node, tick).map_err(|_| {
+            self.inbox.take();
+            self.flow.reset();
+            Error::Inconsistent
         })
     }
 
@@ -167,6 +231,11 @@ impl Replica {
         let request = matches!(plan, Plan::Write(..) | Plan::Cancel(..));
         let outcome = plan.issue(&mut self.node);
         let status = self.node.status()?;
+        if let Some(rotation) = &mut self.rotation {
+            rotation
+                .observe(status.progress)
+                .map_err(|_| Error::Inconsistent)?;
+        }
         self.flow.finish(request, outcome, status)
     }
 }

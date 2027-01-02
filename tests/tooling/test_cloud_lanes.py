@@ -58,7 +58,7 @@ class LaneTests(unittest.TestCase):
             self.assertNotIn(pkg, packages)
             packages.add(pkg)
             self.assertTrue((root / "Cargo.lock").is_file())
-        for name in ("transfer-network", "rolling-recovery", "bucket-contract", "service-cluster", "archive-catchup", "hot-outage"):
+        for name in ("transfer-network", "rolling-recovery", "bucket-contract", "service-cluster", "archive-catchup", "hot-outage", "rotation-restart", "archive-spool", "checkpoint-pages"):
             prefix = f"experiments/{name}".encode()
             self.assertTrue(ci_scope.ATTACHED.fullmatch(prefix + b"/tests/a.rs"))
             self.assertTrue(ci_scope.REGISTRATION.fullmatch(b'    "' + prefix + b'/tests",\n'))

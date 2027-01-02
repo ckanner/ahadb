@@ -19,7 +19,7 @@ pub(super) struct Peer {
     progress: Progress,
     applied: u64,
     applied_term: u64,
-    boot: Id,
+    pub(super) boot: Id,
     sequence: u64,
     pub(super) pending: Option<ReadId>,
     pub(super) floor: u64,

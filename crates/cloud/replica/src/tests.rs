@@ -258,6 +258,9 @@ struct Cluster {
 }
 impl Cluster {
     fn new() -> Self {
+        Self::build(false)
+    }
+    fn build(rolling: bool) -> Self {
         let _dir = tempdir().unwrap();
         let mut peers = BTreeMap::new();
         let mut catalogs = BTreeMap::new();
@@ -265,12 +268,17 @@ impl Cluster {
         let origin = seed();
         for who in 1..=3 {
             let (cat, router, queue) = installed();
-            let r = Replica::open(
-                &_dir.path().join(who.to_string()),
-                installation(who, origin.clone()),
-                queue,
-            )
-            .unwrap();
+            let path = _dir.path().join(who.to_string());
+            let install = installation(who, origin.clone());
+            let r = if rolling {
+                let workspace = Workspace::local(
+                    _dir.path().join(format!("ref-{who}")),
+                    [1, 2, 3].map(|i| installation(i, origin.clone()).identity),
+                );
+                Replica::open_rotating(&path, install, queue, workspace).unwrap()
+            } else {
+                Replica::open(&path, install, queue).unwrap()
+            };
             assert_eq!(r.group(), group());
             peers.insert(who, r);
             catalogs.insert(who, cat);
@@ -744,4 +752,83 @@ async fn an_unreadable_committed_entry_isolates_storage_before_any_other_poll() 
     assert!(!result.is_finished());
     drop(cluster);
     assert_eq!(result.await.unwrap(), Err(Outcome::Unknown));
+}
+
+fn proof(n: u64) -> Proof {
+    let who = installation(n, seed()).identity;
+    Proof::authenticated(
+        who,
+        ahadb_consensus::Statement {
+            identity: who,
+            group: group(),
+            index: 1,
+            term: 1,
+            digest: [42; 32],
+            state: [63; 32],
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn independent_progress_must_be_durable_before_replication_or_client_output() {
+    let mut c = Cluster::build(true);
+    let request = c.enqueue(1, Action::Transaction, 1).await;
+    let authority = c._dir.path().join("ref-1/progress");
+    std::fs::write(authority, b"torn").unwrap();
+    let a = c.peers.get_mut(&1).unwrap();
+    let old = a.status().unwrap().progress;
+    assert!(matches!(
+        a.drive(Input::Poll, &mut |_| true),
+        Err(Error::Inconsistent)
+    ));
+    assert!(a.node.status().unwrap().progress.last_index > old.last_index);
+    assert_eq!(request.await.unwrap(), Err(Outcome::Unknown));
+    assert!(matches!(a.rotate(false), Err(Error::Unavailable)));
+    assert!(matches!(a.accept_proof(proof(2)), Err(Error::Unavailable)));
+    assert!(a.status().is_err());
+    let roster = [1, 2, 3].map(|i| installation(i, seed()).identity);
+    let (_, _, inbox) = installed();
+    let path = c._dir.path().join("bad");
+    assert!(
+        Replica::open_rotating(
+            &path,
+            installation(1, seed()),
+            inbox,
+            Workspace::local(path.clone(), roster)
+        )
+        .is_err()
+    );
+    let mut legacy = Cluster::new();
+    let old = legacy.peers.get_mut(&1).unwrap();
+    assert_eq!(old.binding(), None);
+    assert!(old.accept_proof(proof(2)).is_err());
+    assert_eq!(old.rotate(false).unwrap(), [None; 2]);
+}
+
+#[test]
+fn rotation_refuses_equivocation_and_retires_the_inbox_on_any_error() {
+    let mut c = Cluster::build(true);
+    let roster = [1, 2, 3].map(|i| installation(i, seed()).identity);
+    let a = c.peers.get_mut(&1).unwrap();
+    let seed = a.binding().unwrap().2;
+    assert_eq!(a.binding(), Some((roster[0], roster, seed)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let p = loop {
+        assert!(std::time::Instant::now() < deadline);
+        if let Some(p) = a.rotate(false).unwrap()[1] {
+            break p;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(p.statement().identity, roster[0]);
+    a.accept_proof(proof(2)).unwrap();
+    assert!(matches!(a.rotate(false), Err(Error::Inconsistent)));
+    assert!(a.status().is_err());
+    let other = c.peers.get_mut(&2).unwrap();
+    assert!(matches!(
+        other.accept_proof(proof(2)),
+        Err(Error::Inconsistent)
+    ));
+    assert!(other.status().is_err());
 }

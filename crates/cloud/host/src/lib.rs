@@ -2,7 +2,8 @@
 //! The Tokio runtime hosting network tasks must keep running independently.
 mod tests;
 
-use ahadb_peer::{Error as LinkError, Network};
+use ahadb_consensus::Proof;
+use ahadb_peer::{Binding, Error as LinkError, Network};
 use ahadb_replica::{Input, Replica};
 use ahadb_streams::Error as StreamError;
 use ahadb_transaction::{Authority, Envelope, Error as ReplicaError, Group};
@@ -42,6 +43,8 @@ trait Channels {
     fn ready(&self) -> Arc<Notify>;
     fn receive(&mut self) -> Option<(u64, Envelope)>;
     fn send(&mut self, envelope: &Envelope) -> ahadb_peer::Result<()>;
+    fn receive_proof(&mut self) -> Option<Proof>;
+    fn send_proof(&mut self, to: u64, proof: Proof) -> ahadb_peer::Result<()>;
 }
 
 impl Channels for Network {
@@ -53,6 +56,12 @@ impl Channels for Network {
     }
     fn send(&mut self, envelope: &Envelope) -> ahadb_peer::Result<()> {
         self.try_send(envelope)
+    }
+    fn receive_proof(&mut self) -> Option<Proof> {
+        self.try_recv_proof()
+    }
+    fn send_proof(&mut self, to: u64, proof: Proof) -> ahadb_peer::Result<()> {
+        self.try_send_proof(to, proof)
     }
 }
 
@@ -89,7 +98,19 @@ impl Host {
         stop: oneshot::Receiver<()>,
         mut publish: impl FnMut(Authority) -> bool,
     ) -> Result<Activity> {
+        self.verify_network(&network)?;
         self.serve(&mut network, stop, &mut publish).await
+    }
+
+    fn verify_network(&self, network: &Network) -> Result<()> {
+        for (&group, replica) in &self.groups {
+            if let Some((identity, members, seed)) = replica.binding()
+                && !network.supports_rotation(identity, members, Binding { group, seed })
+            {
+                return Err(Error::Installation);
+            }
+        }
+        Ok(())
     }
 
     async fn serve(
@@ -160,8 +181,21 @@ impl Host {
             self.stats.forward(wire, turn.packets)?;
             more = i + 1 == RECEIVE_BUDGET;
         }
+        for i in 0..RECEIVE_BUDGET {
+            let Some(proof) = wire.receive_proof() else {
+                break;
+            };
+            self.groups
+                .get_mut(&proof.statement().group)
+                .ok_or(Error::UnknownGroup)?
+                .accept_proof(proof)?;
+            more |= i + 1 == RECEIVE_BUDGET;
+        }
         // At most one foreground turn per installed group on every sweep.
         for replica in self.groups.values_mut() {
+            for proof in replica.rotate(tick)?.into_iter().flatten() {
+                self.stats.broadcast(wire, proof)?;
+            }
             let turn = replica.drive(Input::Poll, publish)?;
             self.stats.forward(wire, turn.packets)?;
             more |= turn.again;
@@ -173,15 +207,27 @@ impl Host {
 impl Activity {
     fn forward(&mut self, wire: &mut dyn Channels, packets: Vec<Envelope>) -> Result<()> {
         for packet in packets {
-            match wire.send(&packet) {
-                Ok(()) => self.queued = self.queued.saturating_add(1),
-                Err(LinkError::Stream(
-                    StreamError::Full | StreamError::Stale | StreamError::Closed,
-                )) => {
-                    self.skipped = self.skipped.saturating_add(1);
-                }
-                Err(e) => return Err(e.into()),
+            self.account(wire.send(&packet))?;
+        }
+        Ok(())
+    }
+
+    fn broadcast(&mut self, wire: &mut dyn Channels, proof: Proof) -> Result<()> {
+        for to in 1..=3 {
+            if proof.statement().identity.node.get() != u128::from(to) {
+                self.account(wire.send_proof(to, proof))?;
             }
+        }
+        Ok(())
+    }
+
+    fn account(&mut self, result: ahadb_peer::Result<()>) -> Result<()> {
+        match result {
+            Ok(()) => self.queued = self.queued.saturating_add(1),
+            Err(LinkError::Stream(
+                StreamError::Full | StreamError::Stale | StreamError::Closed,
+            )) => self.skipped = self.skipped.saturating_add(1),
+            Err(e) => return Err(e.into()),
         }
         Ok(())
     }

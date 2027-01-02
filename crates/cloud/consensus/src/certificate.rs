@@ -63,6 +63,11 @@ impl Certificate {
         Self::new(members, proofs)
     }
 
+    /// Already authenticated signers, in the fixed voter order.
+    pub fn proofs(&self) -> [Option<Proof>; 3] {
+        self.signed
+    }
+
     pub fn members(&self) -> [Identity; 3] {
         self.members
     }

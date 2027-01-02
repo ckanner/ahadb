@@ -1991,3 +1991,116 @@ fn confirmed_receipt_cannot_claim_an_older_term_or_a_shorter_commit() {
         .is_err()
     );
 }
+
+#[test]
+fn detached_rotation_advances_only_known_committed_entries_and_rejects_cross_boot() {
+    let (_dir, mut host) = single(4, 3);
+    let g = group(1);
+    for index in [0, 4] {
+        assert!(host.segment(g, index).is_err());
+    }
+    assert!(host.segment(group(3), 1).is_err());
+    let mut replay = Position::default();
+    let first = host.segment(g, 1).unwrap().replay(&mut replay).unwrap();
+    let duplicate = host
+        .segment(g, 1)
+        .unwrap()
+        .replay(&mut Position::default())
+        .unwrap();
+    let local = host.stage(first).unwrap();
+    assert_eq!(replay.index, 1);
+    let second = attested(Statement {
+        identity: identity(2),
+        ..local.statement()
+    });
+    let cert = Certificate::new([1, 2, 3].map(identity), &[local, second]).unwrap();
+    assert_eq!(cert.proofs(), [Some(local), Some(second), None]);
+    host.compact_certified(g, &cert).unwrap();
+    assert!(host.stage(duplicate).is_err());
+    assert!(host.segment(g, 1).is_err());
+    let prepared = host.segment(g, 3).unwrap().replay(&mut replay).unwrap();
+    let signed = host.stage(prepared).unwrap();
+    assert_eq!(signed.statement().index, 3);
+    assert_eq!(replay.index, 3);
+    assert_eq!(host.status(g).unwrap().progress.last_index, 4);
+    for case in 0..3 {
+        let (_dir, mut other) = single(2, 2);
+        let mut segment = other.segment(g, 2).unwrap();
+        match case {
+            0 => segment.identity = identity(2),
+            1 => segment.boot = id(90),
+            _ => (),
+        }
+        let candidate = segment.replay(&mut Position::default()).unwrap();
+        if case == 2 {
+            let (_dir, mut old) = single(1, 1);
+            assert!(old.stage(candidate).is_err());
+        } else {
+            assert!(other.stage(candidate).is_err());
+        }
+    }
+    let tmp = tempdir().unwrap();
+    let mut multi = Host::create(
+        &tmp.path().join("multi"),
+        identity(1),
+        &[g, group(2)],
+        id(3),
+        Position::default(),
+    )
+    .unwrap();
+    assert!(multi.segment(g, 1).is_err());
+    let detached = host
+        .segment(g, 3)
+        .unwrap()
+        .replay(&mut Position {
+            index: 1,
+            ..Position::default()
+        })
+        .unwrap();
+    host.isolated = true;
+    assert!(matches!(host.stage(detached), Err(Error::Isolated)));
+}
+
+#[test]
+fn detached_replay_never_signs_broken_log_or_application() {
+    let (_dir, mut host) = single(3, 2);
+    let g = group(1);
+    for bad in 0..4 {
+        let mut part = host.segment(g, 2).unwrap();
+        match bad {
+            0 => part.entries[2].index = 0,
+            1 => part.tip.digest[1] ^= 1,
+            2 => part.through = 4,
+            _ => part.identity = identity(4),
+        }
+        assert!(part.replay(&mut Position::default()).is_err());
+    }
+    for refuse in [false, true] {
+        assert!(
+            host.segment(g, 2)
+                .unwrap()
+                .replay(&mut History {
+                    refuse,
+                    ..History::default()
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        host.segment(g, 1)
+            .unwrap()
+            .replay(&mut Position {
+                extra: MAX_SNAPSHOT_BYTES,
+                ..Position::default()
+            })
+            .is_err()
+    );
+    for replacement in [g, group(2)] {
+        let dir = tempdir().unwrap();
+        let (_old, mut victim) = single(1, 1);
+        victim.volume =
+            Volume::create(&dir.path().join("mismatched"), identity(1), &[replacement]).unwrap();
+        assert!(victim.segment(g, 1).is_err());
+        assert!(matches!(victim.local(), Err(Error::Isolated)));
+    }
+}

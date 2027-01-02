@@ -2,6 +2,8 @@
 
 [驱动入口](src/lib.rs)在一个存储线程内独占 [Node](../transaction/README.md) 和 [Inbox](../dispatch/README.md)。外层交付选举时钟、经认证的数据包和待办唤醒，并负责有界发送、超时和关停。这个包不签发凭据。外层必须固定安装身份、成员、磁盘状态、授权模式和初始数据摘要。恢复的前提见[本机日志](../raft-io/README.md)。
 
+原有 `Replica::open` 保留固定窗口。显式选择 [Replica::open_rotating](../rotation/README.md) 后，按同组的独立见证重启，确保每个改变本地进度的事件先更新外部权威，再向调用方释放结果或复制包。上层负责转发认证证明和轮询 `rotate`，也可直接交给 [Host](../host/README.md) 调度。
+
 ## 一轮如何完成
 
 1. 每次输入最多发起一项前台操作。`Tick` 和 `Receive` 在等待提交时仍可执行。只要 `again` 为真就再安排一次有界轮询。为假时等待下个数据包、时钟或通知。睡眠前注册 `notifier`，并检查队列。

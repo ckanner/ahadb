@@ -204,6 +204,20 @@ impl Network {
             .ok_or(Error::Identity)
     }
 
+    /// Verify the fixed voters and exact installation before attaching a
+    /// rolling replica to this adapter. A legacy lane cannot exchange votes.
+    pub fn supports_rotation(
+        &self,
+        local: Identity,
+        members: [Identity; 3],
+        binding: Binding,
+    ) -> bool {
+        let route = &self.routes[0];
+        route.identity == local
+            && route.roster.is_some_and(|r| r.members == members)
+            && route.bindings.contains(&binding)
+    }
+
     /// No network waits. On disconnection or pressure, report loss to the
     /// driver and let Raft regenerate messages under its current term.
     pub fn try_send(&self, envelope: &Envelope) -> Result<()> {

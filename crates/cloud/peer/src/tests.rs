@@ -1040,3 +1040,47 @@ async fn startup_eof_stale_lease_and_foreign_groups_discard_catchup_frames() {
         assert!(left.routes[0].catchup.pop().is_none());
     }
 }
+
+#[tokio::test]
+async fn rolling_bindings_and_proof_only_driver_are_exact() {
+    let (mut left, right) = rolling_pair().await;
+    let members = roster(3).members;
+    assert!(left.supports_rotation(identity(1), members, A));
+    assert!(!left.supports_rotation(identity(2), members, A));
+    let mut changed = members;
+    changed[2].volume_incarnation = id(92);
+    assert!(!left.supports_rotation(identity(1), changed, A));
+    assert!(!left.supports_rotation(
+        identity(1),
+        members,
+        Binding {
+            seed: [95; 32],
+            ..A
+        }
+    ));
+    let (legacy, _) = routes().await;
+    assert!(!legacy.supports_rotation(identity(1), members, A));
+    let route = left.routes[0].clone();
+    let (s, _) = sessions(&route, &right.routes[0], Lane::CatchUp, FIRST).await;
+    let (Destination::CatchUp(q, key), _stop) =
+        route.admit(3, Lane::CatchUp, FIRST, s.sender).unwrap()
+    else {
+        panic!()
+    };
+    assert!(left.try_recv_proof().is_none());
+    for event in [Transfer::Offer(ticket()), Transfer::Proof(claim(2))] {
+        q.push(
+            Lane::CatchUp,
+            0,
+            117,
+            Arrival {
+                session: key,
+                event,
+            },
+            &route.wake,
+        )
+        .unwrap();
+    }
+    assert_eq!(left.try_recv_proof(), None);
+    assert_eq!(left.try_recv_proof(), Some(claim(2)));
+}

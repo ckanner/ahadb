@@ -2991,3 +2991,18 @@ fn installation_policy_is_part_of_the_replica_identity() {
     assert_eq!(bound.group(), common.group());
     assert_eq!(bound.baseline().image, common.baseline().image);
 }
+
+#[test]
+fn detached_replay_and_live_projection_issue_identical_cut() {
+    let s = seed();
+    let mut c = Cluster::new(s.clone());
+    let head = c.view(1).0;
+    let out = c.node(1).write(head, &[write(8, 1, 0)]).unwrap();
+    c.commit(out);
+    let voter = c.node(1);
+    let live = voter.prove().unwrap();
+    let mut detached = s.clone().project(s.digest()).unwrap();
+    let cut = live.statement().index;
+    let prepared = voter.segment(cut).unwrap().replay(&mut detached).unwrap();
+    assert_eq!(voter.stage(prepared).unwrap(), live);
+}
