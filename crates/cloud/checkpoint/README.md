@@ -55,7 +55,7 @@
 | `recover_roll(..., Recovery::Strict)` | v2 稳态，独立进度、切点、快照和完整后缀全部相符 |
 | `recover_roll(..., Recovery::Transition { previous })` | 由外部明确指定一次切换。前代为 v1 才可使用 `None`。本机见证只能精确等于该进度的前代或后代。先校验并重新同步唯一可达的见证及目录，然后仅清理这次切换中未被引用的已知代。只有前代仍可达时，才允许清理尚未发布的 `roll.pending` |
 
-已选择的代有损坏时，不采用另一个完整目录。未识别的文件、链接、目录和普通写入留下的 `pending` 仍导致拒绝。断电后的介质行为与进程退出分别验收，详见[换代重启实验](../../../experiments/rolling-recovery/README.md)。
+已选择的代有损坏时，不采用另一个完整目录。未识别的文件、链接、目录和普通写入留下的 `pending` 仍导致拒绝。断电后的介质行为与进程退出分别验收，详见[换代重启实验](../../../experiments/rolling-recovery/README.md)。[大快照换代实验](../../../experiments/checkpoint-pages/README.md)补充逐轮成本、并发开卷拒绝和发布前后强杀的恢复反例。分页复用未表现出稳定的时延收益，当前保持单文件布局。
 
 ## 落后成员离线换代
 
