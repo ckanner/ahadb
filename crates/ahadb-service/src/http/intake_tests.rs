@@ -297,7 +297,7 @@ fn gated(
     (state, gate, ready)
 }
 
-async fn wait_free(pool: &Arc<Intake>, expected: usize) {
+pub(super) async fn wait_free(pool: &Arc<Intake>, expected: usize) {
     tokio::time::timeout(Duration::from_secs(2), async {
         while pool.available_permits() != expected {
             tokio::task::yield_now().await;
