@@ -1,12 +1,14 @@
 //! The committed log is the durable authority. This projection is rebuilt
-//! from the exact common seed and committed bytes on every cold start.
+//! from an authenticated seed, a certified image if present and a committed tail.
 use super::*;
 use std::{cell::RefCell, collections::BTreeSet};
 use wire::Action;
 
 #[path = "driver.rs"]
 mod driver;
-pub use driver::{Node, Open};
+pub use driver::{Node, Open, Recovery};
+#[path = "snapshot.rs"]
+mod snapshot;
 
 struct Local {
     owner: sql::Owner,
@@ -17,6 +19,9 @@ pub(super) struct Projection {
     group: Group,
     seed: Digest,
     ledger: state::Ledger,
+    genesis: Head,
+    limits: events::Limits,
+    control_reserve: u128,
     events: events::Projection,
     active: bool,
     adopted: sql::Head,
@@ -96,14 +101,14 @@ impl Projection {
         let group = seed.group();
         let adopted = seed.baseline.head()?;
         let owner = sql::Owner::recover(seed.baseline, &[], adopted)?;
+        let control_reserve = snapshot::reserve_controls(seed.windows.len(), seed.limits);
         let ledger =
             state::Ledger::bootstrap(seed.authority, seed.digest, seed.windows, seed.limits);
         // No node-local choice may change which decisions fit. A zero ledger
         // budget already forbids every write, including the 40-byte envelope.
         let limits = events::Limits {
-            max_cuts: (sql::MAX_CUT as u32)
-                .try_into()
-                .expect("nonzero SQL cut limit"),
+            // A published data cut always contains at least one receipt.
+            max_cuts: seed.limits.max_entries,
             max_events: seed.limits.max_entries,
             max_bytes: std::num::NonZeroU64::new(seed.limits.max_retained_bytes)
                 .unwrap_or(std::num::NonZeroU64::MIN),
@@ -113,6 +118,9 @@ impl Projection {
         Ok(Self {
             group,
             seed: seed.digest,
+            genesis: ledger.head(),
+            limits,
+            control_reserve,
             ledger,
             events,
             adopted,
@@ -172,6 +180,12 @@ impl Projection {
         if !(1..=sql::MAX_MEMBERS).contains(&writes.len()) {
             return Err(Error::Invalid);
         }
+        let attachments = events
+            .into_iter()
+            .flatten()
+            .map(|e| e.change_bytes().len())
+            .sum();
+        self.reserve_write(writes.len(), attachments)?;
         let mut claims = Vec::with_capacity(writes.len());
         let mut keys = BTreeSet::new();
         for (ordinal, &Write { request, claim }) in writes.iter().enumerate() {
@@ -230,6 +244,18 @@ impl Projection {
         // No read, reply or packet may escape if physical adoption fails.
         self.local.get_mut().owner.apply(candidate, approved)?;
         self.adopted = approved;
+        self.release_frames()
+    }
+
+    fn release_frames(&mut self) -> Result<()> {
+        let (cut, offset) = self.local.get_mut().owner.materialized()?;
+        if cut == self.adopted.cut {
+            // Any mismatch after an approved SQL adoption is structural.
+            // Returning a semantic rejection here would publish a partial cut.
+            self.ledger
+                .materialize(self.head(), offset)
+                .map_err(|_| Error::Inconsistent)?;
+        }
         Ok(())
     }
 
@@ -479,7 +505,8 @@ impl Projection {
         let head = self.head();
         (self.adopted.cut == head.cut
             && self.local.borrow().owner.head() == Ok(self.adopted)
-            && self.events.at_head(head))
+            && self.events.at_head(head)
+            && (head.cut == 0 || self.events.physical_root() == Some(self.adopted.root)))
         .then_some(head)
     }
 }
@@ -487,6 +514,16 @@ impl Projection {
 impl raft::Machine for Projection {
     fn apply(&mut self, group: Group, entry: &raft::Entry) -> raft::Result<()> {
         self.apply_entry(group, entry)
+            .map_err(|_| raft::Error::Application)
+    }
+
+    fn snapshot(&self, group: Group, index: u64) -> raft::Result<Vec<u8>> {
+        self.image(group, index)
+            .map_err(|_| raft::Error::Application)
+    }
+
+    fn restore(&mut self, group: Group, index: u64, bytes: &[u8]) -> raft::Result<()> {
+        self.install(group, index, bytes)
             .map_err(|_| raft::Error::Application)
     }
 }

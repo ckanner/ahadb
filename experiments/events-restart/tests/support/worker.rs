@@ -3,6 +3,7 @@ use super::*;
 
 fn ordinary(result: Result<Answer, Reject>) -> Seen {
     match result {
+        Ok(Answer::Cancelled) => Seen::Cancelled,
         Ok(Answer::View { head, active }) => Seen::View(head, active),
         Ok(Answer::Committed(r)) => Seen::Original(r.cut, r.ordinal, r.result.into_vec()),
         Err(Reject::Denied) => Seen::Denied,
@@ -54,6 +55,7 @@ fn business(result: Result<EventAnswer, EventError>) -> Seen {
 struct Replica {
     id: u64,
     db: Node,
+    seed: Seed,
     sink: PathBuf,
 }
 impl Replica {
@@ -61,7 +63,25 @@ impl Replica {
         let scope = authority().scope;
         let db = &mut self.db;
         match cmd {
-            Action::Status => unreachable!(),
+            Action::Status | Action::Prove | Action::Rebuild(_) | Action::Compact(_) => {
+                unreachable!()
+            }
+            Action::Advance(h, n) => {
+                let write = Claim {
+                    task: 6,
+                    expected: n,
+                    operation: id(60000 + u128::from(n)),
+                }
+                .bind(Key {
+                    subject: ALICE,
+                    epoch: 7,
+                    request: id(50000 + u128::from(n)),
+                });
+                db.write(h, &[write])
+            }
+            Action::Cancel(input) => {
+                db.cancel(authority(), input.subject, input.parsed().request())
+            }
             Action::Campaign => db.campaign(),
             Action::Tick => db.tick(),
             Action::Receive(frame) => db.receive(frame.from, frame.envelope(self.id)),
@@ -98,6 +118,20 @@ impl Replica {
         }
     }
     fn handle(&mut self, cmd: Action) -> Response {
+        let cmd = match cmd {
+            Action::Prove => return Response::Certified(Vote::capture(self.db.prove().unwrap())),
+            Action::Rebuild(c) => {
+                self.db
+                    .rebuild_candidate(&c.proofs(), self.seed.clone())
+                    .unwrap();
+                return Response::Finished;
+            }
+            Action::Compact(c) => {
+                self.db.compact(&c.proofs()).unwrap();
+                return Response::Finished;
+            }
+            other => other,
+        };
         if matches!(cmd, Action::Status) {
             let s = self.db.status().unwrap();
             assert_eq!(s.applied, s.progress.commit);
@@ -143,29 +177,55 @@ pub fn child() -> bool {
         tasks: init.tasks,
         image: init.image,
     };
-    let seed = Seed::from_baseline(authority(), windows(), limits(), baseline).unwrap();
+    let seed = Seed::from_baseline(authority(), windows(), limits(init.entries), baseline).unwrap();
     let digest = seed.digest();
-    let mode = match init.mode {
-        Mode::Create => Open::Create,
-        Mode::Exact(p) => Open::Exact(p),
-    };
-    let identity = Identity {
-        deployment: authority().scope.deployment,
-        node: id(node.into()),
-        volume_incarnation: id(700 + u128::from(node)),
-    };
-    let db = Node::open(
-        &local.join("log"),
-        identity,
-        id(init.boot.into()),
-        seed,
-        init.expected,
-        mode,
-    )
+    let path = local.join("log");
+    let boot = id(init.boot.into());
+    let source = identity(node);
+    let db = match init.mode {
+        Mode::Create => Node::open(
+            &path,
+            source,
+            boot,
+            seed.clone(),
+            init.expected,
+            Open::Create,
+        ),
+        Mode::Exact(p) => Node::open(
+            &path,
+            source,
+            boot,
+            seed.clone(),
+            init.expected,
+            Open::Exact(p),
+        ),
+        Mode::Compacted(p, c) => Node::recover_at(
+            &path,
+            source,
+            boot,
+            seed.clone(),
+            init.expected,
+            p,
+            Recovery::Compacted(&c.proofs()),
+        ),
+        Mode::Transition(p, prev, next) => Node::recover_at(
+            &path,
+            source,
+            boot,
+            seed.clone(),
+            init.expected,
+            p,
+            Recovery::Transition {
+                previous: Some(&prev.proofs()),
+                next: &next.proofs(),
+            },
+        ),
+    }
     .unwrap();
     let mut replica = Replica {
         id: node,
         db,
+        seed,
         sink: local.parent().unwrap().join("sink"),
     };
     send(

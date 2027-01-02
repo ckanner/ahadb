@@ -10,7 +10,8 @@ use ahadb_consensus::{MAX_WIRE_BYTES, Message};
 use ahadb_transaction::{
     Access, Answer, Authority, Baseline, Change, Claim, Control, Delivery, Digest, Envelope, Error,
     EventAnswer, EventError, EventQuery, EventWrite, Group, Head, Id, Identity, Key, Limits, Node,
-    Open, Output, Packet, Progress, Query, ReadId, Record, Reject, Resolution, Scope, Seed,
+    Open, Output, Packet, Progress, Proof, Query, ReadId, Record, Recovery, Reject, Resolution,
+    Scope, Seed, Statement,
 };
 use protobuf::Message as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -57,10 +58,10 @@ fn authority() -> Authority {
 fn windows() -> BTreeMap<Id, u64> {
     BTreeMap::from([(ALICE, 7), (BOB, 7)])
 }
-fn limits() -> Limits {
+fn limits(entries: u32) -> Limits {
     Limits {
         max_members: 16.try_into().unwrap(),
-        max_entries: 64.try_into().unwrap(),
+        max_entries: entries.try_into().unwrap(),
         max_cancellations: 8.try_into().unwrap(),
         max_batch_bytes: 128 * 1024,
         max_retained_bytes: 1024 * 1024,
@@ -116,10 +117,86 @@ enum Admin {
     Fence(Id),
     Activate,
 }
+fn identity(node: u64) -> Identity {
+    Identity {
+        deployment: authority().scope.deployment,
+        node: id(node.into()),
+        volume_incarnation: id(700 + u128::from(node)),
+    }
+}
+
+// The test coordinator records each actual response on its own private
+// connection and later forwards these exact statements, including origin.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Vote {
+    deployment: Id,
+    node: Id,
+    volume: Id,
+    group: Id,
+    incarnation: Id,
+    index: u64,
+    term: u64,
+    digest: Digest,
+    state: Digest,
+}
+
+impl Vote {
+    fn capture(proof: Proof) -> Self {
+        let s = proof.statement();
+        Self {
+            deployment: s.identity.deployment,
+            node: s.identity.node,
+            volume: s.identity.volume_incarnation,
+            group: s.group.group,
+            incarnation: s.group.group_incarnation,
+            index: s.index,
+            term: s.term,
+            digest: s.digest,
+            state: s.state,
+        }
+    }
+    fn verify(self, from: u64) -> Proof {
+        let actual = Identity {
+            deployment: self.deployment,
+            node: self.node,
+            volume_incarnation: self.volume,
+        };
+        let group = Group {
+            group: self.group,
+            group_incarnation: self.incarnation,
+        };
+        Proof::authenticated(
+            identity(from),
+            Statement {
+                identity: actual,
+                group,
+                index: self.index,
+                term: self.term,
+                digest: self.digest,
+                state: self.state,
+            },
+        )
+        .unwrap()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Certificate(Box<[Vote; 3]>);
+impl Certificate {
+    fn proofs(&self) -> [Proof; 3] {
+        [1, 2, 3].map(|i| self.0[i as usize - 1].verify(i))
+    }
+    pub fn index(&self) -> u64 {
+        self.0[0].index
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 enum Mode {
     Create,
     Exact(#[serde(with = "Marker")] Progress),
+    Compacted(#[serde(with = "Marker")] Progress, Certificate),
+    Transition(#[serde(with = "Marker")] Progress, Certificate, Certificate),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,6 +208,7 @@ struct Install {
     image: Box<[u8]>,
     expected: Digest,
     mode: Mode,
+    entries: u32,
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Input {
@@ -278,6 +356,11 @@ impl Question {
 #[derive(Serialize, Deserialize)]
 pub enum Action {
     Status,
+    Prove,
+    Rebuild(Certificate),
+    Compact(Certificate),
+    Advance(#[serde(with = "Snapshot")] Head, u32),
+    Cancel(Input),
     Campaign,
     Tick,
     Receive(Wire),
@@ -321,6 +404,7 @@ impl Observed {
 pub enum Seen {
     View(#[serde(with = "Snapshot")] Head, bool),
     Original(u64, u32, Vec<u8>),
+    Cancelled,
     Denied,
     OwnerRequired,
     LookupRequired,
@@ -343,6 +427,8 @@ impl From<ReadId> for Tag {
 
 #[derive(Serialize, Deserialize)]
 enum Response {
+    Certified(Vote),
+    Finished,
     Started(u32, Digest),
     Status(bool, #[serde(with = "Marker")] Progress),
     Rejected(Seen),

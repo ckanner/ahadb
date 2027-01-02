@@ -746,6 +746,7 @@ fn corruption_on_quorum_apply_stops_all_following_work() {
         node.cancel(head.authority, w.request.key.subject, w.request)
             .is_err()
     );
+    assert!(node.control(head, Control::Revoke(id(90))).is_err());
     assert!(node.finish(raft::Output::default(), None, None).is_err());
 }
 
@@ -1704,4 +1705,581 @@ fn isolated_receipt_set_has_no_success_without_a_new_majority() {
         let out = c.node(m.to).receive(m.from, p).unwrap();
         assert!(c.batch_result(out).is_none());
     }
+}
+
+fn apply_command(p: &mut Projection, action: Action) -> Ticket {
+    let data = action.encode(p.seed, p.head());
+    let n = p.applied + 1;
+    let ticket = Ticket::new(n, &data);
+    p.apply(p.group, &entry(n, data)).unwrap();
+    ticket
+}
+
+fn section_offsets(bytes: &[u8]) -> (usize, usize, usize, usize) {
+    let advance =
+        |p: usize| p + 4 + u32::from_be_bytes(bytes[p..p + 4].try_into().unwrap()) as usize;
+    let physical = 80;
+    let ledger = advance(physical);
+    let events = advance(ledger);
+    let outcomes = advance(events);
+    (physical + 4, ledger + 4, events + 4, outcomes)
+}
+
+#[test]
+fn certified_data_boundary_includes_cancellation_operation_and_all_prior_admin_tickets() {
+    let s = seed();
+    let g = s.group();
+    let mut p = Projection::open(s.clone()).unwrap();
+    p.apply(g, &entry(1, vec![])).unwrap();
+    let event = attached(1, 1, 0);
+    let miss = attached(2, 2, 77);
+    let command = p
+        .prepare_events(id(1), 2, p.head(), &[event.clone(), miss.clone()])
+        .unwrap();
+    let approved = Ticket::new(2, &command);
+    p.apply(g, &entry(2, command)).unwrap();
+    let first = p.head();
+    let original = p.read(event_lookup(&event)).unwrap();
+    let random = p.read(event_lookup(&miss)).unwrap();
+    assert!(matches!(&random,Answer::Committed(r) if r.result[0]==0 && r.ordinal==1 && r.cut==1));
+    let initial_page = p.read_events(watch(access(first), None, 8)).unwrap();
+    let cancelled = write(3, 3, 0);
+    let cancel = apply_command(&mut p, Action::Cancel(id(90), cancelled.request));
+    let rejected = apply_command(&mut p, Action::Cancel(id(90), event.request()));
+    assert_eq!(
+        p.read(Query::Outcome(rejected)),
+        Ok(Answer::Applied(Err(Reject::AlreadyCommitted)))
+    );
+    let revoke = apply_command(&mut p, Action::Change(Control::Revoke(id(91))));
+    let fence = apply_command(&mut p, Action::Change(Control::Fence(id(2))));
+    let index = p.applied;
+    let frozen = p.snapshot(g, index).unwrap();
+    let mut fresh = Projection::open(s.clone()).unwrap();
+    fresh.restore(g, index, &frozen).unwrap();
+    assert_eq!(fresh.snapshot(g, index).unwrap(), frozen);
+    assert_eq!(fresh.read(event_lookup(&event)), Ok(Answer::PendingApply));
+    assert_eq!(fresh.read(lookup(cancelled)), Ok(Answer::Cancelled));
+    assert!(!fresh.active);
+    assert_eq!(fresh.head().authority.owner, id(2));
+    assert_eq!(
+        fresh.ledger.authorize(fresh.head(), id(91)),
+        Err(Reject::Inactive)
+    );
+    for t in [approved, cancel, rejected, revoke, fence] {
+        assert_eq!(fresh.read(Query::Outcome(t)), p.read(Query::Outcome(t)));
+    }
+    assert_eq!(
+        fresh.read(Query::Outcome(approved)),
+        Ok(Answer::Applied(Ok(first)))
+    );
+    let activate = apply_command(&mut fresh, Action::Change(Control::Activate));
+    assert_eq!(fresh.read(event_lookup(&event)).unwrap(), original);
+    assert_eq!(fresh.read(event_lookup(&miss)).unwrap(), random);
+    assert_eq!(
+        fresh.ledger.authorize(fresh.head(), id(91)),
+        Err(Reject::Denied)
+    );
+    let mut replay = event.clone();
+    let mut key = replay.request().key;
+    key.request = id(800);
+    replay = EventWrite::new(key, replay.claim(), private_change(1)).unwrap();
+    assert!(matches!(
+        fresh.prepare_events(id(2), 8, fresh.head(), &[replay]),
+        Err(Error::LookupRequired)
+    ));
+    assert!(matches!(
+        fresh.prepare(id(2), 8, fresh.head(), &[write(4, 1, 1)]),
+        Err(Error::Rejected(Reject::Denied))
+    ));
+    let page = fresh
+        .read_events(watch(access(fresh.head()), None, 8))
+        .unwrap();
+    let (EventAnswer::Page { events: before, .. }, EventAnswer::Page { events: after, .. }) =
+        (initial_page, page)
+    else {
+        panic!()
+    };
+    assert_eq!(after, before);
+    assert_eq!(
+        fresh.read(Query::Outcome(activate)),
+        Ok(Answer::Applied(Ok(fresh.head())))
+    );
+    let second = fresh.snapshot(g, activate.index).unwrap();
+    let mut again = Projection::open(s).unwrap();
+    again.restore(g, activate.index, &second).unwrap();
+    assert_eq!(again.snapshot(g, activate.index).unwrap(), second);
+    assert_eq!(again.read(event_lookup(&miss)).unwrap(), random);
+    assert_eq!(again.read(lookup(cancelled)), Ok(Answer::Cancelled));
+}
+
+#[test]
+fn accepted_generations_hold_absolute_frame_offsets_and_the_original_random_values() {
+    let mut s = seed();
+    s = Seed::from_baseline(s.authority, s.windows, lim(256), s.baseline).unwrap();
+    let g = s.group();
+    let mut p = Projection::open(s.clone()).unwrap();
+    let mut replica = Projection::open(s.clone()).unwrap();
+    let mut earliest = None;
+    let mut prefix = 0;
+    for i in 0..=sql::MAX_CUT {
+        let n = u128::from(i + 1);
+        let claims = [write(n, 1, i as u32), write(500 + n, 2, 88)];
+        let data = p.prepare(id(1), i + 1, p.head(), &claims).unwrap();
+        let e = entry(i + 1, data);
+        p.apply(g, &e).unwrap();
+        replica.apply(g, &e).unwrap();
+        if i == 0 {
+            earliest = Some((
+                p.read(lookup(claims[0])).unwrap(),
+                p.read(lookup(claims[1])).unwrap(),
+            ));
+        }
+        let retained = p.ledger.retention();
+        assert!(retained.offset > prefix);
+        prefix = retained.offset;
+        if i + 1 == sql::MAX_CUT {
+            assert_eq!(retained.materialized_cut, sql::MAX_CUT);
+            assert_eq!(retained.materialized_offset, prefix);
+            let image = p.snapshot(g, i + 1).unwrap();
+            assert_eq!(replica.snapshot(g, i + 1).unwrap(), image);
+            replica = Projection::open(s.clone()).unwrap();
+            replica.restore(g, i + 1, &image).unwrap();
+        }
+    }
+    assert_eq!(p.head().cut, 65);
+    assert_eq!(p.snapshot(g, 65).unwrap(), replica.snapshot(g, 65).unwrap());
+    let (updated, miss) = earliest.unwrap();
+    assert_eq!(replica.read(lookup(write(1, 1, 0))).unwrap(), updated);
+    assert_eq!(replica.read(lookup(write(501, 2, 88))).unwrap(), miss);
+    assert_eq!(replica.local.borrow().owner.rows().unwrap()[0].version, 65);
+}
+
+#[test]
+fn snapshot_preserves_the_distinction_between_all_ordered_rejections_and_empty_entries() {
+    let s = seed();
+    let mut p = Projection::open(s.clone()).unwrap();
+    let rejections = [
+        Reject::Fenced,
+        Reject::Inactive,
+        Reject::StaleBase,
+        Reject::Denied,
+        Reject::WrongWindow,
+        Reject::IdentityMismatch,
+        Reject::Cancelled,
+        Reject::AlreadyCommitted,
+        Reject::DuplicateRequest,
+        Reject::OperationConflict,
+        Reject::GuardConflict,
+        Reject::Empty,
+        Reject::Capacity,
+        Reject::Exhausted,
+    ];
+    for (n, r) in rejections.into_iter().enumerate() {
+        let index = n as u64 * 2 + 1;
+        p.outcomes.insert(index, ([n as u8; 32], Err(r)));
+        p.applied = index + 1;
+    }
+    let image = p.snapshot(p.group, p.applied).unwrap();
+    let mut restored = Projection::open(s).unwrap();
+    restored.restore(p.group, p.applied, &image).unwrap();
+    assert_eq!(restored.outcomes, p.outcomes);
+    assert_eq!(
+        restored.read(Query::Outcome(Ticket::new(2, &[]))),
+        Ok(Answer::Superseded)
+    );
+}
+
+#[test]
+fn recovery_rejects_truncation_wrong_binding_and_mixed_projection_sections_atomically() {
+    let s = seed();
+    let g = s.group();
+    let mut source = Projection::open(s.clone()).unwrap();
+    let other = Group { group: id(99), ..g };
+    assert!(source.snapshot(g, 0).is_err());
+    for n in 1..=2 {
+        let data = source
+            .prepare(id(1), n, source.head(), &[write(n.into(), 1, n as u32 - 1)])
+            .unwrap();
+        source.apply(g, &entry(n, data)).unwrap();
+    }
+    let index = 2;
+    assert!(source.snapshot(other, index).is_err());
+    assert!(source.snapshot(g, 1).is_err());
+    let bytes = source.snapshot(g, index).unwrap();
+    let (physical, ledger, history, outcomes) = section_offsets(&bytes);
+    let mut empty = Projection::open(s.clone()).unwrap();
+    assert!(empty.restore(other, index, &bytes).is_err());
+    assert!(empty.restore(g, 0, &bytes).is_err());
+    assert!(source.restore(g, index, &bytes).is_err());
+    assert!(matches!(
+        empty.install(g, index, &vec![0; ahadb_snapshot::MAX_BYTES + 1]),
+        Err(Error::Rejected(Reject::Capacity))
+    ));
+    let mut refuse = |bad: &[u8]| {
+        assert!(empty.restore(g, index, bad).is_err());
+        assert_eq!(empty.applied, 0);
+        assert_eq!(empty.head().cut, 0);
+        assert_eq!(empty.local.borrow().owner.rows().unwrap()[0].version, 0);
+    };
+    // Cover the envelope and the complete fixed outcome shape. A truncated
+    // variable section is rejected by the outer length before engine open.
+    let edges = [
+        physical,
+        ledger - 3,
+        ledger,
+        history - 3,
+        history,
+        outcomes - 1,
+    ];
+    for n in (0..84).chain(edges).chain(outcomes..outcomes + 4 + 113) {
+        refuse(&bytes[..n]);
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(1);
+    refuse(&trailing);
+    let first = outcomes + 4;
+    for at in [
+        0,
+        8,
+        40,
+        56,
+        79,
+        physical,
+        ledger,
+        history,
+        physical + 48, // approved physical root differs from the latest seal
+        ledger + 120,  // premature retirement with an otherwise valid ledger
+        history + 144 + 8 + 2 + 2 + 3, // version beyond the head
+        first + 7,
+        first + 40,
+        first + 48,
+        first + 49,
+        first + 104,
+    ] {
+        let mut wrong = bytes.clone();
+        wrong[at] ^= 1;
+        refuse(&wrong);
+    }
+    for (at, value) in [
+        (history + 144 + 8 + 2 + 2 + 3, 1), // individually valid but older than the native row
+        (first + 7, 3),                     // later than exact applied index
+        (first + 40, 255),                  // unknown rejection
+        (first + 96, 4),                    // invalid voter
+        (first + 96, 2),                    // owner changed without a fence
+    ] {
+        let mut bad = bytes.clone();
+        bad[at] = value;
+        refuse(&bad);
+    }
+    let mut wrong = bytes.clone();
+    wrong[outcomes..outcomes + 4].fill(0);
+    refuse(&wrong[..outcomes + 4]);
+    // Keep ledger and event absolute offsets consistent with each other
+    // while disagreeing with the independent native frame boundary.
+    let mut wrong = bytes.clone();
+    for at in [ledger + 246, history + 144] {
+        let old = u64::from_be_bytes(wrong[at..at + 8].try_into().unwrap());
+        wrong[at..at + 8].copy_from_slice(&(old + 1).to_be_bytes());
+    }
+    refuse(&wrong);
+    empty.restore(g, index, &bytes).unwrap();
+    assert_eq!(empty.snapshot(g, index).unwrap(), bytes);
+    assert_eq!(empty.outcomes, source.outcomes);
+    let mut pending = Projection::open(s).unwrap();
+    pending
+        .prepare(id(1), 1, pending.head(), &[write(40, 1, 0)])
+        .unwrap();
+    assert!(pending.restore(g, index, &bytes).is_err());
+}
+
+#[test]
+fn quiet_image_requires_an_adopted_internally_consistent_owner() {
+    let s = seed();
+    let g = s.group();
+    let mut p = Projection::open(s.clone()).unwrap();
+    p.apply(g, &entry(1, vec![])).unwrap();
+    let image = p.snapshot(g, 1).unwrap();
+    assert_eq!(section_offsets(&image).3 + 4, image.len());
+    p.active = false;
+    assert!(p.image(g, 1).is_err());
+    p.active = true;
+    p.adopted.cut = 1;
+    assert!(p.image(g, 1).is_err());
+    p.adopted.cut = 0;
+    let data = p.prepare(id(1), 2, p.head(), &[write(1, 1, 0)]).unwrap();
+    assert!(p.image(g, 1).is_err());
+    p.local.get_mut().pinned = None;
+    assert!(p.image(g, 1).is_err());
+    let (_, Action::Write(_, candidate)) = wire::decode(&data, s.digest()).unwrap() else {
+        panic!()
+    };
+    let old = p.adopted;
+    assert!(p.local.get_mut().owner.apply(&candidate, old).is_err());
+    assert!(p.image(g, 1).is_err());
+    assert!(p.release_frames().is_err());
+    let mut inactive = Projection::open(s).unwrap();
+    inactive
+        .ledger
+        .fence(inactive.head().authority, id(3))
+        .unwrap();
+    assert!(matches!(
+        inactive.release_frames(),
+        Err(Error::Inconsistent)
+    ));
+}
+
+#[test]
+fn admission_reserves_enough_space_for_controls_and_the_unapplied_tail() {
+    let s = seed();
+    let limits = Limits {
+        max_cancellations: NonZeroU32::MAX,
+        ..s.limits
+    };
+    let huge =
+        Seed::from_baseline(s.authority, s.windows.clone(), limits, s.baseline.clone()).unwrap();
+    let p = Projection::open(huge).unwrap();
+    assert!(matches!(
+        p.prepare(id(1), 1, p.head(), &[write(1, 1, 0)]),
+        Err(Error::Rejected(Reject::Capacity))
+    ));
+    assert!(p.local.borrow().pinned.is_none());
+    p.reserve_control(0).unwrap();
+    let mut c = Cluster::new(s);
+    let head = c.view(1).0;
+    let original = write(1, 1, 0);
+    let mut outstanding = 0;
+    loop {
+        let before = c.node(1).status().unwrap();
+        let result = c.node(1).cancel(head.authority, id(90), original.request);
+        if matches!(result, Err(Error::Rejected(Reject::Capacity))) {
+            assert_eq!(c.node(1).status().unwrap().progress, before.progress);
+            assert!(outstanding > 1 && outstanding < raft::PROPOSAL_LIMIT);
+            break;
+        }
+        assert!(result.unwrap().admission.is_some());
+        outstanding += 1;
+        assert_eq!(before.applied, 1);
+    }
+}
+
+#[test]
+fn detached_projection_requires_the_certified_cut_and_quarantines_bad_suffixes() {
+    fn sendable<T: Send>() {}
+    sendable::<Replay>();
+    let s = seed();
+    let g = s.group();
+    let open = || s.clone().project(s.digest()).unwrap();
+    assert!(s.clone().project([2; 32]).is_err());
+    let mut broken = s.clone();
+    broken.baseline.image = Box::default();
+    assert!(broken.project(s.digest()).is_err());
+    let mut origin = Projection::open(s.clone()).unwrap();
+    let w = write(1, 1, 0);
+    let bytes = origin.prepare(id(1), 1, origin.head(), &[w]).unwrap();
+    let first = entry(1, bytes);
+    origin.apply(g, &first).unwrap();
+    let image = origin.snapshot(g, 1).unwrap();
+    let digest = ahadb_checkpoint::image_digest(&image);
+    let Answer::Committed(original) = origin.read(lookup(w)).unwrap() else {
+        panic!()
+    };
+    let key = Lookup {
+        scope: s.authority.scope,
+        subject: id(90),
+        request: w.request,
+    };
+    let mut full = open();
+    assert!(!full.matches_receipt(key, &original));
+    full.apply(g, &first).unwrap();
+    assert!(full.matches_receipt(key, &original));
+    assert_eq!(full.snapshot(g, 1).unwrap(), image);
+    let mut from_cut = open();
+    assert!(from_cut.expect_snapshot(0, digest).is_err());
+    from_cut.expect_snapshot(1, digest).unwrap();
+    assert!(from_cut.expect_snapshot(1, digest).is_err());
+    assert!(from_cut.snapshot(g, 1).is_err());
+    assert!(from_cut.apply(g, &first).is_err());
+    from_cut.restore(g, 1, &image).unwrap();
+    assert!(from_cut.matches_receipt(key, &original));
+    let mut wrong = original.clone();
+    wrong.result[0] ^= 1;
+    assert!(!from_cut.matches_receipt(key, &wrong));
+    let other = Lookup {
+        subject: id(91),
+        ..key
+    };
+    assert!(!from_cut.matches_receipt(other, &original));
+    let revoke = entry(
+        2,
+        Action::Change(Control::Revoke(id(90))).encode(s.digest(), origin.head()),
+    );
+    for worker in [&mut full, &mut from_cut] {
+        worker.apply(g, &revoke).unwrap();
+        assert!(!worker.matches_receipt(key, &original));
+    }
+    assert_eq!(
+        full.snapshot(g, 2).unwrap(),
+        from_cut.snapshot(g, 2).unwrap()
+    );
+    assert!(full.apply(g, &entry(4, vec![])).is_err());
+    assert!(full.snapshot(g, 2).is_err());
+    assert!(full.apply(g, &entry(3, vec![])).is_err());
+    assert!(open().restore(g, 1, &image).is_err());
+    for (n, d, data) in [
+        (2, digest, &image[..]),
+        (1, [0; 32], &image[..]),
+        (1, digest, &vec![0; raft::MAX_SNAPSHOT_BYTES + 1][..]),
+        (1, ahadb_checkpoint::image_digest(b"bad"), &b"bad"[..]),
+    ] {
+        let mut failed = open();
+        failed.expect_snapshot(1, d).unwrap();
+        assert!(failed.restore(g, n, data).is_err());
+        assert!(failed.expect_snapshot(1, digest).is_err());
+        assert!(failed.apply(g, &first).is_err());
+        assert!(failed.snapshot(g, 1).is_err());
+    }
+}
+
+fn certificates(c: &mut Cluster) -> [Proof; 3] {
+    let proofs = [1, 2, 3].map(|n| c.node(n).prove().unwrap());
+    let first = proofs[0].statement();
+    for (i, proof) in proofs.iter().enumerate() {
+        let statement = proof.statement();
+        let identity = identity(i as u128 + 1);
+        assert_eq!(statement, Statement { identity, ..first });
+    }
+    proofs
+}
+
+#[test]
+fn certified_compaction_keeps_a_committed_tail_and_recovers_through_either_certificate() {
+    let s = seed();
+    let mut c = Cluster::new(s.clone());
+    let head = c.view(1).0;
+    let event = attached(1, 1, 0);
+    let miss = attached(2, 2, 5);
+    let out = c
+        .node(1)
+        .write_events(head, &[event.clone(), miss.clone()])
+        .unwrap();
+    let ticket = c.commit(out);
+    let first = c.view(1).0;
+    let original = c.check(1, event_lookup(&event));
+    let nonce = c.check(1, event_lookup(&miss));
+    let one = certificates(&mut c);
+    let before = c.node(1).status().unwrap().progress;
+    assert!(c.node(1).compact(&[one[0]; 3]).is_err());
+    let tail = write(3, 3, 0);
+    let out = c.node(1).write(first, &[tail]).unwrap();
+    c.commit(out);
+    let second = c.view(1).0;
+    let tail_receipt = c.check(1, lookup(tail));
+    let tip = c.node(3).status().unwrap().progress;
+    drop(c.nodes.remove(&3));
+    let mut voter = Node::open(
+        &c.dir.path().join("3"),
+        identity(3),
+        id(33),
+        s.clone(),
+        s.digest(),
+        Open::Exact(tip),
+    )
+    .unwrap();
+    assert!(voter.compact(&one).is_err());
+    let mut damaged = s.clone();
+    damaged.baseline.image = Box::default();
+    assert!(voter.rebuild_candidate(&one, damaged).is_err());
+    let mut wrong_seed = s.clone();
+    wrong_seed.digest[0] ^= 1;
+    assert!(voter.rebuild_candidate(&one, wrong_seed).is_err());
+    voter.rebuild_candidate(&one, s.clone()).unwrap();
+    c.nodes.insert(3, voter);
+    for n in 1..=3 {
+        c.node(n).compact(&one).unwrap();
+        assert_eq!(
+            c.node(n).host.floor(s.group()).unwrap(),
+            one[0].statement().index
+        );
+    }
+    let progress = [1, 2, 3].map(|n| c.node(n).status().unwrap().progress);
+    c.nodes.clear();
+    let open = |i: u64, p: Progress, mode: Recovery<'_>| {
+        Node::recover_at(
+            &c.dir.path().join(i.to_string()),
+            identity(i.into()),
+            id(u128::from(i) + 50),
+            s.clone(),
+            s.digest(),
+            p,
+            mode,
+        )
+    };
+    assert!(open(1, before, Recovery::Compacted(&one)).is_err());
+    assert!(
+        open(
+            2,
+            progress[1],
+            Recovery::Transition {
+                previous: None,
+                next: &[one[0]; 3]
+            }
+        )
+        .is_err()
+    );
+    for i in 1u64..=3 {
+        let p = progress[i as usize - 1];
+        let node = open(i, p, Recovery::Compacted(&one)).unwrap();
+        assert_eq!(node.status().unwrap().progress, p);
+        assert!(!node.status().unwrap().ready);
+        c.nodes.insert(i, node);
+    }
+    let out = c.node(1).campaign().unwrap();
+    c.pump(out, 0);
+    assert_eq!(c.view(1), (second, true));
+    assert_eq!(c.check(1, event_lookup(&event)), original);
+    assert_eq!(c.check(1, event_lookup(&miss)), nonce);
+    assert_eq!(c.check(1, lookup(tail)), tail_receipt);
+    assert_eq!(
+        c.check(1, Query::Outcome(ticket)),
+        Ok(Answer::Applied(Ok(first)))
+    );
+    let two = certificates(&mut c);
+    assert!(two[0].statement().index > one[0].statement().index);
+    // One replica has switched, a second still has the previous certificate.
+    c.node(1).compact(&two).unwrap();
+    for i in 1u64..=2 {
+        let p = c.node(i).status().unwrap().progress;
+        drop(c.nodes.remove(&i));
+        let node = Node::recover_at(
+            &c.dir.path().join(i.to_string()),
+            identity(i.into()),
+            id(u128::from(i) + 60),
+            s.clone(),
+            s.digest(),
+            p,
+            Recovery::Transition {
+                previous: Some(&one),
+                next: &two,
+            },
+        )
+        .unwrap();
+        let floor = node.host.floor(s.group()).unwrap();
+        assert_eq!(
+            floor,
+            if i == 1 {
+                two[0].statement().index
+            } else {
+                one[0].statement().index
+            }
+        );
+        assert_eq!(node.status().unwrap().progress, p);
+        c.nodes.insert(i, node);
+    }
+    c.node(2).rebuild_candidate(&two, s).unwrap();
+    c.node(2).compact(&two).unwrap();
+    c.node(3).compact(&two).unwrap();
+    let out = c.node(1).campaign().unwrap();
+    c.pump(out, 0);
+    assert_eq!(c.check(1, event_lookup(&event)), original);
+    assert_eq!(c.check(1, lookup(tail)), tail_receipt);
 }

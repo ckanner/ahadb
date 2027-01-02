@@ -43,7 +43,7 @@ jobs:
               owner-restart 1
               transaction-restart 1
               event-outbox 3
-              events-restart 1
+              events-restart 2
           - lane: transport
             suites: |
               gateway-network 6
@@ -114,7 +114,7 @@ jobs:
             diff -u <(printf 'ROLL,%s\n' "${stages[@]}" | sort) <(grep '^ROLL,' "$report" | sort)
           fi
           if [[ "$PROBE" == events-restart ]]; then
-            stages=(minority_silent exact_replay resume_after_handoff all_restart_and_revoke)
+            stages=(certified_prefix_and_tail dual_certificate_recovery minority_silent exact_replay resume_after_handoff all_restart_and_revoke)
             diff -u <(printf 'EVENTS,%s\n' "${stages[@]}") <(grep '^EVENTS,' "$report")
           fi
           if [[ "$PROBE" == peer-network ]]; then
