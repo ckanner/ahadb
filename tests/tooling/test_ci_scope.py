@@ -133,13 +133,15 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(run(*files,cloud), ci_scope.Runs(True,False,False))
         self.assertEqual(run(*files,old), ci_scope.FULL)
         service = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", "experiments/mesh-workspace", "experiments/mesh-session-live", "experiments/mesh-events"],
+            ["git", "ls-files", "-z", "--", "experiments/mesh-stop", "experiments/mesh-workspace", "experiments/mesh-session-live", "experiments/mesh-events"],
             cwd=Path(__file__).resolve().parents[2],
         ).rstrip(b"\0").split(b"\0")
         self.assertIn(b"experiments/mesh-session-live/worker.py", service)
         self.assertEqual(run(b"experiments/mesh-session-live/unknown.py"), ci_scope.FULL)
         self.assertIn(b"experiments/mesh-workspace/handoff.py", service)
         self.assertEqual(run(b"experiments/mesh-workspace/unknown.py"), ci_scope.FULL)
+        self.assertIn(b"experiments/mesh-stop/online.py", service)
+        self.assertEqual(run(b"experiments/mesh-stop/unknown.py"), ci_scope.FULL)
         self.assertIn(b"experiments/mesh-events/rehearsal.py", service)
         self.assertEqual(run(*service), ci_scope.Runs(False,False,False))
         self.assertEqual(run(*service,old), ci_scope.FULL)
@@ -152,6 +154,10 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("replies=9 events=8 effects=4 SIGKILL=5 reverse=5 resumed=1", pg)
         self.assertIn("python -B experiments/mesh-workspace/run.py private", pg)
         self.assertIn("guards=4 returned_epoch=4 revisions=5 pairs=4 role_checks=60", pg)
+        self.assertIn("python -B experiments/mesh-stop/run.py service", pg)
+        self.assertIn("python -B experiments/mesh-stop/run.py isolation", pg)
+        self.assertIn("ISOLATION wrong_boot=6 recovered=2 unlike_votes=2 same_mode_cut=1", pg)
+        self.assertIn("cut=5 rows=4 terminal=7 race_cancelled=1", pg)
         self.assertIn("python -B experiments/mesh-events/run.py service", pg)
         self.assertIn("owner_change=1 originals=9 events=9 reverse=2 resumed=1", pg)
         migration = subprocess.check_output(
