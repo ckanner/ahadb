@@ -1,0 +1,188 @@
+//! Run one or more installed databases on a dedicated storage thread.
+//! The Tokio runtime hosting network tasks must keep running independently.
+mod tests;
+
+use ahadb_peer::{Error as LinkError, Network};
+use ahadb_replica::{Input, Replica};
+use ahadb_streams::Error as StreamError;
+use ahadb_transaction::{Authority, Envelope, Error as ReplicaError, Group};
+use futures_util::future::select_all;
+use std::{collections::BTreeMap, num::NonZeroU16, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Notify, oneshot},
+    time::Instant,
+};
+
+pub const RECEIVE_BUDGET: usize = 32;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid or duplicate group registration")]
+    Installation,
+    #[error("peer packet outside the installed roster")]
+    UnknownGroup,
+    #[error("replica stopped")]
+    Replica(#[from] ReplicaError),
+    #[error("invalid outbound route or message")]
+    Network(#[from] LinkError),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Best-effort process counters. They never establish readiness or durability.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Activity {
+    pub ticks: u64,
+    pub received: u64,
+    pub queued: u64,
+    pub skipped: u64,
+}
+
+trait Channels {
+    fn ready(&self) -> Arc<Notify>;
+    fn receive(&mut self) -> Option<(u64, Envelope)>;
+    fn send(&mut self, envelope: &Envelope) -> ahadb_peer::Result<()>;
+}
+
+impl Channels for Network {
+    fn ready(&self) -> Arc<Notify> {
+        self.notifier()
+    }
+    fn receive(&mut self) -> Option<(u64, Envelope)> {
+        self.try_recv()
+    }
+    fn send(&mut self, envelope: &Envelope) -> ahadb_peer::Result<()> {
+        self.try_send(envelope)
+    }
+}
+
+pub struct Host {
+    groups: BTreeMap<Group, Replica>,
+    period: Duration,
+    stats: Activity,
+}
+
+impl Host {
+    pub fn new(replicas: Vec<Replica>, tick_ms: NonZeroU16) -> Result<Self> {
+        if !(1..=ahadb_consensus::GROUP_LIMIT).contains(&replicas.len()) {
+            return Err(Error::Installation);
+        }
+        let mut groups = BTreeMap::new();
+        for replica in replicas {
+            if groups.insert(replica.group(), replica).is_some() {
+                return Err(Error::Installation);
+            }
+        }
+        Ok(Self {
+            groups,
+            period: Duration::from_millis(tick_ms.get().into()),
+            stats: Activity::default(),
+        })
+    }
+
+    /// Run until the caller completes or drops stop. Poll from the storage
+    /// thread, not a network executor worker. A fatal error drops all affected
+    /// senders and returns UNKNOWN to callers still waiting for a receipt.
+    pub async fn run(
+        self,
+        mut network: Network,
+        stop: oneshot::Receiver<()>,
+        mut publish: impl FnMut(Authority) -> bool,
+    ) -> Result<Activity> {
+        self.serve(&mut network, stop, &mut publish).await
+    }
+
+    async fn serve(
+        mut self,
+        wire: &mut dyn Channels,
+        mut stop: oneshot::Receiver<()>,
+        publish: &mut dyn FnMut(Authority) -> bool,
+    ) -> Result<Activity> {
+        let wakes: Vec<_> = self
+            .groups
+            .values()
+            .map(Replica::notifier)
+            .chain([wire.ready()])
+            .collect();
+        let mut tick_at = Instant::now() + self.period;
+        while matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            let now = Instant::now();
+            let tick = now >= tick_at;
+            if tick {
+                // Do not replay an unbounded backlog of ticks after a long fsync.
+                tick_at = now + self.period;
+                self.stats.ticks = self.stats.ticks.saturating_add(1);
+            }
+            if self.sweep(tick, wire, publish)? {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            let signal = select_all(wakes.iter().cloned().map(|n| Box::pin(n.notified_owned())));
+            tokio::select! {
+                biased;
+                _=&mut stop=>break,
+                _=tokio::time::sleep_until(tick_at)=>{},
+                _=signal=>{},
+            }
+        }
+        Ok(self.stats)
+    }
+
+    fn sweep(
+        &mut self,
+        tick: bool,
+        wire: &mut dyn Channels,
+        publish: &mut dyn FnMut(Authority) -> bool,
+    ) -> Result<bool> {
+        let mut more = false;
+        if tick {
+            for replica in self.groups.values_mut() {
+                let turn = replica.drive(Input::Tick, publish)?;
+                self.stats.forward(wire, turn.packets)?;
+            }
+        }
+        for i in 0..RECEIVE_BUDGET {
+            let Some((from, packet)) = wire.receive() else {
+                break;
+            };
+            self.stats.received = self.stats.received.saturating_add(1);
+            let replica = self
+                .groups
+                .get_mut(&packet.packet.group)
+                .ok_or(Error::UnknownGroup)?;
+            let turn = replica.drive(
+                Input::Receive {
+                    from,
+                    packet: Box::new(packet),
+                },
+                publish,
+            )?;
+            self.stats.forward(wire, turn.packets)?;
+            more = i + 1 == RECEIVE_BUDGET;
+        }
+        // At most one foreground turn per installed group on every sweep.
+        for replica in self.groups.values_mut() {
+            let turn = replica.drive(Input::Poll, publish)?;
+            self.stats.forward(wire, turn.packets)?;
+            more |= turn.again;
+        }
+        Ok(more)
+    }
+}
+
+impl Activity {
+    fn forward(&mut self, wire: &mut dyn Channels, packets: Vec<Envelope>) -> Result<()> {
+        for packet in packets {
+            match wire.send(&packet) {
+                Ok(()) => self.queued = self.queued.saturating_add(1),
+                Err(LinkError::Stream(
+                    StreamError::Full | StreamError::Stale | StreamError::Closed,
+                )) => {
+                    self.skipped = self.skipped.saturating_add(1);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+}

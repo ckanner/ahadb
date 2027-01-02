@@ -121,6 +121,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahadb-host"
+version = "0.1.0"
+dependencies = [
+ "ahadb-catalog",
+ "ahadb-consensus",
+ "ahadb-dispatch",
+ "ahadb-peer",
+ "ahadb-replica",
+ "ahadb-streams",
+ "ahadb-transaction",
+ "futures-util",
+ "rcgen",
+ "tempfile",
+ "thiserror 2.0.30",
+ "tokio",
+]
+
+[[package]]
 name = "ahadb-owner"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,26 @@
+[package]
+name = "ahadb-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ahadb-consensus = { path = "../consensus" }
+ahadb-peer = { path = "../peer" }
+ahadb-replica = { path = "../replica" }
+ahadb-streams = { path = "../streams" }
+ahadb-transaction = { path = "../transaction" }
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
+thiserror = "=2.0.30"
+tokio = { version = "=1.55.1", features = ["sync", "rt", "time", "macros"] }
+
+[dev-dependencies]
+ahadb-catalog = { path = "../catalog" }
+ahadb-dispatch = { path = "../dispatch" }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.1", features = ["test-util"] }
+
+[lints]
+workspace = true
