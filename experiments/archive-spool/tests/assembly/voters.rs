@@ -122,6 +122,34 @@ impl Live {
         result
     }
 
+    pub(super) fn cas(&mut self, before: Head, input: ahadb_transaction::Write) -> (Head, Receipt) {
+        let proposed = self.0[0].write(before, &[input]).unwrap();
+        let ticket = self.decide(proposed);
+        let Answer::Applied(Ok(next)) = self.query(Query::Outcome(ticket)).unwrap() else {
+            panic!("slot {} did not commit", ticket.index)
+        };
+        assert_eq!(next.cut, before.cut + 1);
+        let Answer::Committed(result) = self
+            .query(Query::Lookup {
+                scope: before.authority.scope,
+                subject: input.request.key.subject,
+                request: input.request,
+            })
+            .unwrap()
+        else {
+            panic!("slot {} lost its receipt", ticket.index)
+        };
+        assert_eq!((result.cut, result.ordinal), (next.cut, 0));
+        assert_eq!(result.result.len(), 15);
+        assert_eq!(result.result[0], 1);
+        assert_eq!(result.result[1..3], input.claim.task.to_be_bytes());
+        assert_eq!(
+            result.result[3..7],
+            (input.claim.expected + 1).to_be_bytes()
+        );
+        (next, result)
+    }
+
     pub fn append(&mut self, ns: &[u16]) {
         let writes: Vec<_> = ns.iter().copied().map(event).collect();
         let before = self.head();

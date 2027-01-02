@@ -1,14 +1,17 @@
 //! Two independent, immutable, local recovery sources and one asynchronous
 //! transport slot. Neither local staging nor transport can authorize SQL ACK.
+mod segment;
 mod source;
 mod tests;
 mod transfer;
 mod worker;
 
 use ahadb_archive::{Create, Creation, Digest, Fault, Get, MAX_PAYLOAD, ObjectKind, Stream};
-use ahadb_catchup::{MARKER_BYTES, Verified, Window};
+pub use ahadb_catchup::MAX_WINDOWS;
+use ahadb_catchup::{Inherited, MARKER_BYTES, Recovered, Verified, Window};
 use ahadb_checkpoint::image_digest;
 use ahadb_consensus::{Certificate, Entry, Identity, Machine};
+pub use segment::recover_chain;
 pub use source::{Budget, Occupancy, Source};
 pub use worker::{Agent, Backend, Completion, Installation, Position, Start};
 
@@ -24,6 +27,8 @@ pub enum Error {
     Revoked,
     Order,
     Corrupt,
+    Dependency,
+    Local(ahadb_catchup::Error),
     Object(ahadb_archive::Error),
     Window(ahadb_catchup::Error),
 }
@@ -42,6 +47,7 @@ impl From<ahadb_archive::Error> for Error {
 pub struct Plan {
     window: Window,
     members: [Identity; 3],
+    required: Option<[u8; 2]>,
 }
 impl Plan {
     pub fn new(
@@ -53,10 +59,36 @@ impl Plan {
         Ok(Self {
             window: Window::new(stream, members, base, tip)?,
             members,
+            required: None,
         })
     }
     pub fn window(self) -> Window {
         self.window
+    }
+
+    /// Omit this window's image only if the exact prior pair is pinned.
+    /// Otherwise start a new standalone window using Plan::new explicitly.
+    pub fn after(mut self, previous: Pair) -> Result<Self> {
+        if !self.next(previous.plan) {
+            return Err(Error::Dependency);
+        }
+        self.window = self
+            .window
+            .after(previous.plan.window, &previous.marker, previous.digest())
+            .map_err(|_| Error::Dependency)?;
+        self.required = Some(previous.holders.map(|member| member.node.get() as u8));
+        Ok(self)
+    }
+
+    pub fn depth(self) -> u8 {
+        self.window.depth()
+    }
+
+    fn allows(self, origin: Identity) -> bool {
+        self.members.contains(&origin)
+            && self
+                .required
+                .is_none_or(|ids| ids.contains(&(origin.node.get() as u8)))
     }
 
     fn next(self, prior: Self) -> bool {
@@ -132,14 +164,14 @@ pub struct Holder {
 
 impl Holder {
     pub fn authenticated(source: Identity, plan: Plan, bytes: &[u8]) -> Result<Self> {
-        if !plan.members.contains(&source) {
+        if !plan.allows(source) {
             return Err(Error::Identity);
         }
         if bytes.len() != HOLDER_BYTES
             || &bytes[..8] != ATTEST
             || u128::from(bytes[8]) != source.node.get()
             || bind(b"ahadb/source-holder/1\0", plan, &bytes[..CHECKSUM]) != bytes[CHECKSUM..]
-            || !valid_marker(plan, &bytes[9..CHECKSUM])
+            || !plan.window.accepts(&bytes[9..CHECKSUM])
         {
             return Err(Error::Corrupt);
         }
@@ -149,22 +181,6 @@ impl Holder {
             marker: bytes[9..CHECKSUM].try_into().expect("checked width"),
         })
     }
-}
-
-// A receiver of a detached attestation cannot yet fetch the remote pages.
-// Independently check the v1 marker's embedded cut and manifest envelope.
-// The worker still validates the whole graph and replays it from scratch.
-fn valid_marker(plan: Plan, marker: &[u8]) -> bool {
-    let size = u32::from_be_bytes(marker[72..].try_into().expect("checked marker")) as usize;
-    let count = plan.window.tip().index - plan.window.base().index;
-    let min_pages = 1 + usize::from(count > 0);
-    let max_pages = ahadb_consensus::MAX_SNAPSHOT_BYTES.div_ceil(MAX_PAYLOAD)
-        + (count as usize).div_ceil(MAX_PAYLOAD / (ahadb_consensus::MAX_COMMAND + 21));
-    &marker[..8] == b"AHACMK01"
-        && marker[8..40] == bind(b"ahadb/certified-window/1\0", plan, &[])
-        && size >= 44 + min_pages * 36
-        && size <= 44 + max_pages * 36
-        && (size - 44).is_multiple_of(36)
 }
 
 const MAGIC: &[u8; 8] = b"AHAPAIR1";
@@ -225,12 +241,15 @@ impl Pair {
             || &bytes[..8] != MAGIC
             || binding(plan, bytes) != trusted
             || image_digest(&bytes[42..]) != bytes[10..42]
-            || !valid_marker(plan, &bytes[42..])
+            || !plan.window.accepts(&bytes[42..])
             || bytes[8] == 0
             || bytes[8] >= bytes[9]
             || bytes[9] > 3
         {
             return Err(Error::Corrupt);
+        }
+        if plan.required.is_some_and(|ids| ids != bytes[8..10]) {
+            return Err(Error::Identity);
         }
         let holders = [bytes[8], bytes[9]].map(|i| plan.members[i as usize - 1]);
         Ok(Self {
@@ -241,12 +260,25 @@ impl Pair {
         })
     }
 
-    fn reopen<M: Machine>(self, reader: &mut dyn Get, fresh: M) -> Result<Verified> {
-        let recovered = self
-            .plan
+    /// The signed endpoint and the exact preceding pin must both match.
+    pub fn follows(self, prior: Self) -> bool {
+        self.plan.next(prior.plan)
+            && self
+                .plan
+                .window
+                .predecessor()
+                .is_none_or(|pin| pin == prior.digest())
+    }
+
+    fn reopen<M: Machine>(
+        self,
+        reader: &mut dyn Get,
+        fresh: M,
+        parent: Option<Inherited<'_>>,
+    ) -> ahadb_catchup::Result<Recovered<M>> {
+        self.plan
             .window
-            .recover(&self.marker, self.commitment, reader, fresh)?;
-        Ok(recovered.proof)
+            .recover_from(&self.marker, self.commitment, reader, fresh, parent)
     }
 }
 

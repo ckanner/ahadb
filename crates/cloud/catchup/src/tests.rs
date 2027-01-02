@@ -538,8 +538,10 @@ fn inspect(db: &Vault, w: Window, manifest: &[u8]) -> Result<Verified> {
         digest,
         manifest.len(),
         &mut db.clone(),
-        &mut Sandbox::default(),
+        Sandbox::default(),
+        None,
     )
+    .map(|result| result.proof)
 }
 
 #[test]
@@ -696,4 +698,184 @@ fn exact_boundary_fits_one_page_and_cannot_be_split_at_the_last_entry() {
     let a = tail[..7].iter().flat_map(frame_for).collect::<Vec<_>>();
     let bad = synthetic_manifest(&db, w, 5, &[b"state", &a, &frame_for(&tail[7])]);
     assert_eq!(inspect(&db, w, &bad), Err(Error::Invalid));
+}
+
+#[test]
+fn linked_manifest_has_no_image_and_requires_the_exact_supplied_predecessor() {
+    let db = Vault::default();
+    let (first, tail) = fixture(b"origin", 1, 11);
+    let stored = db.put(first, b"origin", &tail).unwrap();
+    let image = db.open(&stored).unwrap().state;
+    assert_eq!(stored.window().depth(), 0);
+    assert_eq!(stored.window().predecessor(), None);
+    let next = entries(first.tip(), 8, MAX_COMMAND);
+    let (end, terminal) = terminal(first.tip(), &image, &next);
+    let independent = between(first.tip(), end).unwrap();
+    let prior = [22; 32];
+    let delta = independent.after(first, &stored.encode(), prior).unwrap();
+    assert_eq!(delta.depth(), 1);
+    assert_eq!(delta.predecessor(), Some(prior));
+    assert_eq!(delta.prior_commitment(), Some(stored.commitment()));
+    let known = Inherited {
+        pin: prior,
+        image: &image,
+    };
+    let proof = db.put(delta, &image, &next).unwrap();
+    assert_eq!(proof.references().len(), 3);
+    assert_eq!(proof.references()[0].bytes, 77 + 2 * 36);
+    let mut body = b"ahadb/linked-window/2\0".to_vec();
+    body.extend(independent.binding());
+    body.push(1);
+    body.extend(prior);
+    body.extend(stored.commitment());
+    assert_eq!(proof.encode()[8..40], image_digest(&body));
+    let bad = between(first.base(), end).unwrap();
+    assert_eq!(
+        bad.after(first, &stored.encode(), prior),
+        Err(Error::Dependency)
+    );
+    assert!(!proof.follows(&stored));
+    assert!(proof.follows_pin(&stored, prior));
+    assert!(!proof.follows_pin(&stored, [0; 32]));
+    assert!(!proof.follows_pin(&proof, prior));
+    let standalone = db.put(independent, &image, &next).unwrap();
+    assert_eq!(proof.references()[1..], standalone.references()[2..]);
+    assert_eq!(&proof.encode()[..8], b"AHACMK02");
+    assert_eq!(&standalone.encode()[..8], b"AHACMK01");
+    assert_ne!(proof.commitment(), standalone.commitment());
+    let alternate = independent
+        .after(first, &stored.encode(), [23; 32])
+        .unwrap();
+    assert!(!alternate.accepts(&proof.encode()));
+    assert!(!independent.accepts(&proof.encode()));
+    assert!(!delta.accepts(&standalone.encode()));
+    let mut changed = stored.encode();
+    changed[40] ^= 1;
+    let different = independent.after(first, &changed, prior).unwrap();
+    let other = db.put(different, &image, &next).unwrap();
+    assert!(!other.follows(&stored));
+    assert!(!other.follows_pin(&stored, prior));
+    assert!(!different.accepts(&proof.encode()));
+    let seen = db.0.borrow().reads;
+    let reopen = |parent| {
+        delta.recover_from(
+            &proof.encode(),
+            proof.commitment(),
+            &mut db.clone(),
+            Sandbox::default(),
+            parent,
+        )
+    };
+    assert!(matches!(db.open(&proof), Err(Error::Dependency)));
+    assert!(matches!(
+        reopen(Some(Inherited {
+            pin: [0; 32],
+            ..known
+        })),
+        Err(Error::Dependency)
+    ));
+    assert!(matches!(
+        first.recover_from(
+            &stored.encode(),
+            stored.commitment(),
+            &mut db.clone(),
+            Sandbox::default(),
+            Some(known)
+        ),
+        Err(Error::Dependency)
+    ));
+    assert_eq!(db.0.borrow().reads, seen);
+    for bytes in [&[0; 1][..], &[0; 32]] {
+        assert!(matches!(
+            reopen(Some(Inherited {
+                image: bytes,
+                ..known
+            })),
+            Err(Error::Source)
+        ));
+    }
+    let verified = reopen(Some(known)).unwrap();
+    assert_eq!(verified.proof, proof);
+    assert_eq!(verified.state, terminal);
+    assert_eq!(verified.machine.state, terminal);
+    let c = proof.commitment();
+    let mut bad_marker = proof.encode();
+    bad_marker[75] ^= 1;
+    assert!(!delta.accepts(&bad_marker));
+    assert!(matches!(
+        delta.recover_from(
+            &bad_marker,
+            c,
+            &mut db.clone(),
+            Sandbox::default(),
+            Some(known)
+        ),
+        Err(Error::Commitment)
+    ));
+    let manifest = db.0.borrow().entries[&proof.references()[0].key].clone();
+    assert_eq!(&manifest[..8], b"AHACMF02");
+    assert_eq!(manifest[44..76], prior);
+    assert_eq!(manifest[76], 1);
+    for n in [7, 9, 44, 75, 76] {
+        let mut damaged = manifest.clone();
+        damaged[n] ^= 1;
+        let digest = db.inject(ObjectKind::Manifest, &damaged);
+        let mut claim = proof.encode();
+        claim[40..72].copy_from_slice(&digest);
+        assert!(matches!(
+            delta.recover_from(
+                &claim,
+                image_digest(&claim),
+                &mut db.clone(),
+                Sandbox::default(),
+                Some(known)
+            ),
+            Err(Error::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn no_cycle_gap_cross_scope_or_unbounded_nested_segment_is_accepted() {
+    let db = Vault::default();
+    let mut image = b"initial".to_vec();
+    let (mut current, base) = fixture(&image, 0, 0);
+    let mut proof = db.put(current, &image, &base).unwrap();
+    assert!(!current.accepts(&[]));
+    for depth in 1..MAX_WINDOWS {
+        let next = entries(current.tip(), 1, 3);
+        let (end, state) = terminal(current.tip(), &image, &next);
+        let standalone = between(current.tip(), end).unwrap();
+        let prior = [depth as u8; 32];
+        assert_eq!(
+            standalone.after(current, &[], prior),
+            Err(Error::Dependency)
+        );
+        let mut wrong = current;
+        wrong.tip.state[0] ^= 1;
+        assert_eq!(
+            standalone.after(wrong, &proof.encode(), prior),
+            Err(Error::Dependency)
+        );
+        let next_plan = standalone.after(current, &proof.encode(), prior).unwrap();
+        assert_eq!(
+            next_plan.after(current, &proof.encode(), prior),
+            Err(Error::Dependency)
+        );
+        let stored = db.put(next_plan, &image, &next).unwrap();
+        assert!(!stored.follows(&proof));
+        assert!(stored.follows_pin(&proof, prior));
+        assert_eq!(usize::from(next_plan.depth()), depth);
+        current = next_plan;
+        image = state;
+        proof = stored;
+    }
+    let tail = entries(current.tip(), 1, 3);
+    let (end, _) = terminal(current.tip(), &image, &tail);
+    let next = between(current.tip(), end).unwrap();
+    assert_eq!(
+        next.after(current, &proof.encode(), [1; 32]),
+        Err(Error::Dependency)
+    );
+    assert!(db.put(next, &image, &tail).unwrap().follows(&proof));
 }

@@ -54,7 +54,7 @@ jobs:
               peer-network 1
           - lane: archive
             suites: |
-              archive-spool 1 1
+              archive-spool 1 2
               archive-catchup 1
               bucket-contract 4
               branch-restore 1
@@ -82,7 +82,7 @@ jobs:
         run: |
           unset ROCKSDB_LIB_DIR ROCKSDB_INCLUDE_DIR ROCKSDB_STATIC
           unset AHADB_ARCHIVE_RECOVERY_CHILD AHADB_ARCHIVE_RECOVERY_DIRECTORY
-          unset AHADB_SPOOL_TEST_STEP AHADB_SPOOL_TEST_TRUST
+          unset AHADB_SYNTHETIC_SEGMENT AHADB_SPOOL_TEST_STEP AHADB_SPOOL_TEST_TRUST
           unset AHADB_ROTATION_PROFILE AHADB_ROTATION_TEST_WORKER
           unset AHADB_ROLL_KILL_PHASE AHADB_ROLL_ROOT AHADB_COST_CHILD AHADB_TX_RESTART_CHILD LLVM_PROFILE_FILE RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
           CARGO_TARGET_DIR="$(mktemp -d "$RUNNER_TEMP/integration.XXXXXXXX")"
@@ -146,6 +146,11 @@ jobs:
             grep -Ex 'ARCHIVE_CHILD first=[1-9][0-9]* last=[1-9][0-9]* matched=3 revoked=1 corrupt=closed missing=closed replay=verified' "$report"
           fi
           if [[ "$PROBE" == archive-spool ]]; then
+            test "$(grep -c '^SEGMENT_OK profile=debug windows=3 slots=4 receipts=12 end=13 ' "$report")" = 1
+            for slot in 0 1 2; do
+              test "$(grep -c "^SEGMENT_PIN slot=$slot slots=4 " "$report")" = 1
+              test "$(grep -c "^SEGMENT_UPLOAD slot=$slot " "$report")" = 1
+            done
             for batch in 8 1; do
               test "$(grep -c "^SPOOL_WINDOW profile=debug members=96 batch=$batch " "$report")" = 1
             done
