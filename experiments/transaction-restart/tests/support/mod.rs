@@ -131,6 +131,7 @@ enum Change {
     Fence(Id),
     Revoke(Id),
     Activate,
+    Freeze(Id),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -194,6 +195,7 @@ impl Attempt {
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Ask {
     Inspect,
+    Boundary,
     Task(Id, u16),
     Outcome(#[serde(with = "Proposal")] Ticket),
     Lookup(Attempt),
@@ -206,6 +208,7 @@ impl Ask {
         let scope = authority().scope;
         match self {
             Self::Inspect => Query::Inspect,
+            Self::Boundary => Query::FreezeStatus,
             Self::Task(subject, task) => Query::Task {
                 scope,
                 subject,
@@ -228,6 +231,7 @@ impl Ask {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub enum Seen {
+    Boundary(Option<(Id, u64)>, u64, Digest),
     View(#[serde(with = "Base")] Head, bool),
     Row(u64, u16, u32, i64),
     Applied(#[serde(with = "Base")] Head),
@@ -256,6 +260,9 @@ impl Seen {
         match reply {
             Err(reject) => Self::Denied(reject),
             Ok(Answer::View { head, active }) => Self::View(head, active),
+            Ok(Answer::FreezeStatus { head, frozen }) => {
+                Self::Boundary(frozen.map(|f| (f.id, f.index)), head.cut, head.root)
+            }
             Ok(Answer::Task { cut, row: Some(r) }) => Self::Row(cut, r.task, r.version, r.stamp),
             Ok(Answer::Applied(Ok(head))) => Self::Applied(head),
             Ok(Answer::Applied(Err(rule))) => Self::Refused(rule),

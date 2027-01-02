@@ -330,8 +330,40 @@ fn transaction_history_survives_process_loss() {
         Action::Write(resumed, vec![pending]),
         Fault::LookupRequired,
     );
+    println!("T22,retained_tail");
+    assert_eq!(
+        c.read(2, Ask::Boundary),
+        Seen::Boundary(None, 4, resumed.root)
+    );
+    let stop = id(909);
+    let (ticket, applied) = c.commit(2, Action::Control(resumed, Control::Freeze(stop)));
+    assert_eq!(applied, Seen::Applied(resumed));
+    c.converge(2);
+    let positions = ALL.map(|n| c.crash(n));
+    for (n, p) in ALL.into_iter().zip(positions) {
+        c.restart(n, p);
+    }
+    c.elect(3);
+    let fenced = c.apply(3, Action::Control(resumed, Control::Fence(id(3))));
+    let activated = c.apply(3, Action::Control(fenced, Control::Activate));
+    assert_eq!(activated.authority.owner, id(3));
+    assert_eq!(
+        c.read(3, Ask::Boundary),
+        Seen::Boundary(Some((stop, ticket.index)), 4, resumed.root)
+    );
+    assert_eq!(c.read(3, Ask::Outcome(ticket)), Seen::Applied(resumed));
+    assert_eq!(updated(&mut c, 3, pending, 4), durable);
+    assert_eq!(c.read(3, Ask::Lookup(cancelled)), Seen::Cancelled);
+    for stale in [
+        Action::Write(activated, vec![ghost]),
+        Action::Cancel(activated, ghost),
+        Action::Control(activated, Control::Freeze(id(910))),
+    ] {
+        c.reject(3, stale, Fault::Rejected(Reject::Fenced));
+    }
+    assert_eq!(c.read(3, Ask::Lookup(ghost)), Seen::Unknown);
     for n in ALL {
         c.crash(n);
     }
-    println!("T22,retained_tail");
+    println!("T22,frozen_restart");
 }
