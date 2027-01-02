@@ -413,3 +413,35 @@ fn layout_rejects_aliases_or_downgrade_before_any_database_is_consulted() {
     );
     assert!(Mode::Resume(root.to_owned()).mount(root).is_err());
 }
+
+#[tokio::test]
+async fn events_require_the_exact_key_before_mount_or_bind() {
+    let me = Setup::new();
+    let mut doc = spec();
+    let mut cfg = me.boot.clone();
+    for key in [[0; 32], [83; 32]] {
+        doc["format"] = json!(2);
+        doc["cursor_sha256"] = json!(hex::encode(pin(&key)));
+        doc["databases"][0]["subjects"][0]["projects"] = json!([200]);
+        let bytes = prepare(doc.to_string().as_bytes()).unwrap();
+        cfg["bundle_sha256"] = json!(hex::encode(pin(&bytes)));
+        fs::write(me.cfg.join("bundle.json"), bytes).unwrap();
+        me.write(&cfg);
+        let file = me.cfg.join("cursor.key");
+        assert_eq!(me.outcome().await, Err(Error::File));
+        fs::write(&file, &key[..31]).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::File));
+        fs::write(&file, [key[0]; 33]).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::Document));
+        fs::write(&file, [22; 32]).unwrap();
+        assert_eq!(me.outcome().await, Err(Error::Document));
+        assert_eq!(me.data.read_dir().unwrap().count(), 0);
+        fs::write(&file, key).unwrap();
+        if key[0] == 0 {
+            assert_eq!(me.outcome().await, Err(Error::Document));
+            fs::remove_file(file).unwrap();
+        } else {
+            assert!(boot::open(&me.cfg, &me.data).await.is_ok());
+        }
+    }
+}

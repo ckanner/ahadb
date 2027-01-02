@@ -95,7 +95,7 @@ def schema(tenant):
 
 
 class Cluster:
-    def __init__(self, directory, binary, *, rotating=False):
+    def __init__(self, directory, binary, *, rotating=False, events=False):
         self.rotating = rotating
         self.binary = Path(binary).resolve(strict=True)
         self.root = root = Path(directory).resolve()
@@ -105,6 +105,11 @@ class Cluster:
         identities(root, "public", {"client": "localhost"})
         self.ca = (root / "public.pem").read_text()
         spec = dict(format=1, deployment=1, databases=list(map(schema, TENANTS)))
+        self.cursor = secrets.token_bytes(32) if events else None
+        if self.cursor is not None:
+            spec.update(format=2, cursor_sha256=digest(self.cursor))
+            for db in spec["databases"]:
+                db["subjects"][0]["projects"] = [200]
         (root / "spec").write_text(json.dumps(spec))
         bundle = root / "bundle.json"
         out = subprocess.check_output([self.binary, "prepare", root / "spec", bundle], timeout=10)
@@ -135,6 +140,10 @@ class Cluster:
             for item in ["authority.der", "client.der", "client.key", "bundle.json", "grants.json",
                          *(f"peer-{n}.der" for n in VOTERS)]:
                 shutil.copyfile(self.root / item, cfg / item)
+            if self.cursor is not None:
+                with (cfg / "cursor.key").open("xb") as out:
+                    (cfg / "cursor.key").chmod(0o600)
+                    out.write(self.cursor)
             shutil.copyfile(self.root / f"peer-{voter}.key", cfg / "peer.key")
             peers = [self.edges[tuple(sorted((voter, n)))] for n in VOTERS if n != voter]
             mode = "create" if generation == 1 else "fenced"

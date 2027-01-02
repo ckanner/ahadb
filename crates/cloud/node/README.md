@@ -61,3 +61,7 @@ crates/cloud/target/debug/ahadb-node serve "$CONFIG_DIR" "$VOLUME_DIR"
 ## 运行边界
 
 [TLS 1.3 配置](https://docs.rs/rustls/0.23.49/rustls/server/struct.ServerConfig.html)关闭早期数据与会话票据。外部连接同时支持 HTTP/2 与 HTTP/1.1。当前 256 条连接、128 个认证槽、每连接最多 32 条 HTTP/2 流，事务和查证各有独立限额。请求期限 5 秒，空闲 30 秒、最长连接 300 秒、排空 5 秒。参数需依据客户端并发与节点容量再调优。启动端使用 [Tokio Unix 信号](https://docs.rs/tokio/1.55.1/tokio/signal/unix/fn.signal.html)，[单元用例](src/tests.rs)只向测试进程自身发送两个用户信号。
+
+## 开启事件、向量和 outbox
+
+[版本 2 清单](../provision/README.md)要求每张票挂载同一份只读 `cursor.key`，原始 32 字节，无换行。部署方须用安全随机源生成专用密钥，拒绝与 TLS、投票或客户端令牌复用。服务在建立监听和初始化卷之前检查精确长度、非零值和已批准的摘要。密钥只供游标签发和验证，不作为数据库身份，不写入投票卷。缺少密钥、文件长度不符和摘要不匹配都会中止启动。版本 1 不读取此文件。对外请求见[客户端合同](../../../clients/README.md)。

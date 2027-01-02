@@ -50,6 +50,7 @@ fn definition() -> Definition {
     };
     let seed = Seed::new(authority, BTreeMap::from([(id(9), 1)]), limits, 16).unwrap();
     Definition {
+        projects: BTreeSet::new(),
         authority,
         creation: id(80),
         plan: Plan {
@@ -85,6 +86,7 @@ fn settings(voter: u128) -> Settings {
         outstanding: capacity,
     };
     Settings {
+        cursor_key: None,
         identity: Identity {
             deployment: id(1),
             node: id(voter),
@@ -460,4 +462,143 @@ fn rotating_installation_binds_the_entire_roster_and_reopens_only_with_the_witne
     drop(install(Open::Fenced, members, 705).unwrap());
     std::fs::remove_file(seal).unwrap();
     assert!(install(Open::Fenced, members, 706).is_err());
+}
+
+#[test]
+fn project_restriction_is_pinned_and_never_replaces_catalog_authorization() {
+    let mut db = definition();
+    let v1 = db.digest().unwrap();
+    db.projects.insert((id(9), id(200)));
+    let allowed = db.digest().unwrap();
+    assert_ne!(allowed, v1);
+    db.projects.insert((id(9), id(201)));
+    assert_ne!(allowed, db.digest().unwrap());
+    db.projects = BTreeSet::from([(id(9), id(201))]);
+    assert_ne!(allowed, db.digest().unwrap());
+
+    let a = db.authority;
+    let policy = project_check(Projects::from([(
+        (a.group, a.group_incarnation),
+        (a, db.projects.clone()),
+    )]));
+    for right in [Access::Write, Access::Query, Access::Cancel, Access::Lookup] {
+        assert!(policy(a, id(9), id(201), right));
+        assert!(!policy(a, id(9), id(200), right));
+        assert!(!policy(a, id(10), id(201), right));
+        let next = Authority {
+            owner: id(2),
+            owner_epoch: 2,
+            ..a
+        };
+        assert!(policy(next, id(9), id(201), right));
+        assert!(policy(
+            Authority {
+                owner_epoch: 3,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                owner_epoch: 2,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority { owner: id(2), ..a },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                owner_epoch: 0,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                acl_version: 2,
+                ..next
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(next, id(10), id(201), right));
+        assert!(!policy(next, id(9), id(200), right));
+        let mut changed = a;
+        changed.scope.tenant = id(20);
+        assert!(!policy(changed, id(9), id(201), right));
+        assert!(!policy(
+            Authority { group: id(8), ..a },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                group_incarnation: id(9),
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                policy_epoch: 2,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+        assert!(!policy(
+            Authority {
+                acl_version: 2,
+                ..a
+            },
+            id(9),
+            id(201),
+            right
+        ));
+    }
+    db.projects.insert((id(10), id(201)));
+    assert!(matches!(db.digest(), Err(Error::Configuration)));
+    db.projects = (1..=MAX_PROJECTS).map(|n| (id(9), id(n as u128))).collect();
+    assert!(db.digest().is_ok());
+    db.projects.insert((id(9), id(MAX_PROJECTS as u128 + 1)));
+    assert!(matches!(db.digest(), Err(Error::Configuration)));
+}
+
+#[test]
+fn project_mount_requires_a_dedicated_key_before_opening_any_volume() {
+    let dir = tempdir().unwrap();
+    let mut grant = definition();
+    let open = |d: &Definition, key: Option<Digest>| {
+        let mut cfg = settings(1);
+        cfg.cursor_key = key.map(zeroize::Zeroizing::new);
+        Site::open(cfg, vec![database(d, dir.path(), 1)], Box::new(|_| None))
+    };
+    assert!(matches!(
+        open(&grant, Some([8; 32])),
+        Err(Error::Configuration)
+    ));
+    grant.projects.insert((id(9), id(200)));
+    assert!(matches!(open(&grant, None), Err(Error::Configuration)));
+    assert!(matches!(
+        open(&grant, Some([0; 32])),
+        Err(Error::Configuration)
+    ));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    assert!(open(&grant, Some([8; 32])).is_ok());
 }

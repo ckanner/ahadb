@@ -14,7 +14,7 @@ use ahadb_replica::{Installation, Ownership, Replica, Workspace};
 use ahadb_transaction::{Authority, Baseline, Digest, Id, Identity, Limits, Open, Seed};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     num::{NonZeroU8, NonZeroU16, NonZeroU64},
     path::PathBuf,
     sync::Arc,
@@ -49,6 +49,7 @@ pub type Verify = Box<dyn Fn(&str) -> Option<Credential> + Send + Sync>;
 pub struct Definition {
     pub authority: Authority,
     pub creation: Id,
+    pub projects: BTreeSet<(Id, Id)>,
     pub plan: Plan,
     pub subjects: BTreeMap<Id, (NonZeroU64, Rights)>,
     pub ownership: Ownership,
@@ -69,8 +70,13 @@ impl Definition {
     /// The digest extends the transaction seed with every immutable grant and
     /// the owner policy. Physical volume, boot and network addresses stay local.
     fn seed(&self) -> Result<Seed> {
+        let version = if self.projects.is_empty() {
+            b"ahadb/installation/1\0"
+        } else {
+            b"ahadb/installation/2\0"
+        };
         let mut hash = Sha256::new()
-            .chain_update(b"ahadb/installation/1\0")
+            .chain_update(version)
             .chain_update(self.creation.get().to_be_bytes())
             .chain_update([
                 u8::from(self.ownership == Ownership::Election),
@@ -78,6 +84,10 @@ impl Definition {
             ])
             .chain_update(self.plan.scopes.get().to_be_bytes())
             .chain_update(self.plan.subjects_per_scope.get().to_be_bytes());
+        if !self.projects.is_empty() {
+            hash.update((self.subjects.len() as u64).to_be_bytes());
+            hash.update((self.projects.len() as u64).to_be_bytes());
+        }
         let mut windows = BTreeMap::new();
         for (&id, &(epoch, rights)) in &self.subjects {
             windows.insert(id, epoch.get());
@@ -88,6 +98,18 @@ impl Definition {
                 rights.lookup as u8,
                 rights.cancel as u8,
             ]);
+        }
+        if !self.projects.is_empty() {
+            if self.projects.len() > MAX_PROJECTS {
+                return Err(Error::Configuration);
+            }
+            for (subject, project) in &self.projects {
+                if !self.subjects.contains_key(subject) {
+                    return Err(Error::Configuration);
+                }
+                hash.update(subject.get().to_be_bytes());
+                hash.update(project.get().to_be_bytes());
+            }
         }
         let seed =
             Seed::from_baseline(self.authority, windows, self.limits, self.baseline.clone())?;
@@ -109,7 +131,26 @@ pub struct Database {
     pub width: NonZeroU8,
 }
 
+/// Maximum number of explicit (subject, project) grants per database.
+pub const MAX_PROJECTS: usize = 4096;
+
+type Projects = BTreeMap<(Id, Id), (Authority, BTreeSet<(Id, Id)>)>;
+
+fn project_check(policy: Projects) -> impl Fn(Authority, Id, Id, ahadb_catalog::Access) -> bool {
+    // Catalog checks the operation-specific right independently. Static
+    // project grants follow a fenced handoff, never a change in policy.
+    move |authority, subject, project, _| {
+        policy
+            .get(&(authority.group, authority.group_incarnation))
+            .is_some_and(|(route, grants)| {
+                ahadb_catalog::validate_handoff(*route, authority).is_ok()
+                    && grants.contains(&(subject, project))
+            })
+    }
+}
+
 pub struct Settings {
+    pub cursor_key: Option<zeroize::Zeroizing<Digest>>,
     pub identity: Identity,
     pub boot: Id,
     pub tick_ms: NonZeroU16,
@@ -164,11 +205,13 @@ impl Site {
             return Err(Error::Configuration);
         }
         let Settings {
+            cursor_key,
             identity,
             boot,
             tick_ms,
             limits,
         } = settings;
+        let mut policy = Projects::new();
         let mut seeds = Vec::new();
         let mut bindings = Vec::new();
         let mut mounts = Vec::new();
@@ -179,6 +222,13 @@ impl Site {
                 || u32::from(db.width.get()) > db.definition.limits.max_members.get()
             {
                 return Err(Error::Configuration);
+            }
+            let a = db.definition.authority;
+            if !db.definition.projects.is_empty() {
+                policy.insert(
+                    (a.group, a.group_incarnation),
+                    (a, db.definition.projects.clone()),
+                );
             }
             mounts.push(db.definition.mount());
             bindings.push(Binding {
@@ -192,6 +242,16 @@ impl Site {
         let catalog = Catalog::fixed(identity.deployment, identity.node, limits, &mounts)
             .map_err(Error::Directory)?;
         let mut router = Router::new(catalog.clone(), verify);
+        match (policy.is_empty(), cursor_key) {
+            (true, None) => {}
+            (false, Some(key)) => {
+                router = router
+                    .with_projects(project_check(policy))
+                    .with_cursor_key(*key)
+                    .ok_or(Error::Configuration)?;
+            }
+            _ => return Err(Error::Configuration),
+        }
         let mut replicas = Vec::new();
         for (db, seed) in databases.into_iter().zip(seeds) {
             let tasks = NonZeroU16::new(seed.baseline().tasks).expect("checked baseline");
