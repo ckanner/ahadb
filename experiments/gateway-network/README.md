@@ -1,6 +1,6 @@
 # 真实 TLS 回环验收
 
-本实验只装配[生产网关](../../crates/cloud/gateway/README.md)和记录回调。每例在 `127.0.0.1` 随机端口建立一条 TCP 连接，核对两端地址后关闭监听，使用进程内临时证书验证 TLS 1.3 和 ALPN。记录器核对身份、指纹、请求和原始字节，用信号量控制回调完成时间。返回的 `observed` 仅表示回调已观察到输入。实验不提供数据库提交、授权撤销传播或恢复证明。
+本实验只装配[生产网关](../../crates/cloud/gateway/README.md)和记录回调。每个场景在 `127.0.0.1` 随机端口建立一条 TCP 连接，核对两端地址后关闭监听，使用进程内临时证书验证 TLS 1.3 和 ALPN。记录器核对身份、指纹、请求和原始字节，用信号量控制回调完成时间。返回的 `observed` 仅表示回调已观察到输入。实验不提供数据库提交、授权撤销传播或恢复证明。
 
 从本目录执行。Rust 1.101.0，需 C/C++ 构建工具和 CMake。保持目标目录在仓库外，防止生成的第三方源码被工具误认为项目源文件。
 
@@ -24,4 +24,13 @@ cargo +1.101.0 test --frozen --tests -- --test-threads=1 --show-output
 | 零接收窗口 | 输出仍在等待时不退还名额。流重置后同连接可重新受理，再次完整验证 |
 | 排空 | 已派发请求仍能返回真实回调字节。拒绝新连接，客户端观察到 GOAWAY 后无法再开新流 |
 
-HTTP/2 使用 [h2 0.4.21](https://docs.rs/h2/0.4.21/h2/client/) 直接控制窗口和 reset，并借用 TLS 流直到协议排空完成。若客户端收到首个 GOAWAY 就销毁整个 TLS 读半端，服务端仍可能在最终 GOAWAY 或关闭通知遇到断管。生产路径保留连接错误。流重置、传输关闭与权威取消分别判定。
+## 排空和关闭
+
+HTTP/2 使用 [h2 0.4.21](https://docs.rs/h2/0.4.21/h2/client/) 直接控制窗口和 reset。[协议允许分两步发送 GOAWAY](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8)。[h2 发送端](https://github.com/hyperium/h2/blob/ea0a5d529280a74f133f9b2ab7ca689f2e378820/src/proto/connection.rs#L687-L709)会在两次通知之间等待 PING 回执。[TLS 写侧关闭](https://www.rfc-editor.org/rfc/rfc8446.html#section-6.1)也可能仍有数据要发。任意一端的驱动先退出并销毁整个套接字，都可能使另一端的最终写失败。[Linux TCP](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp.c#L2882-L2927)在关闭时发现未读数据可主动复位连接。
+
+[回环夹具](tests/support/close.rs)原样交付每次 TCP 读写、刷新和写关闭的结果。写关闭成功后才允许将原套接字保留到双方协议驱动退出。夹具不消费尾部数据，不延迟写关闭，也不重试。通过仍须核对全部预期响应、网关和客户端两侧的成功返回，并检查两个套接字均已成功关闭写半端。此处不证明对端应用已处理关闭通知。网关的错误分类保持原样。
+
+排空用例另建两条独立连接执行负对照，仍与成功路径共用 15 秒上限。
+
+- TLS 已完成，双方已交换 HTTP/2 前言及设置。客户端仅关闭 TCP 写半端，省略 TLS 关闭通知。[所锁 h2 版本](https://github.com/hyperium/h2/blob/ea0a5d529280a74f133f9b2ab7ca689f2e378820/src/proto/connection.rs#L549-L561)在空发送队列遇到 `UnexpectedEof` 可返回成功而跳过自身写关闭。测试要求此时双侧关闭检查失败。
+- 请求已派发且回调被阻塞。客户端发送长度错误的 PING，必须得到网关 `Err(Http)`，请求不能取到响应。预算必须保持到原回调完成。这与业务取消分开判定。
