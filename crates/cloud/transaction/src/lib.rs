@@ -203,6 +203,17 @@ pub enum Control {
     Revoke(Id),
     Fence(Id),
     Activate,
+    /// Stop admitting data changes, including new cancellations, forever
+    /// in this incarnation. Fencing and revocation remain available.
+    Freeze(Id),
+}
+
+/// The data head is included in the strong answer. This Raft position
+/// also covers decisions that did not advance its data cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Freeze {
+    pub id: Id,
+    pub index: u64,
 }
 
 /// A ticket only correlates one proposal to its eventual ordered outcome.
@@ -233,6 +244,8 @@ pub enum Query {
     /// Trusted control plane only. No raw result is returned.
     Outcome(Ticket),
     Inspect,
+    /// Fresh quorum proof for an authorized migration coordinator.
+    FreezeStatus,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -260,6 +273,9 @@ pub enum Answer {
         row: Option<Row>,
     },
     Unknown,
+    /// A receipt barrier found no such request after the durable stop.
+    /// Ordinary lookups still have their original public semantics.
+    FrozenAbsent,
     Cancelled,
     PendingApply,
     Committed(Receipt),
@@ -267,6 +283,10 @@ pub enum Answer {
     /// Only an exact ticket can resolve an administrative outcome.
     Applied(std::result::Result<Head, Reject>),
     Superseded,
+    FreezeStatus {
+        head: Head,
+        frozen: Option<Freeze>,
+    },
     View {
         head: Head,
         active: bool,

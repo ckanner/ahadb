@@ -116,6 +116,7 @@ enum Admin {
     Revoke(Id),
     Fence(Id),
     Activate,
+    Freeze(Id),
 }
 fn identity(node: u64) -> Identity {
     Identity {

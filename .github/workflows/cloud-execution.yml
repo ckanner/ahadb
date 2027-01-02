@@ -232,7 +232,7 @@ jobs:
             diff -u <(printf 'PEER,%s\n' "${stages[@]}") <(grep '^PEER,' "$report")
           fi
           if [[ "$PROBE" == transaction-restart ]]; then
-            stages=(majority_loss receipt_recovery fence_revoke_cancel overwrite all_restart retained_tail)
+            stages=(majority_loss receipt_recovery fence_revoke_cancel overwrite all_restart retained_tail frozen_restart)
             diff -u <(printf 'T22,%s\n' "${stages[@]}") <(grep '^T22,' "$report")
           fi
           if [[ "$PROBE" == log-comparison ]]; then

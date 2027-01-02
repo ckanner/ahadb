@@ -168,6 +168,10 @@ impl Action {
                 out.extend(owner.get().to_be_bytes());
             }
             Self::Change(Control::Activate) => out.push(5),
+            Self::Change(Control::Freeze(id)) => {
+                out.push(6);
+                out.extend(id.get().to_be_bytes());
+            }
         }
         out
     }
@@ -290,6 +294,7 @@ pub(super) fn decode(bytes: &[u8], seed: Digest) -> Result<(Digest, Action)> {
         (false, [3]) => Action::Change(Control::Revoke(r.id()?)),
         (false, [4]) => Action::Change(Control::Fence(r.id()?)),
         (false, [5]) => Action::Change(Control::Activate),
+        (false, [6]) => Action::Change(Control::Freeze(r.id()?)),
         _ => return Err(Error::Invalid),
     };
     if !r.0.is_empty() {

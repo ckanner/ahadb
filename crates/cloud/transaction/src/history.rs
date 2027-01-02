@@ -17,6 +17,7 @@ const CANCEL: u8 = 33;
 const REVOKE: u8 = 34;
 const FENCE: u8 = 35;
 const ACTIVATE: u8 = 36;
+const FREEZE: u8 = 37;
 const REJECT: u8 = 64;
 const GAP: u8 = 128;
 type Outcome = std::result::Result<Head, Reject>;
@@ -175,6 +176,7 @@ impl Journal {
                 Action::Change(Control::Revoke(_)) => REVOKE,
                 Action::Change(Control::Fence(_)) => FENCE,
                 Action::Change(Control::Activate) => ACTIVATE,
+                Action::Change(Control::Freeze(_)) => FREEZE,
             },
         };
         let mut out = Vec::with_capacity(128);
@@ -210,6 +212,7 @@ impl Journal {
                 Action::Change(Control::Revoke(id)) => out.extend(self.slot(*id)),
                 Action::Change(Control::Fence(id)) => out.push(id.get() as u8),
                 Action::Change(Control::Activate) => {}
+                Action::Change(Control::Freeze(id)) => out.extend(id.get().to_be_bytes()),
             }
         }
         self.put(&out)?;
@@ -298,6 +301,7 @@ impl Journal {
 struct Rebuild {
     seed: Digest,
     journal: Journal,
+    frozen: Option<Freeze>,
     ledger: state::Ledger,
     events: events::Restorer,
     outcomes: BTreeMap<u64, (Digest, Outcome)>,
@@ -363,6 +367,14 @@ impl Rebuild {
                     self.ledger.fence(a, owner).map(|_| ()),
                 )
             }
+            FREEZE => {
+                let id = r.id()?;
+                self.frozen = Some(Freeze {
+                    id,
+                    index: ticket.index,
+                });
+                (Action::Change(Control::Freeze(id)), Ok(()))
+            }
             ACTIVATE => (
                 Action::Change(Control::Activate),
                 self.ledger.activate(head),
@@ -398,6 +410,7 @@ impl Rebuild {
             digest: r.fixed()?,
         };
         let outcome = match kind {
+            1..=32 | CANCEL | FREEZE if self.frozen.is_some() => return Err(Error::Inconsistent),
             1..=32 => Ok(self.data(kind, r)?),
             REJECT.. => Err(*REJECTIONS
                 .get(usize::from(kind - REJECT))
@@ -434,6 +447,7 @@ impl Projection {
         let baseline = self.local.borrow().owner.baseline().clone();
         let mut restored = Rebuild {
             seed: self.seed,
+            frozen: None,
             journal: Journal {
                 roster: original.roster.clone(),
                 limits: original.limits,
@@ -479,6 +493,7 @@ impl Projection {
             limits: self.limits,
             control_reserve: self.control_reserve,
             active: restored.ledger.active(),
+            frozen: restored.frozen,
             ledger: restored.ledger,
             events: restored.events.finish(seal),
             adopted: sql::Head {
