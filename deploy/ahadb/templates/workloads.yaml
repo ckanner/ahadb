@@ -1,0 +1,241 @@
+{{- include "ahadb.check" . }}
+{{- $v := .Values }}
+{{- $mode := ternary "ReadWriteOncePod" "ReadWriteOnce" (eq $v.cloud "eks") }}
+{{- $pools := dict "gateway" "edge" "manager" "edge" "archive" "background" "log" "log" "compute" "compute" }}
+{{- $ports := dict "gateway" 8443 "manager" 9443 "archive" 7447 "log" 7444 "compute" 7443 }}
+{{- range $role, $pool := $pools }}
+{{- $stateful := has $role (list "compute" "log") }}
+{{- $selector := dict "root" $ "role" $role }}
+{{- $base := printf "%s-%s" $.Release.Name $role }}
+{{- $budget := index $v.resources $role }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $base }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{ include "ahadb.labels" $selector | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $base }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  minAvailable: 2
+  unhealthyPodEvictionPolicy: IfHealthyBudget
+  selector:
+    matchLabels: {{ include "ahadb.labels" $selector | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $base }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  type: ClusterIP
+  {{- if eq $role "compute" }}
+  clusterIP: None
+  {{- end }}
+  publishNotReadyAddresses: false
+  selector: {{ include "ahadb.labels" $selector | nindent 4 }}
+  ports:
+    - name: rpc
+      port: {{ index $ports $role }}
+      targetPort: rpc
+{{- if eq $role "log" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $base }}-peer
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{ include "ahadb.labels" $selector | nindent 4 }}
+  ports:
+    - {name: heartbeat, port: 7445, targetPort: heartbeat}
+    - {name: append, port: 7444, targetPort: rpc}
+    - {name: snapshot, port: 7446, targetPort: snapshot}
+{{- end }}
+{{- range $zone := ternary $v.zones (list "") $stateful }}
+{{- $slot := ternary (printf "%s-%s" $role $zone) $role $stateful }}
+{{- $unit := dict "root" $ "role" $role "zone" $zone }}
+---
+apiVersion: apps/v1
+kind: {{ ternary "StatefulSet" "Deployment" $stateful }}
+metadata:
+  name: {{ $.Release.Name }}-{{ $slot }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{ include "ahadb.labels" $unit | nindent 4 }}
+spec:
+  replicas: {{ ternary 1 3 $stateful }}
+  minReadySeconds: 15
+  {{- if $stateful }}
+  serviceName: {{ $base }}{{ if eq $role "log" }}-peer{{ end }}
+  podManagementPolicy: Parallel
+  updateStrategy: {type: OnDelete}
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  {{- end }}
+  {{- if eq $role "log" }}
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Retain, whenScaled: Retain}
+  volumeClaimTemplates:
+    - metadata:
+        name: store
+      spec:
+        storageClassName: ahadb-{{ $v.deploymentID }}-{{ $zone }}
+        accessModes: [{{ $mode }}]
+        volumeMode: Filesystem
+        resources:
+          requests:
+            storage: {{ printf "%dGi" (int $v.volumeGiB) }}
+  {{- end }}
+  selector:
+    matchLabels: {{ include "ahadb.labels" $unit | nindent 6 }}
+  template:
+    metadata:
+      labels: {{ include "ahadb.labels" $unit | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $base }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      nodeSelector:
+        kubernetes.io/os: linux
+        topology.kubernetes.io/region: {{ $v.region | quote }}
+        ahadb.io.node-restriction.kubernetes.io/pool: {{ $pool }}
+        {{- if $stateful }}
+        ahadb.io.node-restriction.kubernetes.io/capacity: reserved
+        {{- end }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values: {{ ternary (list $zone) $v.zones $stateful | toJson }}
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {{ include "ahadb.labels" $selector | nindent 18 }}
+      {{- if not $stateful }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 3
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {{ include "ahadb.labels" $selector | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: ahadb
+          image: {{ $v.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/ahadb"]
+          args:
+            - serve
+            - --role={{ $role }}
+            - --deployment-id={{ $v.deploymentID }}
+            - --region={{ $v.region }}
+            - --slot={{ $slot }}
+            - --manifest=/identity/membership.json
+            - --tls-dir=/identity
+            - --bootstrap=existing-only
+            {{- if eq $role "log" }}
+            - --peers={{ $.Release.Name }}-log-peer
+            {{- else }}
+            - --directory={{ $.Release.Name }}-log:7444
+            {{- end }}
+            - --work-dir=/work
+            {{- if eq $role "log" }}
+            - --store=/store
+            - --volume-mode={{ $mode }}
+            - --exclusive-open=required
+            - --attachment-proof=/attachment/receipt.json
+            {{- end }}
+          env:
+            - {name: TMPDIR, value: /work}
+            {{- if eq $role "log" }}
+            - {name: AHADB_POD_UID, valueFrom: {fieldRef: {fieldPath: metadata.uid}}}
+            - {name: AHADB_NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            {{- end }}
+          ports:
+            - {name: rpc, containerPort: {{ index $ports $role }}}
+            - {name: health, containerPort: 9090}
+            {{- if eq $role "log" }}
+            - {name: heartbeat, containerPort: 7445}
+            - {name: snapshot, containerPort: 7446}
+            {{- end }}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {{ include "ahadb.budget" $budget | nindent 14 }}
+            limits: {{ include "ahadb.budget" $budget | nindent 14 }}
+          startupProbe:
+            httpGet: {path: /startupz, port: health}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /livez, port: health}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/usr/local/bin/ahadb", "drain", "--local", "--deadline=90s"]
+          volumeMounts:
+            - {name: identity, mountPath: /identity, readOnly: true}
+            - {name: scratch, mountPath: /work}
+            {{- if eq $role "log" }}
+            - {name: store, mountPath: /store}
+            - {name: attachment, mountPath: /attachment, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: identity
+          secret:
+            secretName: {{ $v.identityPrefix }}-{{ $slot }}
+            defaultMode: 288
+            optional: false
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: membership.json, path: membership.json}
+        {{- if eq $role "log" }}
+        - name: attachment
+          secret:
+            secretName: {{ $v.attachmentPrefix }}-{{ $slot }}
+            defaultMode: 288
+            optional: false
+            items:
+              - {key: receipt.json, path: receipt.json}
+        {{- end }}
+        - name: scratch
+          emptyDir:
+            sizeLimit: {{ printf "%dMi" (int $budget.scratchMiB) }}
+{{- end }}
+{{- end }}

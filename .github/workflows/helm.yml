@@ -1,0 +1,62 @@
+name: Helm regional profiles
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/helm.yml'
+      - 'deploy/ahadb/**'
+      - 'deploy/tests/**'
+      - 'deploy/profiles/**'
+      - 'deploy/README.md'
+      - 'docs/ahadb-v1/kubernetes.md'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/helm.yml'
+      - 'deploy/ahadb/**'
+      - 'deploy/tests/**'
+      - 'deploy/profiles/**'
+      - 'deploy/README.md'
+      - 'docs/ahadb-v1/kubernetes.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    name: EKS and VKE render, upgrades and policy checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.18'
+      - name: Download and check pinned tools, schemas and Python wheels
+        shell: bash
+        run: |
+          python -VV
+          python -B deploy/tests/tools.py
+          python -m pip install --target deploy/.test-tools/vendor/deps --disable-pip-version-check \
+            --no-cache-dir --only-binary=:all: --require-hashes --index-url https://pypi.org/simple \
+            -r deploy/tests/requirements.txt
+      - name: Render in an isolated home with local schemas
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/helm.log"
+          PYTHONPATH="$PWD/deploy/.test-tools/vendor/deps" python -B deploy/tests/verify.py | tee "$report"
+          test "$(wc -l < "$report")" = 7
+          for mode in defaults overrides; do
+            for pair in 'eks 1\.36\.8' 'eks 1\.37\.4' 'vke 1\.36\.8'; do
+              grep -Ex "$pair $mode valid=33 sha256=[0-9a-f]{64}" "$report"
+            done
+          done
+          grep -Fx 'T50 static PASS: 3 image upgrades, 3 strict schema rejections, 37 bad inputs and 62 policy mutations rejected. Cluster NOT_RUN.' "$report"
+          git diff --exit-code -- .
